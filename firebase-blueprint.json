@@ -1,0 +1,334 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Authorized shop administrator record",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered user account with role, granular permissions, approved signature, discount and print controls",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "username": { "type": "string", "maxLength": 60 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "role": { "type": "string", "enum": ["customer", "technician", "sales", "manager", "admin"] },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "manageProducts": { "type": "boolean" },
+            "manageOrders": { "type": "boolean" },
+            "manageMaintenance": { "type": "boolean" },
+            "manageTechnicians": { "type": "boolean" },
+            "manageInvoices": { "type": "boolean" },
+            "manageQuotations": { "type": "boolean" },
+            "manageSuppliers": { "type": "boolean" },
+            "manageAccounting": { "type": "boolean" },
+            "viewDailyReport": { "type": "boolean" },
+            "viewFinancialTotals": { "type": "boolean" },
+            "manageUsers": { "type": "boolean" },
+            "deleteRecords": { "type": "boolean" }
+          }
+        },
+        "approvedSignature": { "type": "string", "maxLength": 100000 },
+        "maxDiscountPercent": { "type": "number" },
+        "allowedDiscountCustomer": { "type": "string", "maxLength": 100 },
+        "maxPrintCount": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "phone", "role", "permissions", "active", "createdAt", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Pre-authorized staff account with permissions, approved signature, and policy limits",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "username": { "type": "string", "maxLength": 60 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "role": { "type": "string", "enum": ["customer", "technician", "sales", "manager", "admin"] },
+        "permissions": { "type": "object" },
+        "approvedSignature": { "type": "string", "maxLength": 100000 },
+        "maxDiscountPercent": { "type": "number" },
+        "allowedDiscountCustomer": { "type": "string", "maxLength": 100 },
+        "maxPrintCount": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "phone", "role", "permissions", "active", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "Technician": {
+      "title": "Technician",
+      "description": "Field or in-shop technician with live status and movement location",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 24 },
+        "specialty": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["available", "in_shop", "on_site", "on_break", "off_duty"] },
+        "currentLocation": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "assignedTicketId": { "type": "string", "maxLength": 128 },
+        "assignedTicketCode": { "type": "string", "maxLength": 24 },
+        "lastNote": { "type": "string", "maxLength": 250 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "approvedSignature": { "type": "string", "maxLength": 100000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "specialty", "status", "currentLocation", "assignedTicketId", "assignedTicketCode", "lastNote", "userId", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Computer shop catalog item with optional cost price for profit calculation",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-z0-9_\\-]+$" },
+        "brand": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "price": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "stockQty": { "type": "integer" },
+        "status": { "type": "string", "enum": ["in_stock", "low_stock", "out_of_stock"] },
+        "warranty": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "specs": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "featured": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "brand", "price", "stockQty", "status", "warranty", "specs", "imageUrl", "featured", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer product order with online payment & Salalah delivery details",
+      "type": "object",
+      "properties": {
+        "orderCode": { "type": "string", "pattern": "^ORD-[0-9]{4,8}$", "maxLength": 20 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 24 },
+        "deliveryMethod": { "type": "string", "enum": ["pickup", "delivery"] },
+        "deliveryArea": { "type": "string", "maxLength": 120 },
+        "deliverySlot": { "type": "string", "maxLength": 100 },
+        "deliveryFee": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cod", "online_card", "bank_muscat", "oman_arab_bank"] },
+        "paymentReference": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 250 },
+        "items": { "type": "array" },
+        "totalAmount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["new", "confirmed", "preparing", "ready", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderCode", "ownerId", "customerName", "customerPhone", "deliveryMethod", "address", "items", "totalAmount", "notes", "status", "createdAt", "updatedAt"]
+    },
+    "MaintenanceTicket": {
+      "title": "MaintenanceTicket",
+      "description": "In-shop or on-site computer maintenance booking with spare parts and electronic signatures",
+      "type": "object",
+      "properties": {
+        "ticketCode": { "type": "string", "pattern": "^MTC-[0-9]{4,8}$", "maxLength": 20 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 24 },
+        "serviceMode": { "type": "string", "enum": ["in_shop", "on_site"] },
+        "deviceType": { "type": "string", "maxLength": 80 },
+        "deviceBrand": { "type": "string", "maxLength": 80 },
+        "issueSummary": { "type": "string", "maxLength": 1000 },
+        "area": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 250 },
+        "preferredSlot": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["received", "diagnosing", "quoted", "in_progress", "ready", "delivered", "cancelled"] },
+        "quoteAmount": { "type": "number" },
+        "quoteNote": { "type": "string", "maxLength": 500 },
+        "assignedTechId": { "type": "string", "maxLength": 128 },
+        "assignedTechName": { "type": "string", "maxLength": 100 },
+        "partsUsed": { "type": "array" },
+        "customerSignature": { "type": "string", "maxLength": 100000 },
+        "customerSignedName": { "type": "string", "maxLength": 100 },
+        "customerApprovedAt": { "type": "string", "format": "date-time" },
+        "staffSignature": { "type": "string", "maxLength": 100000 },
+        "staffSignedName": { "type": "string", "maxLength": 100 },
+        "staffSignedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketCode", "ownerId", "customerName", "customerPhone", "serviceMode", "deviceType", "deviceBrand", "issueSummary", "area", "address", "preferredSlot", "status", "quoteAmount", "quoteNote", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Printable PDF invoice with 10 templates, print audit tracking, treasury account, and signatures",
+      "type": "object",
+      "properties": {
+        "invoiceCode": { "type": "string", "pattern": "^INV-[0-9]{4,8}$", "maxLength": 20 },
+        "linkedType": { "type": "string", "enum": ["none", "order", "maintenance", "quotation"] },
+        "linkedId": { "type": "string", "maxLength": 128 },
+        "linkedCode": { "type": "string", "maxLength": 24 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 24 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "taxPercent": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "costTotal": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "card", "transfer", "cod"] },
+        "paymentAccount": { "type": "string", "enum": ["cash", "bank_muscat", "oman_arab_bank"] },
+        "status": { "type": "string", "enum": ["draft", "issued", "paid"] },
+        "templateId": { "type": "string", "maxLength": 40 },
+        "warrantyPeriod": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "printCount": { "type": "integer" },
+        "lastPrintedBy": { "type": "string", "maxLength": 100 },
+        "lastPrintedAt": { "type": "string", "format": "date-time" },
+        "staffSignature": { "type": "string", "maxLength": 100000 },
+        "staffSignedName": { "type": "string", "maxLength": 100 },
+        "staffSignedAt": { "type": "string", "format": "date-time" },
+        "customerSignature": { "type": "string", "maxLength": 100000 },
+        "customerSignedName": { "type": "string", "maxLength": 100 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceCode", "linkedType", "linkedId", "linkedCode", "customerName", "customerPhone", "items", "subtotal", "discount", "taxPercent", "taxAmount", "totalAmount", "paymentMethod", "status", "notes", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "Quotation": {
+      "title": "Quotation",
+      "description": "Standalone price quotation with electronic signature, print tracking, and conversion to invoice",
+      "type": "object",
+      "properties": {
+        "quotationCode": { "type": "string", "pattern": "^QUT-[0-9]{4,8}$", "maxLength": 20 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 24 },
+        "customerCompany": { "type": "string", "maxLength": 120 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "taxPercent": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "validUntil": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "enum": ["draft", "sent", "approved", "converted", "rejected"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "staffSignature": { "type": "string", "maxLength": 100000 },
+        "staffSignedName": { "type": "string", "maxLength": 100 },
+        "customerSignature": { "type": "string", "maxLength": 100000 },
+        "customerSignedName": { "type": "string", "maxLength": 100 },
+        "printCount": { "type": "integer" },
+        "lastPrintedBy": { "type": "string", "maxLength": 100 },
+        "lastPrintedAt": { "type": "string", "format": "date-time" },
+        "convertedInvoiceCode": { "type": "string", "maxLength": 24 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["quotationCode", "customerName", "customerPhone", "items", "subtotal", "discount", "taxPercent", "taxAmount", "totalAmount", "validUntil", "status", "notes", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Supplier account & payable balance (hidden from customers)",
+      "type": "object",
+      "required": ["name", "phone", "balance", "createdAt", "updatedAt"]
+    },
+    "CustomerLedger": {
+      "title": "CustomerLedger",
+      "description": "Customer receivable balance ledger (hidden from customers)",
+      "type": "object",
+      "required": ["name", "phone", "balance", "createdAt", "updatedAt"]
+    },
+    "PurchaseRecord": {
+      "title": "PurchaseRecord",
+      "description": "Owner-only supplier purchase invoice",
+      "type": "object",
+      "required": ["purchaseCode", "supplierId", "supplierName", "items", "totalAmount", "paidAmount", "paymentAccount", "createdBy", "createdAt"]
+    },
+    "ExpenseRecord": {
+      "title": "ExpenseRecord",
+      "description": "Operational expense deducted from Cash/Bank Muscat/Oman Arab Bank",
+      "type": "object",
+      "required": ["title", "category", "amount", "account", "createdBy", "createdByName", "createdAt"]
+    },
+    "CustomerReceiptRecord": {
+      "title": "CustomerReceiptRecord",
+      "description": "Customer receipt voucher crediting treasury and reducing customer balance",
+      "type": "object",
+      "required": ["receiptCode", "customerId", "customerName", "amount", "account", "createdBy", "createdByName", "createdAt"]
+    },
+    "ReturnRecord": {
+      "title": "ReturnRecord",
+      "description": "Sales or purchase return updating stock and accounting",
+      "type": "object",
+      "required": ["returnCode", "kind", "partyName", "productName", "qty", "unitPrice", "totalAmount", "account", "createdBy", "createdByName", "createdAt"]
+    },
+    "TreasuryTransfer": {
+      "title": "TreasuryTransfer",
+      "description": "Transfer between Cash, Bank Muscat, and Oman Arab Bank",
+      "type": "object",
+      "required": ["fromAccount", "toAccount", "amount", "createdBy", "createdByName", "createdAt"]
+    },
+    "FeedbackItem": {
+      "title": "FeedbackItem",
+      "description": "Customer review, complaint, or suggestion directed to manager",
+      "type": "object",
+      "required": ["customerName", "customerPhone", "kind", "rating", "message", "status", "createdAt"]
+    },
+    "DailyActivityLog": {
+      "title": "DailyActivityLog",
+      "description": "Daily staff issuance/print activity log auto-purged after midnight",
+      "type": "object",
+      "required": ["dayKey", "actorUid", "actorName", "actionType", "documentCode", "customerName", "summary", "createdAt"]
+    },
+    "StoreCategory": {
+      "title": "StoreCategory",
+      "description": "Custom store category added on demand in the Store screen",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "label", "createdBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": { "schema": { "$ref": "#/entities/Admin" }, "description": "Trusted admin accounts" },
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User profiles, RBAC, approved signatures, discount & print limits" },
+    "/staff_invites/{emailKey}": { "schema": { "$ref": "#/entities/StaffInvite" }, "description": "Pre-authorized staff accounts matched by email/username" },
+    "/technicians/{techId}": { "schema": { "$ref": "#/entities/Technician" }, "description": "Technicians registry & live tracking" },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Store product catalog" },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Customer purchase orders" },
+    "/maintenance/{ticketId}": { "schema": { "$ref": "#/entities/MaintenanceTicket" }, "description": "Maintenance tickets with spare parts and signatures" },
+    "/invoices/{invoiceId}": { "schema": { "$ref": "#/entities/Invoice" }, "description": "Printable invoices" },
+    "/quotations/{quotationId}": { "schema": { "$ref": "#/entities/Quotation" }, "description": "Price quotations" },
+    "/suppliers/{supplierId}": { "schema": { "$ref": "#/entities/Supplier" }, "description": "Suppliers ledger (admin/suppliers only)" },
+    "/customers_ledger/{customerId}": { "schema": { "$ref": "#/entities/CustomerLedger" }, "description": "Customer receivables ledger (accounting only)" },
+    "/purchases/{purchaseId}": { "schema": { "$ref": "#/entities/PurchaseRecord" }, "description": "Owner-only purchase invoices" },
+    "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/ExpenseRecord" }, "description": "Expenses ledger (accounting only)" },
+    "/customer_receipts/{receiptId}": { "schema": { "$ref": "#/entities/CustomerReceiptRecord" }, "description": "Customer receipt vouchers (accounting only)" },
+    "/returns_ledger/{returnId}": { "schema": { "$ref": "#/entities/ReturnRecord" }, "description": "Sales and purchase returns (accounting only)" },
+    "/treasury_transfers/{transferId}": { "schema": { "$ref": "#/entities/TreasuryTransfer" }, "description": "Cash and bank transfers (accounting only)" },
+    "/feedback/{feedbackId}": { "schema": { "$ref": "#/entities/FeedbackItem" }, "description": "Customer feedback and complaints" },
+    "/daily_activity_logs/{logId}": { "schema": { "$ref": "#/entities/DailyActivityLog" }, "description": "Daily staff activity audit log" },
+    "/store_categories/{catId}": { "schema": { "$ref": "#/entities/StoreCategory" }, "description": "Custom store categories added on demand" }
+  }
+}

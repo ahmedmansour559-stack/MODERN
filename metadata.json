@@ -1,0 +1,6 @@
+{
+  "name": "مركز التقنية الحديثة - صلالة",
+  "description": "متجر إلكتروني ومركز صيانة أجهزة كمبيوتر في صلالة — استعراض الأجهزة والقطع، حجز صيانة داخل المحل أو في موقع العميل، متابعة الطلبات والتواصل المباشر.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

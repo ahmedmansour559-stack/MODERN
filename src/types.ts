@@ -1,0 +1,746 @@
+import { Timestamp } from 'firebase/firestore';
+
+export type BuiltInProductCategory =
+  | 'laptops'
+  | 'desktops'
+  | 'printers'
+  | 'inks'
+  | 'monitors'
+  | 'networking'
+  | 'components'
+  | 'security'
+  | 'accessories';
+
+export type ProductCategory = BuiltInProductCategory | (string & {});
+
+export interface StoreCategory {
+  id: string;
+  slug: string;
+  label: string;
+  imageUrl?: string;
+  createdBy: string;
+  createdAt?: Timestamp | null;
+}
+
+export const BUILT_IN_CATEGORY_KEYS: BuiltInProductCategory[] = [
+  'laptops',
+  'printers',
+  'inks',
+  'desktops',
+  'monitors',
+  'networking',
+  'components',
+  'security',
+  'accessories',
+];
+
+export type ProductStatus = 'in_stock' | 'low_stock' | 'out_of_stock';
+export type DeliveryMethod = 'pickup' | 'delivery';
+export type ServiceMode = 'in_shop' | 'on_site';
+
+export type OrderStatus = 'new' | 'confirmed' | 'preparing' | 'ready' | 'completed' | 'cancelled';
+export type TicketStatus =
+  | 'received'
+  | 'diagnosing'
+  | 'quoted'
+  | 'in_progress'
+  | 'ready'
+  | 'delivered'
+  | 'cancelled';
+
+export type TechnicianStatus = 'available' | 'in_shop' | 'on_site' | 'on_break' | 'off_duty';
+
+export type UserRole = 'customer' | 'technician' | 'sales' | 'manager' | 'admin';
+
+export type TreasuryAccount = 'cash' | 'bank_muscat' | 'oman_arab_bank';
+
+export type ToastTone = 'success' | 'error' | 'warning' | 'info' | 'admin' | 'customer';
+
+export type InvoiceTemplateId =
+  | 'classic_blue'
+  | 'minimal_clean'
+  | 'crimson_red'
+  | 'executive_black'
+  | 'blue_red_duo'
+  | 'obsidian_red'
+  | 'royal_navy'
+  | 'slate_minimal'
+  | 'emerald_tech'
+  | 'bilingual_pro';
+
+export interface InvoiceTemplateOption {
+  id: InvoiceTemplateId;
+  nameAr: string;
+  nameEn: string;
+  swatch: string;
+}
+
+export const INVOICE_TEMPLATES: InvoiceTemplateOption[] = [
+  { id: 'classic_blue', nameAr: 'تصميم المركز الرسمي', nameEn: 'MTC Official', swatch: 'bg-gradient-to-r from-[#0E4B8A] to-[#991B1B]' },
+  { id: 'minimal_clean', nameAr: 'بسيط وأنيق', nameEn: 'Minimal Clean', swatch: 'bg-slate-400' },
+  { id: 'crimson_red', nameAr: 'أحمر عصري', nameEn: 'Crimson Red', swatch: 'bg-red-700' },
+  { id: 'executive_black', nameAr: 'أسود فاخر', nameEn: 'Executive Black', swatch: 'bg-slate-950' },
+  { id: 'blue_red_duo', nameAr: 'أزرق وأحمر', nameEn: 'Blue & Red Duo', swatch: 'bg-gradient-to-r from-blue-700 to-red-600' },
+  { id: 'obsidian_red', nameAr: 'أسود وأحمر', nameEn: 'Black & Red', swatch: 'bg-gradient-to-r from-slate-900 to-red-700' },
+  { id: 'royal_navy', nameAr: 'كحلي ملكي', nameEn: 'Royal Navy', swatch: 'bg-indigo-950' },
+  { id: 'slate_minimal', nameAr: 'رمادي مبسّط', nameEn: 'Slate Minimal', swatch: 'bg-slate-700' },
+  { id: 'emerald_tech', nameAr: 'أخضر تقني', nameEn: 'Emerald Tech', swatch: 'bg-emerald-700' },
+  { id: 'bilingual_pro', nameAr: 'ثنائي اللغة رسمي', nameEn: 'Bilingual Pro', swatch: 'bg-gradient-to-r from-sky-800 to-slate-900' },
+];
+
+export const TREASURY_ACCOUNT_LABELS: Record<TreasuryAccount, { ar: string; en: string }> = {
+  cash: { ar: 'الخزينة النقدية (كاش)', en: 'Cash Treasury' },
+  bank_muscat: { ar: 'بنك مسقط (Bank Muscat)', en: 'Bank Muscat' },
+  oman_arab_bank: { ar: 'بنك عمان العربي (OAB)', en: 'Oman Arab Bank' },
+};
+
+export interface UserPermissions {
+  manageProducts: boolean;
+  manageOrders: boolean;
+  manageMaintenance: boolean;
+  manageTechnicians: boolean;
+  manageInvoices?: boolean;
+  manageQuotations?: boolean;
+  manageSuppliers?: boolean;
+  manageAccounting?: boolean;
+  viewDailyReport?: boolean;
+  viewFinancialTotals?: boolean;
+  manageUsers: boolean;
+  deleteRecords?: boolean;
+}
+
+export interface UserProfile {
+  id: string;
+  uid: string;
+  email: string;
+  username?: string;
+  displayName: string;
+  phone: string;
+  role: UserRole;
+  permissions: UserPermissions;
+  approvedSignature?: string;
+  maxDiscountPercent?: number;
+  allowedDiscountCustomer?: string;
+  maxPrintCount?: number;
+  active: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface StaffInvite {
+  id: string;
+  email: string;
+  username?: string;
+  displayName: string;
+  phone: string;
+  role: UserRole;
+  permissions: UserPermissions;
+  approvedSignature?: string;
+  maxDiscountPercent?: number;
+  allowedDiscountCustomer?: string;
+  maxPrintCount?: number;
+  active: boolean;
+  invitedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface Technician {
+  id: string;
+  name: string;
+  phone: string;
+  specialty: string;
+  status: TechnicianStatus;
+  currentLocation: string;
+  assignedTicketId: string;
+  assignedTicketCode: string;
+  lastNote: string;
+  userId: string;
+  approvedSignature?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface TechnicianLog {
+  id: string;
+  actorId: string;
+  actorName: string;
+  status: TechnicianStatus;
+  location: string;
+  note: string;
+  ticketCode: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  category: ProductCategory;
+  brand: string;
+  price: number;
+  costPrice?: number;
+  stockQty: number;
+  status: ProductStatus;
+  warranty: string;
+  specs: string;
+  imageUrl: string;
+  featured: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+  isDemo?: boolean;
+}
+
+export interface CartItem {
+  productId: string;
+  name: string;
+  price: number;
+  costPrice?: number;
+  qty: number;
+  imageUrl: string;
+}
+
+export interface OrderRecord {
+  id: string;
+  orderCode: string;
+  ownerId: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryMethod: DeliveryMethod;
+  deliveryArea?: string;
+  deliverySlot?: string;
+  deliveryFee?: number;
+  address: string;
+  paymentMethod?: 'cod' | 'online_card' | 'bank_muscat' | 'oman_arab_bank';
+  paymentReference?: string;
+  items: CartItem[];
+  totalAmount: number;
+  notes: string;
+  status: OrderStatus;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface TicketPartUsed {
+  productId?: string;
+  name: string;
+  qty: number;
+  unitPrice: number;
+  unitCost: number;
+}
+
+export interface MaintenanceTicket {
+  id: string;
+  ticketCode: string;
+  ownerId: string;
+  customerName: string;
+  customerPhone: string;
+  serviceMode: ServiceMode;
+  deviceType: string;
+  deviceBrand: string;
+  issueSummary: string;
+  area: string;
+  address: string;
+  preferredSlot: string;
+  status: TicketStatus;
+  quoteAmount: number;
+  quoteNote: string;
+  partsUsed?: TicketPartUsed[];
+  assignedTechId?: string;
+  assignedTechName?: string;
+  customerSignature?: string;
+  customerSignedName?: string;
+  customerApprovedAt?: Timestamp | null;
+  staffSignature?: string;
+  staffSignedName?: string;
+  staffSignedAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'customer' | 'admin';
+  text: string;
+  createdAt?: Timestamp | null;
+}
+
+export type InvoiceLinkedType = 'none' | 'order' | 'maintenance' | 'quotation';
+export type InvoiceStatus = 'draft' | 'issued' | 'paid';
+export type InvoicePaymentMethod = 'cash' | 'card' | 'transfer' | 'cod';
+
+export interface InvoiceItem {
+  productId?: string;
+  description: string;
+  qty: number;
+  unitPrice: number;
+  unitCost?: number;
+}
+
+export interface Invoice {
+  id: string;
+  invoiceCode: string;
+  linkedType: InvoiceLinkedType;
+  linkedId: string;
+  linkedCode: string;
+  quotationCode?: string;
+  customerName: string;
+  customerPhone: string;
+  items: InvoiceItem[];
+  subtotal: number;
+  discount: number;
+  taxPercent: number;
+  taxAmount: number;
+  totalAmount: number;
+  costTotal?: number;
+  paymentMethod: InvoicePaymentMethod;
+  paymentAccount?: TreasuryAccount;
+  templateId?: InvoiceTemplateId;
+  status: InvoiceStatus;
+  warrantyPeriod?: string;
+  notes: string;
+  staffSignature?: string;
+  staffSignedName?: string;
+  staffSignedAt?: Timestamp | null;
+  customerSignature?: string;
+  customerSignedName?: string;
+  printCount?: number;
+  lastPrintedBy?: string;
+  lastPrintedAt?: Timestamp | null;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type QuotationStatus = 'draft' | 'sent' | 'approved' | 'converted' | 'rejected';
+
+export interface Quotation {
+  id: string;
+  quotationCode: string;
+  customerName: string;
+  customerPhone: string;
+  customerCompany?: string;
+  validUntil?: string;
+  items: InvoiceItem[];
+  subtotal: number;
+  discount: number;
+  taxPercent: number;
+  taxAmount: number;
+  totalAmount: number;
+  status: QuotationStatus;
+  notes: string;
+  staffSignature?: string;
+  staffSignedName?: string;
+  customerSignature?: string;
+  customerSignedName?: string;
+  printCount?: number;
+  lastPrintedBy?: string;
+  lastPrintedAt?: Timestamp | null;
+  convertedInvoiceId?: string;
+  convertedInvoiceCode?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone: string;
+  company?: string;
+  email?: string;
+  address?: string;
+  openingBalance: number;
+  notes?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface CustomerLedger {
+  id: string;
+  name: string;
+  phone: string;
+  company?: string;
+  email?: string;
+  address?: string;
+  openingBalance: number;
+  notes?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface PurchaseItem {
+  productId?: string;
+  name: string;
+  qty: number;
+  unitCost: number;
+}
+
+export interface PurchaseRecord {
+  id: string;
+  purchaseCode: string;
+  supplierId?: string;
+  supplierName: string;
+  supplierPhone?: string;
+  items: PurchaseItem[];
+  totalAmount: number;
+  paidAmount: number;
+  paymentAccount: TreasuryAccount;
+  notes?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface ExpenseRecord {
+  id: string;
+  category: string;
+  title: string;
+  amount: number;
+  paymentAccount: TreasuryAccount;
+  notes?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface CustomerReceiptRecord {
+  id: string;
+  receiptCode: string;
+  customerId?: string;
+  customerName: string;
+  customerPhone: string;
+  amount: number;
+  paymentAccount: TreasuryAccount;
+  referenceInvoiceCode?: string;
+  notes?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface ReturnRecord {
+  id: string;
+  returnCode: string;
+  returnType: 'sales' | 'purchase';
+  partyName: string;
+  partyPhone?: string;
+  productId?: string;
+  itemName: string;
+  qty: number;
+  unitPrice: number;
+  totalAmount: number;
+  paymentAccount: TreasuryAccount;
+  reason?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface TreasuryTransfer {
+  id: string;
+  fromAccount: TreasuryAccount;
+  toAccount: TreasuryAccount;
+  amount: number;
+  notes?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface FeedbackItem {
+  id: string;
+  ownerId?: string;
+  customerName: string;
+  customerPhone: string;
+  kind: 'review' | 'complaint' | 'suggestion';
+  rating: number;
+  message: string;
+  status: 'new' | 'read' | 'resolved';
+  adminReply?: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface DailyActivityLog {
+  id: string;
+  dayKey: string; // YYYY-MM-DD local date, auto-cleared after 12:00 AM
+  actionType: 'invoice' | 'quotation' | 'print' | 'feedback';
+  documentCode: string;
+  customerName: string;
+  amount?: number;
+  actorUid: string;
+  actorName: string;
+  summary: string;
+  createdAt?: Timestamp | null;
+}
+
+export type AppView = 'home' | 'store' | 'maintenance' | 'tracking' | 'admin';
+
+export const EMPTY_PERMISSIONS: UserPermissions = {
+  manageProducts: false,
+  manageOrders: false,
+  manageMaintenance: false,
+  manageTechnicians: false,
+  manageInvoices: false,
+  manageQuotations: false,
+  manageSuppliers: false,
+  manageAccounting: false,
+  viewDailyReport: false,
+  viewFinancialTotals: false,
+  manageUsers: false,
+  deleteRecords: false,
+};
+
+export const ROLE_PRESET_PERMISSIONS: Record<UserRole, UserPermissions> = {
+  customer: {
+    manageProducts: false,
+    manageOrders: false,
+    manageMaintenance: false,
+    manageTechnicians: false,
+    manageInvoices: false,
+    manageQuotations: false,
+    manageSuppliers: false,
+    manageAccounting: false,
+    viewDailyReport: false,
+    viewFinancialTotals: false,
+    manageUsers: false,
+    deleteRecords: false,
+  },
+  technician: {
+    manageProducts: false,
+    manageOrders: false,
+    manageMaintenance: true,
+    manageTechnicians: true,
+    manageInvoices: false,
+    manageQuotations: false,
+    manageSuppliers: false,
+    manageAccounting: false,
+    viewDailyReport: false,
+    viewFinancialTotals: false,
+    manageUsers: false,
+    deleteRecords: false,
+  },
+  sales: {
+    manageProducts: true,
+    manageOrders: true,
+    manageMaintenance: false,
+    manageTechnicians: false,
+    manageInvoices: true,
+    manageQuotations: true,
+    manageSuppliers: false,
+    manageAccounting: false,
+    viewDailyReport: false,
+    viewFinancialTotals: false,
+    manageUsers: false,
+    deleteRecords: false,
+  },
+  manager: {
+    manageProducts: true,
+    manageOrders: true,
+    manageMaintenance: true,
+    manageTechnicians: true,
+    manageInvoices: true,
+    manageQuotations: true,
+    manageSuppliers: true,
+    manageAccounting: false,
+    viewDailyReport: false,
+    viewFinancialTotals: false,
+    manageUsers: false,
+    deleteRecords: false,
+  },
+  admin: {
+    manageProducts: true,
+    manageOrders: true,
+    manageMaintenance: true,
+    manageTechnicians: true,
+    manageInvoices: true,
+    manageQuotations: true,
+    manageSuppliers: true,
+    manageAccounting: true,
+    viewDailyReport: true,
+    viewFinancialTotals: true,
+    manageUsers: true,
+    deleteRecords: true,
+  },
+};
+
+export const ROLE_LABELS: Record<UserRole, string> = {
+  customer: 'عميل',
+  technician: 'فني صيانة',
+  sales: 'مبيعات',
+  manager: 'مشرف عام',
+  admin: 'مدير النظام',
+};
+
+export const PERMISSION_LABELS: Record<keyof UserPermissions, string> = {
+  manageProducts: 'إدارة البضائع',
+  manageOrders: 'إدارة الطلبات',
+  manageMaintenance: 'إدارة الصيانة',
+  manageTechnicians: 'الفنيين وحركتهم',
+  manageInvoices: 'إدارة الفواتير',
+  manageQuotations: 'عروض الأسعار',
+  manageSuppliers: 'الموردون والمشتريات',
+  manageAccounting: 'المحاسبة والخزينة والتقارير',
+  viewDailyReport: 'تقرير اليومية',
+  viewFinancialTotals: 'الإجماليات والملخصات المالية',
+  manageUsers: 'صلاحيات المستخدمين',
+  deleteRecords: 'حذف المستندات والسجلات',
+};
+
+export const INVOICE_STATUS_LABELS: Record<InvoiceStatus, string> = {
+  draft: 'مسودة',
+  issued: 'صادرة',
+  paid: 'مدفوعة',
+};
+
+export const QUOTATION_STATUS_LABELS: Record<QuotationStatus, string> = {
+  draft: 'مسودة',
+  sent: 'مُرسل للعميل',
+  approved: 'معتمد من العميل',
+  converted: 'محوّل لفاتورة',
+  rejected: 'مرفوض',
+};
+
+export const PAYMENT_METHOD_LABELS: Record<InvoicePaymentMethod, string> = {
+  cash: 'نقداً',
+  card: 'بطاقة / دفع إلكتروني',
+  transfer: 'تحويل بنكي',
+  cod: 'عند الاستلام',
+};
+
+export const TECH_STATUS_LABELS: Record<TechnicianStatus, string> = {
+  available: 'متاح وجاهز',
+  in_shop: 'داخل المحل',
+  on_site: 'في مهمة ميدانية',
+  on_break: 'استراحة',
+  off_duty: 'خارج الدوام',
+};
+
+export const TECH_SPECIALTIES = [
+  'صيانة لابتوبات وهاردوير',
+  'سوفتوير وشبكات',
+  'زيارات ميدانية ومكاتب',
+  'تجميع أجهزة وتطوير',
+  'طابعات وأنظمة نقاط بيع',
+];
+
+export const CATEGORY_LABELS: Record<string, string> = {
+  all: 'الكل',
+  laptops: 'لابتوبات',
+  desktops: 'أجهزة مكتبية وتجميعات',
+  printers: 'طابعات وسكانر',
+  inks: 'أحبار ومستهلكات',
+  monitors: 'شاشات عرض',
+  networking: 'شبكات وراوترات',
+  components: 'قطع غيار وتخزين',
+  security: 'كاميرات وأنظمة أمنية',
+  accessories: 'إكسسوارات وملحقات',
+};
+
+export const PRODUCT_STATUS_LABELS: Record<ProductStatus, string> = {
+  in_stock: 'متوفر',
+  low_stock: 'كمية محدودة',
+  out_of_stock: 'غير متوفر حالياً',
+};
+
+export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  new: 'طلب جديد',
+  confirmed: 'تم التأكيد',
+  preparing: 'قيد التجهيز',
+  ready: 'جاهز للاستلام',
+  completed: 'مكتمل',
+  cancelled: 'ملغي',
+};
+
+export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
+  received: 'تم الاستلام',
+  diagnosing: 'قيد الفحص',
+  quoted: 'عرض سعر جاهز',
+  in_progress: 'قيد الإصلاح',
+  ready: 'جاهز للتسليم',
+  delivered: 'تم التسليم',
+  cancelled: 'ملغي',
+};
+
+export const TICKET_FLOW_STEPS: TicketStatus[] = [
+  'received',
+  'diagnosing',
+  'quoted',
+  'in_progress',
+  'ready',
+  'delivered',
+];
+
+export const ORDER_FLOW_STEPS: OrderStatus[] = [
+  'new',
+  'confirmed',
+  'preparing',
+  'ready',
+  'completed',
+];
+
+export function formatOMR(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const formatted = safe.toLocaleString('en-US', {
+    minimumFractionDigits: safe % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  return `${formatted} ر.ع.`;
+}
+
+export function formatShortDate(ts?: Timestamp | null): string {
+  if (!ts) return 'الآن';
+  const date = ts.toDate();
+  return date.toLocaleDateString('ar-OM-u-nu-latn', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function getTodayDayKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function generateCode(
+  prefix: 'ORD' | 'MTC' | 'INV' | 'QUO' | 'PUR' | 'REC' | 'RET',
+): string {
+  const num = Math.floor(100000 + Math.random() * 899999);
+  return `${prefix}-${num}`;
+}
+
+export function buildWhatsAppUrl(message: string, phone = '96899500475'): string {
+  const digits = phone
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/\D/g, '');
+  const normalized = digits.startsWith('968')
+    ? digits
+    : digits.length === 8
+      ? `968${digits}`
+      : digits || '96899500475';
+  return `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`;
+}
+
+export function hasAnyStaffPermission(perms: UserPermissions): boolean {
+  return (
+    perms.manageProducts ||
+    perms.manageOrders ||
+    perms.manageMaintenance ||
+    perms.manageTechnicians ||
+    Boolean(perms.manageInvoices) ||
+    Boolean(perms.manageQuotations) ||
+    Boolean(perms.manageSuppliers) ||
+    Boolean(perms.manageAccounting) ||
+    Boolean(perms.viewDailyReport) ||
+    Boolean(perms.viewFinancialTotals) ||
+    perms.manageUsers
+  );
+}

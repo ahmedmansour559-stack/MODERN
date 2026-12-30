@@ -12,7 +12,6 @@ import {
   FileSpreadsheet,
   FileText,
   Package,
-  Pencil,
   PenLine,
   Plus,
   Printer,
@@ -1008,14 +1007,18 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
         }
         const ref = await addDoc(collection(db, 'invoices'), createPayload);
 
-        // Log daily activity so Owner gets notified and tracked for today
-        await onLogDailyActivity?.({
-          actionType: 'invoice',
-          documentCode: invoiceCode,
-          customerName: cleanName,
-          amount: totals.totalAmount,
-          summary: `إصدار فاتورة جديدة (${invoiceCode}) للعميل ${cleanName}`,
-        });
+        // Log daily activity so Owner gets notified and tracked for today (never fail saved invoice)
+        try {
+          await onLogDailyActivity?.({
+            actionType: 'invoice',
+            documentCode: invoiceCode,
+            customerName: cleanName,
+            amount: totals.totalAmount,
+            summary: `إصدار فاتورة جديدة (${invoiceCode}) للعميل ${cleanName}`,
+          });
+        } catch {
+          // ignore daily-log failure
+        }
 
         const localCreated: Invoice = {
           id: ref.id,
@@ -1052,11 +1055,13 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
         onNotify(`تم إصدار الفاتورة ${invoiceCode} — جاهزة للطباعة أو إرسال PDF واتساب.`, 'success');
       }
     } catch (error) {
-      onNotify('تعذّر حفظ الفاتورة، تأكد من الصلاحيات والبيانات.', 'error');
-      handleFirestoreError(
-        error,
-        editingInvoice ? OperationType.UPDATE : OperationType.CREATE,
-        editingInvoice ? `invoices/${editingInvoice.id}` : 'invoices',
+      const errCode = (error as { code?: string })?.code || '';
+      console.error('Invoice save error:', errCode, error);
+      onNotify(
+        errCode === 'permission-denied'
+          ? 'رفضت قاعدة البيانات حفظ الفاتورة — تأكد من صلاحية «إدارة الفواتير» أو تحديث قواعد Firestore.'
+          : 'تعذّر حفظ الفاتورة، تأكد من الصلاحيات والبيانات.',
+        'error',
       );
     } finally {
       setSaving(false);
@@ -2462,11 +2467,20 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
                       return (
                         <tr
                           key={inv.id}
-                          className={`transition-colors ${
-                            isChecked ? 'bg-emerald-50/70' : 'hover:bg-emerald-50/30'
+                          onClick={() => {
+                            if (canEditInvoices) {
+                              setSahlSelectedInvoiceId(inv.id);
+                              setSalesViewMode('sahl');
+                            } else {
+                              setPreviewInvoice(inv);
+                            }
+                          }}
+                          title={canEditInvoices ? 'اضغط على الفاتورة لفتحها' : 'اضغط لمعاينة الفاتورة'}
+                          className={`cursor-pointer transition-colors ${
+                            isChecked ? 'bg-emerald-50/70' : 'hover:bg-emerald-50/45'
                           }`}
                         >
-                          <td className="py-2 px-2 text-center">
+                          <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
                             <input
                               type="checkbox"
                               checked={isChecked}
@@ -2505,7 +2519,7 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
                           <td className="py-2 px-1.5 sm:px-2 text-end font-extrabold text-emerald-950 tabular-nums whitespace-nowrap">
                             {formatOMR(inv.totalAmount)}
                           </td>
-                          <td className="py-2 px-1.5 sm:px-2.5 whitespace-nowrap">
+                          <td className="py-2 px-1.5 sm:px-2.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                             <div className="flex items-center justify-center gap-1">
                               {inv.status !== 'paid' && canEditInvoices && (
                                 <button
@@ -2536,19 +2550,6 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
                               >
                                 <Printer className="h-3.5 w-3.5" />
                               </button>
-                              {canEditInvoices && (
-                                <button
-                                  type="button"
-                                  title="فتح وتعديل في شاشة البيع السريعة"
-                                  onClick={() => {
-                                    setSahlSelectedInvoiceId(inv.id);
-                                    setSalesViewMode('sahl');
-                                  }}
-                                  className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:text-emerald-700 hover:border-emerald-300"
-                                >
-                                  <Pencil className="h-3.5 w-3.5" />
-                                </button>
-                              )}
                               {(isOwner || canDeleteRecords) && (
                                 confirmDeleteId === inv.id ? (
                                   <span className="inline-flex items-center gap-1">
@@ -3498,11 +3499,16 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
                           return (
                             <tr
                               key={p.id}
-                              className={`transition-colors ${
-                                isChecked ? 'bg-rose-50/70' : 'hover:bg-rose-50/30'
+                              onClick={() => {
+                                setSahlSelectedPurchaseId(p.id);
+                                setPurchaseViewMode('sahl');
+                              }}
+                              title="اضغط على فاتورة الشراء لفتحها"
+                              className={`cursor-pointer transition-colors ${
+                                isChecked ? 'bg-rose-50/70' : 'hover:bg-rose-50/45'
                               }`}
                             >
-                              <td className="py-2 px-2.5 text-center">
+                              <td className="py-2 px-2.5 text-center" onClick={(e) => e.stopPropagation()}>
                                 <input
                                   type="checkbox"
                                   checked={isChecked}
@@ -3543,21 +3549,8 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
                               >
                                 {remaining > 0.001 ? formatOMR(remaining) : '—'}
                               </td>
-                              <td className="py-2 px-2.5 whitespace-nowrap">
+                              <td className="py-2 px-2.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                                 <div className="flex items-center justify-center gap-1">
-                                  {onUpdatePurchase && (
-                                    <button
-                                      type="button"
-                                      title="فتح وتعديل في شاشة الشراء السريعة"
-                                      onClick={() => {
-                                        setSahlSelectedPurchaseId(p.id);
-                                        setPurchaseViewMode('sahl');
-                                      }}
-                                      className="rounded-md border border-slate-300 bg-slate-50 p-1.5 text-slate-700 hover:bg-slate-200"
-                                    >
-                                      <Pencil className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
                                   {(isOwner || canDeleteRecords) && onDeletePurchase && (
                                     confirmDeletePurId === p.id ? (
                                       <span className="inline-flex items-center gap-1">

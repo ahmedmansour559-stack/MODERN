@@ -5302,9 +5302,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     const smartCode = generateSmartProductCode(p.name, p.brand);
 
                     return (
-                      <label
+                      <div
                         key={p.id}
-                        onClick={() => setActiveProductRowIdx(pIdx)}
+                        onClick={() => {
+                          setActiveProductRowIdx(pIdx);
+                          if (canEditProductPerm) handleEditProduct(p);
+                        }}
+                        title={canEditProductPerm ? 'اضغط على الصنف لفتحه وتعديله' : undefined}
                         className={`px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 cursor-pointer transition-colors ${
                           isRowActive
                             ? 'bg-sky-50 ring-2 ring-inset ring-sky-400/80'
@@ -5317,6 +5321,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <input
                             type="checkbox"
                             checked={isChecked}
+                            onClick={(e) => e.stopPropagation()}
                             onChange={() => toggleSelectProduct(p.id)}
                             className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500 shrink-0"
                           />
@@ -5355,7 +5360,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {formatOMR(p.price)}
                           </span>
                         </div>
-                      </label>
+                      </div>
                     );
                   })
                 )}

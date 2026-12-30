@@ -2250,7 +2250,12 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
             ) : (
               <div className="divide-y divide-slate-100">
                 {filteredExpenses.map((exp) => (
-                  <div key={exp.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                  <div
+                    key={exp.id}
+                    onClick={() => setPrintableVoucher({ kind: 'payment', record: exp })}
+                    title="اضغط لفتح ومعاينة سند الصرف"
+                    className="py-2 px-1.5 -mx-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-rose-50/50 transition-colors"
+                  >
                     <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
                       {exp.voucherCode && (
                         <span className="font-mono font-bold text-rose-700 shrink-0">
@@ -2272,7 +2277,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                         {exp.createdByName} · {formatShortDate(exp.createdAt)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                       <span className="font-extrabold text-rose-700 tabular-nums">
                         -{formatOMR(exp.amount)}
                       </span>
@@ -2670,7 +2675,18 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
             ) : (
               <div className="divide-y divide-slate-100">
                 {pagedReceipts.map((r) => (
-                  <div key={r.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                  <div
+                    key={r.id}
+                    onClick={() =>
+                      setPrintableVoucher({
+                        kind: 'receipt',
+                        record: r,
+                        initialShowStamp: recShowStamp,
+                      })
+                    }
+                    title="اضغط لفتح ومعاينة سند القبض"
+                    className="py-2 px-1.5 -mx-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-emerald-50/50 transition-colors"
+                  >
                     <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
                       <span className="font-bold text-slate-900 truncate sm:order-2">{r.customerName}</span>
                       <span className="font-mono text-[11px] sm:text-xs font-bold text-emerald-700 shrink-0 sm:order-1">
@@ -2685,7 +2701,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                         {r.notes ? ` · ${r.notes}` : ''} · {formatShortDate(r.createdAt)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                       <span className="font-extrabold text-emerald-700 tabular-nums">
                         +{formatOMR(r.amount)}
                       </span>

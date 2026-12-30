@@ -279,6 +279,16 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     [products],
   );
 
+  // Keep paymentChoice aligned with allowed cash/credit purchase permissions
+  useEffect(() => {
+    if (isOwner) return;
+    if (paymentChoice !== 'credit' && !allowPurCash && allowPurCredit) {
+      setPaymentChoice('credit');
+    } else if (paymentChoice === 'credit' && !allowPurCredit && allowPurCash) {
+      setPaymentChoice('cash');
+    }
+  }, [isOwner, paymentChoice, allowPurCash, allowPurCredit]);
+
   // Start fresh blank purchase invoice
   const handleNewInvoice = useCallback(() => {
     setActivePurchaseId(null);
@@ -286,7 +296,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     setSupplierId('');
     setSupplierName('');
     setNotes('');
-    setPaymentChoice('cash');
+    setPaymentChoice(allowPurCash ? 'cash' : 'credit');
     setQuickQuery('');
     setQuickSelectedProduct(null);
     setQuickQty('1');
@@ -301,7 +311,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     setInvoiceDiscountPercent('0');
     setConfirmDeleteOpen(false);
     window.setTimeout(() => searchInputRef.current?.focus(), 40);
-  }, []);
+  }, [allowPurCash]);
 
   // Load initialPurchaseId if provided
   useEffect(() => {

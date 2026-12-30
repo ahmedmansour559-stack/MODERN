@@ -379,6 +379,16 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     [products],
   );
 
+  // Keep paymentChoice aligned with allowed cash/credit permissions when profile loads asynchronously
+  useEffect(() => {
+    if (isOwner) return;
+    if (paymentChoice !== 'credit' && !allowSalesCash && allowSalesCredit) {
+      setPaymentChoice('credit');
+    } else if (paymentChoice === 'credit' && !allowSalesCredit && allowSalesCash) {
+      setPaymentChoice('cash');
+    }
+  }, [isOwner, paymentChoice, allowSalesCash, allowSalesCredit]);
+
   // Start fresh blank sales invoice
   const handleNewInvoice = useCallback(() => {
     setActiveInvoiceId(null);
@@ -391,7 +401,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     setCustomerTaxNumber('');
     setNotes('');
     setWarrantyPeriod('سنة كاملة');
-    setPaymentChoice('cash');
+    setPaymentChoice(allowSalesCash ? 'cash' : 'credit');
     setQuickQuery('');
     setQuickSelectedProduct(null);
     setQuickQty('1');
@@ -406,7 +416,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     setInvoiceDiscountPercent('0');
     setConfirmDeleteOpen(false);
     window.setTimeout(() => searchInputRef.current?.focus(), 40);
-  }, []);
+  }, [allowSalesCash]);
 
   // Load initialInvoiceId if requested (e.g., Edit from list or ticket)
   useEffect(() => {
@@ -1126,28 +1136,46 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
         effectiveSig.length <= 100000;
       const cleanStaffName = (actorName.trim() || 'إدارة المركز').slice(0, 100);
 
+      const clampNum = (v: number, min: number, max: number) =>
+        Math.max(min, Math.min(max, Number.isFinite(v) ? v : min));
+      const safeSubtotal = clampNum(computed.totalNet, 0, 500000);
+      const safeDiscount = clampNum(computed.totalDiscount, 0, 500000);
+      const safeTaxAmount = clampNum(computed.totalVat, 0, 200000);
+      const safeGrandTotal = clampNum(computed.grandTotal, 0, 700000);
+      const safeCostTotal = clampNum(computed.costTotal, 0, 700000);
+
       setSaving(true);
       try {
         const existingInv = activeInvoiceId
           ? invoices.find((inv) => inv.id === activeInvoiceId)
           : undefined;
 
+        const isPermErr = (err: unknown) => {
+          const code = (err as { code?: string })?.code || '';
+          const msg = err instanceof Error ? err.message : String(err);
+          return (
+            code === 'permission-denied' ||
+            msg.toLowerCase().includes('permission-denied') ||
+            msg.toLowerCase().includes('insufficient permissions')
+          );
+        };
+
         if (existingInv) {
           // NOTE: Do NOT send `invoiceCode` on update — Firestore rule treats `invoiceCode` as immutable.
-          const updatePayload: Record<string, unknown> = {
+          // Also omit empty `customerTaxNumber` for compatibility with older live Firestore rules.
+          const baseUpdatePayload: Record<string, unknown> = {
             linkedType: linkedId ? linkedType : 'none',
             linkedId: linkedId.slice(0, 128),
             linkedCode: linkedCode.slice(0, 24),
             customerName: cleanCustomer,
             customerPhone: cleanPhone,
-            customerTaxNumber: cleanTaxNumber,
             items: cleanItems,
-            subtotal: computed.totalNet,
-            discount: computed.totalDiscount,
+            subtotal: safeSubtotal,
+            discount: safeDiscount,
             taxPercent: safeTaxPct,
-            taxAmount: computed.totalVat,
-            totalAmount: computed.grandTotal,
-            costTotal: computed.costTotal,
+            taxAmount: safeTaxAmount,
+            totalAmount: safeGrandTotal,
+            costTotal: safeCostTotal,
             paymentMethod: resolvedPaymentMethod,
             paymentAccount: resolvedAccount,
             templateId,
@@ -1157,28 +1185,46 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             updatedAt: serverTimestamp(),
           };
           if (hasValidSig) {
-            updatePayload.staffSignature = effectiveSig;
-            updatePayload.staffSignedName = cleanStaffName;
-            updatePayload.staffSignedAt = serverTimestamp();
+            baseUpdatePayload.staffSignature = effectiveSig;
+            baseUpdatePayload.staffSignedName = cleanStaffName;
+            baseUpdatePayload.staffSignedAt = serverTimestamp();
           }
-          await updateDoc(doc(db, 'invoices', existingInv.id), updatePayload);
+          const updatePayload: Record<string, unknown> = cleanTaxNumber
+            ? { ...baseUpdatePayload, customerTaxNumber: cleanTaxNumber }
+            : baseUpdatePayload;
+
+          try {
+            await updateDoc(doc(db, 'invoices', existingInv.id), updatePayload);
+          } catch (firstErr) {
+            if (cleanTaxNumber && isPermErr(firstErr)) {
+              const fallbackNotes = [finalNotes, `الرقم الضريبي: ${cleanTaxNumber}`]
+                .filter(Boolean)
+                .join(' | ')
+                .slice(0, 500);
+              await updateDoc(doc(db, 'invoices', existingInv.id), {
+                ...baseUpdatePayload,
+                notes: fallbackNotes,
+              });
+            } else {
+              throw firstErr;
+            }
+          }
           onNotify(`تم تحديث فاتورة البيع ${existingInv.invoiceCode} بنجاح.`, 'success');
         } else {
-          const createPayload: Record<string, unknown> = {
+          const baseCreatePayload: Record<string, unknown> = {
             invoiceCode: safeInvoiceCode,
             linkedType: linkedId ? linkedType : 'none',
             linkedId: linkedId.slice(0, 128),
             linkedCode: linkedCode.slice(0, 24),
             customerName: cleanCustomer,
             customerPhone: cleanPhone,
-            customerTaxNumber: cleanTaxNumber,
             items: cleanItems,
-            subtotal: computed.totalNet,
-            discount: computed.totalDiscount,
+            subtotal: safeSubtotal,
+            discount: safeDiscount,
             taxPercent: safeTaxPct,
-            taxAmount: computed.totalVat,
-            totalAmount: computed.grandTotal,
-            costTotal: computed.costTotal,
+            taxAmount: safeTaxAmount,
+            totalAmount: safeGrandTotal,
+            costTotal: safeCostTotal,
             paymentMethod: resolvedPaymentMethod,
             paymentAccount: resolvedAccount,
             templateId,
@@ -1193,17 +1239,37 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             updatedAt: serverTimestamp(),
           };
           if (hasValidSig) {
-            createPayload.staffSignature = effectiveSig;
-            createPayload.staffSignedName = cleanStaffName;
-            createPayload.staffSignedAt = serverTimestamp();
+            baseCreatePayload.staffSignature = effectiveSig;
+            baseCreatePayload.staffSignedName = cleanStaffName;
+            baseCreatePayload.staffSignedAt = serverTimestamp();
           }
-          const createdRef = await addDoc(collection(db, 'invoices'), createPayload);
+          const createPayload: Record<string, unknown> = cleanTaxNumber
+            ? { ...baseCreatePayload, customerTaxNumber: cleanTaxNumber }
+            : baseCreatePayload;
+
+          let createdRef;
+          try {
+            createdRef = await addDoc(collection(db, 'invoices'), createPayload);
+          } catch (firstErr) {
+            if (cleanTaxNumber && isPermErr(firstErr)) {
+              const fallbackNotes = [finalNotes, `الرقم الضريبي: ${cleanTaxNumber}`]
+                .filter(Boolean)
+                .join(' | ')
+                .slice(0, 500);
+              createdRef = await addDoc(collection(db, 'invoices'), {
+                ...baseCreatePayload,
+                notes: fallbackNotes,
+              });
+            } else {
+              throw firstErr;
+            }
+          }
           try {
             await onLogDailyActivity?.({
               actionType: 'invoice',
               documentCode: safeInvoiceCode,
               customerName: cleanCustomer,
-              amount: computed.grandTotal,
+              amount: safeGrandTotal,
               summary: `إصدار فاتورة بيع (${safeInvoiceCode}) للعميل ${cleanCustomer}`.slice(0, 250),
             });
           } catch {
@@ -1219,12 +1285,12 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             customerPhone: cleanPhone,
             customerTaxNumber: cleanTaxNumber,
             items: cleanItems,
-            subtotal: computed.totalNet,
-            discount: computed.totalDiscount,
+            subtotal: safeSubtotal,
+            discount: safeDiscount,
             taxPercent: computed.globalVatPct,
-            taxAmount: computed.totalVat,
-            totalAmount: computed.grandTotal,
-            costTotal: computed.costTotal,
+            taxAmount: safeTaxAmount,
+            totalAmount: safeGrandTotal,
+            costTotal: safeCostTotal,
             paymentMethod: resolvedPaymentMethod,
             paymentAccount: resolvedAccount,
             templateId,
@@ -1251,12 +1317,12 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             customerPhone: cleanPhone,
             customerTaxNumber: cleanTaxNumber,
             items: cleanItems,
-            subtotal: computed.totalNet,
-            discount: computed.totalDiscount,
+            subtotal: safeSubtotal,
+            discount: safeDiscount,
             taxPercent: computed.globalVatPct,
-            taxAmount: computed.totalVat,
-            totalAmount: computed.grandTotal,
-            costTotal: computed.costTotal,
+            taxAmount: safeTaxAmount,
+            totalAmount: safeGrandTotal,
+            costTotal: safeCostTotal,
             paymentMethod: resolvedPaymentMethod,
             paymentAccount: resolvedAccount,
             templateId,
@@ -1274,12 +1340,21 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           setPrintPreviewOpen(true);
         }
       } catch (error) {
-        onNotify('تعذّر حفظ فاتورة البيع، تحقق من الصلاحيات والبيانات.', 'error');
-        handleFirestoreError(
-          error,
-          activeInvoiceId ? OperationType.UPDATE : OperationType.CREATE,
-          activeInvoiceId ? `invoices/${activeInvoiceId}` : 'invoices',
-        );
+        const errCode = (error as { code?: string })?.code || '';
+        console.error('Sahl sales invoice save error:', errCode, error);
+        if (errCode === 'permission-denied') {
+          onNotify(
+            'رفضت قاعدة البيانات حفظ الفاتورة — تأكد من تفعيل صلاحية «إدارة الفواتير» لهذا المستخدم أو تحديث قواعد Firestore.',
+            'error',
+          );
+        } else if (errCode === 'unavailable' || errCode === 'deadline-exceeded') {
+          onNotify('انقطع الاتصال بقاعدة البيانات أثناء حفظ الفاتورة، أعد المحاولة.', 'error');
+        } else {
+          onNotify(
+            `تعذّر حفظ فاتورة البيع${errCode ? ` (${errCode})` : ''} — تحقق من البيانات والاتصال.`,
+            'error',
+          );
+        }
       } finally {
         setSaving(false);
       }

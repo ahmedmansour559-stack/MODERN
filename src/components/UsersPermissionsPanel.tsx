@@ -968,6 +968,33 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
       return;
     }
 
+    // Helper: if live Firestore rules haven't been updated to Dec-30 yet, retry without granularPermissions/maxDiscountAmount
+    let usedLegacyUserRules = false;
+    const stripGranularFields = (obj: Record<string, unknown>) => {
+      const { granularPermissions: _gp, maxDiscountAmount: _mda, ...rest } = obj;
+      return rest;
+    };
+    const safeWriteUserDoc = async (
+      ref: ReturnType<typeof doc>,
+      mode: 'update' | 'set',
+      data: Record<string, unknown>,
+    ) => {
+      try {
+        if (mode === 'update') await updateDoc(ref, data);
+        else await setDoc(ref, data);
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'permission-denied' && ('granularPermissions' in data || 'maxDiscountAmount' in data)) {
+          usedLegacyUserRules = true;
+          const legacyData = stripGranularFields(data);
+          if (mode === 'update') await updateDoc(ref, legacyData);
+          else await setDoc(ref, legacyData);
+        } else {
+          throw err;
+        }
+      }
+    };
+
     setSaving(true);
     try {
       if (editor.mode === 'user') {
@@ -993,8 +1020,13 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
           updatedAt: serverTimestamp(),
         };
 
-        await updateDoc(doc(db, 'users', editor.targetId), payload);
-        onNotify(`تم حفظ بيانات وصلاحيات «${cleanName}» بنجاح.`, 'success');
+        await safeWriteUserDoc(doc(db, 'users', editor.targetId), 'update', payload);
+        onNotify(
+          usedLegacyUserRules
+            ? `تم حفظ الصلاحيات الأساسية لـ «${cleanName}» — يُنصح بنشر أحدث firestore.rules في Firebase لتفعيل الصلاحيات التفصيلية.`
+            : `تم حفظ بيانات وصلاحيات «${cleanName}» بنجاح.`,
+          usedLegacyUserRules ? 'warning' : 'success',
+        );
       } else if (editor.mode === 'invite') {
         const cleanUsername = editor.username
           .trim()
@@ -1017,7 +1049,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
             );
             const userRef = doc(db, 'users', created.uid);
             const existingSnap = await getDoc(userRef);
-            const userData = {
+            const userData: Record<string, unknown> = {
               username: cleanUsername || editor.email.split('@')[0],
               displayName: cleanName,
               phone: cleanPhone,
@@ -1033,9 +1065,9 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
               updatedAt: serverTimestamp(),
             };
             if (existingSnap.exists()) {
-              await updateDoc(userRef, userData);
+              await safeWriteUserDoc(userRef, 'update', userData);
             } else {
-              await setDoc(userRef, {
+              await safeWriteUserDoc(userRef, 'set', {
                 uid: created.uid,
                 email: created.email,
                 ...userData,
@@ -1048,7 +1080,12 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
               // ignore cleanup error
             }
             setEditor((prev) => ({ ...prev, mode: 'user', targetId: created.uid, password: '' }));
-            onNotify(`تم تفعيل حساب «${cleanName}» بكلمة السر وحفظ جميع صلاحياته.`, 'success');
+            onNotify(
+              usedLegacyUserRules
+                ? `تم تفعيل حساب «${cleanName}» وحفظ صلاحياته الأساسية (حدّث firestore.rules في Firebase للصلاحيات التفصيلية).`
+                : `تم تفعيل حساب «${cleanName}» بكلمة السر وحفظ جميع صلاحياته.`,
+              usedLegacyUserRules ? 'warning' : 'success',
+            );
             setSaving(false);
             return;
           } catch (authErr) {
@@ -1061,7 +1098,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
           }
         }
 
-        await updateDoc(doc(db, 'staff_invites', editor.targetId), {
+        await safeWriteUserDoc(doc(db, 'staff_invites', editor.targetId), 'update', {
           username: cleanUsername,
           displayName: cleanName,
           phone: cleanPhone,
@@ -1076,7 +1113,12 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
           active: editor.active,
           updatedAt: serverTimestamp(),
         });
-        onNotify(`تم حفظ تعديلات الدعوة «${cleanName}» بنجاح.`, 'success');
+        onNotify(
+          usedLegacyUserRules
+            ? `تم حفظ الدعوة الأساسية لـ «${cleanName}» (حدّث firestore.rules في Firebase للصلاحيات التفصيلية).`
+            : `تم حفظ تعديلات الدعوة «${cleanName}» بنجاح.`,
+          usedLegacyUserRules ? 'warning' : 'success',
+        );
       } else {
         // Mode: 'new'
         const rawLogin = editor.username.trim();
@@ -1109,7 +1151,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
           const inviteRef = doc(db, 'staff_invites', resolvedEmail);
           const existingInv = await getDoc(inviteRef);
           if (existingInv.exists()) {
-            await updateDoc(inviteRef, {
+            await safeWriteUserDoc(inviteRef, 'update', {
               username: cleanUsername,
               displayName: cleanName,
               phone: cleanPhone,
@@ -1125,7 +1167,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
               updatedAt: serverTimestamp(),
             });
           } else {
-            await setDoc(inviteRef, {
+            await safeWriteUserDoc(inviteRef, 'set', {
               email: resolvedEmail,
               username: cleanUsername,
               displayName: cleanName,
@@ -1147,7 +1189,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
         };
 
         if (existingUser) {
-          await updateDoc(doc(db, 'users', existingUser.id), {
+          await safeWriteUserDoc(doc(db, 'users', existingUser.id), 'update', {
             role: effectiveRole,
             username: cleanUsername,
             permissions: syncedCore,
@@ -1163,7 +1205,12 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
             updatedAt: serverTimestamp(),
           });
           setEditor(createEditorFromUser({ ...existingUser, displayName: cleanName }));
-          onNotify(`تم تحديث صلاحيات «${cleanName}» وتفعيلها فوراً.`, 'success');
+          onNotify(
+            usedLegacyUserRules
+              ? `تم تحديث الصلاحيات الأساسية لـ «${cleanName}» (حدّث firestore.rules في Firebase للصلاحيات التفصيلية).`
+              : `تم تحديث صلاحيات «${cleanName}» وتفعيلها فوراً.`,
+            usedLegacyUserRules ? 'warning' : 'success',
+          );
         } else if (editor.password.trim().length > 0) {
           if (editor.password.trim().length < 6) {
             onNotify('كلمة السر يجب أن تكون 6 أحرف أو أرقام على الأقل.', 'warning');
@@ -1186,7 +1233,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
           if (createdAuth) {
             const userRef = doc(db, 'users', createdAuth.uid);
             const existingSnap = await getDoc(userRef);
-            const payload = {
+            const payload: Record<string, unknown> = {
               username: cleanUsername,
               displayName: cleanName,
               phone: cleanPhone,
@@ -1202,9 +1249,9 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
               updatedAt: serverTimestamp(),
             };
             if (existingSnap.exists()) {
-              await updateDoc(userRef, payload);
+              await safeWriteUserDoc(userRef, 'update', payload);
             } else {
-              await setDoc(userRef, {
+              await safeWriteUserDoc(userRef, 'set', {
                 uid: createdAuth.uid,
                 email: createdAuth.email,
                 ...payload,

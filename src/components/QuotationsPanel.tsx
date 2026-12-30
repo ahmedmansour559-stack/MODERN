@@ -13,7 +13,6 @@ import {
   MessageCircle,
   PackagePlus,
   Palette,
-  Pencil,
   PenLine,
   Plus,
   Printer,
@@ -1564,8 +1563,23 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredList.map((q) => (
-                    <tr key={q.id} className="hover:bg-sky-50/40">
-                      <td className="p-2 text-center">
+                    <tr
+                      key={q.id}
+                      onClick={() => {
+                        if (allowQuoteEdit) {
+                          loadQuotationIntoEditor(q);
+                          setViewMode('sahl');
+                        } else {
+                          setPreviewQuotation(q);
+                          setShowCustSignPad(false);
+                          setMobilePreviewOptionsOpen(false);
+                          setCustSignerName(q.customerSignedName || q.customerName);
+                        }
+                      }}
+                      title={allowQuoteEdit ? 'اضغط على عرض السعر لفتحه' : 'اضغط لمعاينة عرض السعر'}
+                      className="cursor-pointer hover:bg-sky-50/55 transition-colors"
+                    >
+                      <td className="p-2 text-center" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
                           checked={selectedQuoteIds.has(q.id)}
@@ -1593,7 +1607,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                       <td className="p-2 text-center font-mono font-extrabold text-sky-900 whitespace-nowrap">
                         {formatOMR(q.totalAmount)}
                       </td>
-                      <td className="p-2">
+                      <td className="p-2" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-center gap-1">
                           <button
                             type="button"
@@ -1608,19 +1622,6 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                             <Printer className="h-3.5 w-3.5" />
                             معاينة
                           </button>
-                          {allowQuoteEdit && (
-                            <button
-                              type="button"
-                              title="فتح وتعديل"
-                              onClick={() => {
-                                loadQuotationIntoEditor(q);
-                                setViewMode('sahl');
-                              }}
-                              className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-700 hover:bg-slate-50"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                          )}
                           <button
                             type="button"
                             disabled={convertingId === q.id || q.status === 'converted'}

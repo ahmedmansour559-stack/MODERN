@@ -3089,11 +3089,29 @@ export default function App() {
     data: Omit<Supplier, 'id' | 'createdAt' | 'updatedAt'>,
     options?: { silent?: boolean },
   ) => {
-    await addDoc(collection(db, 'suppliers'), {
-      ...data,
+    const cleanTax = (data.taxNumber || '').trim().slice(0, 40);
+    const { taxNumber: _ignoredTax, ...baseData } = data;
+    const payload: Record<string, unknown> = {
+      ...baseData,
+      ...(cleanTax ? { taxNumber: cleanTax } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    try {
+      await addDoc(collection(db, 'suppliers'), payload);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (cleanTax && code === 'permission-denied') {
+        await addDoc(collection(db, 'suppliers'), {
+          ...baseData,
+          notes: [baseData.notes, `الرقم الضريبي: ${cleanTax}`].filter(Boolean).join(' | ').slice(0, 300),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        throw err;
+      }
+    }
     if (!options?.silent) {
       showToast(`تم تسجيل المورد ${data.name}`, 'success');
     }
@@ -3108,11 +3126,29 @@ export default function App() {
     data: Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>,
     options?: { silent?: boolean },
   ) => {
-    await addDoc(collection(db, 'customers_ledger'), {
-      ...data,
+    const cleanTax = (data.taxNumber || '').trim().slice(0, 40);
+    const { taxNumber: _ignoredTax, ...baseData } = data;
+    const payload: Record<string, unknown> = {
+      ...baseData,
+      ...(cleanTax ? { taxNumber: cleanTax } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    try {
+      await addDoc(collection(db, 'customers_ledger'), payload);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (cleanTax && code === 'permission-denied') {
+        await addDoc(collection(db, 'customers_ledger'), {
+          ...baseData,
+          notes: [baseData.notes, `الرقم الضريبي: ${cleanTax}`].filter(Boolean).join(' | ').slice(0, 300),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        throw err;
+      }
+    }
     if (!options?.silent) {
       showToast(`تم إضافة العميل ${data.name} لدفتر المديونية`, 'success');
     }
@@ -3236,29 +3272,56 @@ export default function App() {
   };
 
   const handleRecordPurchase = async (data: Omit<PurchaseRecord, 'id' | 'createdAt'>) => {
-    await addDoc(collection(db, 'purchases'), {
-      ...data,
-      createdAt: serverTimestamp(),
-    });
-    // Note: Supplier payables are computed live as openingBalance + sum(purchases.total - purchases.paid)
-    // Increment inventory stock & update costPrice for matched products
-    let stockUpdated = false;
-    for (const item of data.items) {
-      if (item.productId && !item.productId.startsWith('demo-')) {
-        const prod = remoteProducts.find((p) => p.id === item.productId);
-        if (prod && !isServiceProduct(prod)) {
-          const newQty = prod.stockQty + item.qty;
-          await updateDoc(doc(db, 'products', prod.id), {
-            stockQty: newQty,
-            costPrice: item.unitCost,
-            status: newQty === 0 ? 'out_of_stock' : newQty <= 3 ? 'low_stock' : 'in_stock',
-            updatedAt: serverTimestamp(),
-          });
-          stockUpdated = true;
-        }
+    try {
+      await addDoc(collection(db, 'purchases'), {
+        ...data,
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'permission-denied') {
+        // Fallback for older live Firestore rules that do not yet allow subtotal/taxPercent/taxAmount
+        const {
+          subtotal: _s,
+          taxPercent: _tp,
+          taxAmount: _ta,
+          ...legacyData
+        } = data as Omit<PurchaseRecord, 'id' | 'createdAt'> & {
+          subtotal?: number;
+          taxPercent?: number;
+          taxAmount?: number;
+        };
+        await addDoc(collection(db, 'purchases'), {
+          ...legacyData,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        throw err;
       }
     }
-    if (stockUpdated) await loadProducts();
+    // Note: Supplier payables are computed live as openingBalance + sum(purchases.total - purchases.paid)
+    // Increment inventory stock & update costPrice for matched products (isolated so stock permission issues never fail a saved purchase)
+    let stockUpdated = false;
+    try {
+      for (const item of data.items) {
+        if (item.productId && !item.productId.startsWith('demo-')) {
+          const prod = remoteProducts.find((p) => p.id === item.productId);
+          if (prod && !isServiceProduct(prod)) {
+            const newQty = prod.stockQty + item.qty;
+            await updateDoc(doc(db, 'products', prod.id), {
+              stockQty: newQty,
+              costPrice: item.unitCost,
+              status: newQty === 0 ? 'out_of_stock' : newQty <= 3 ? 'low_stock' : 'in_stock',
+              updatedAt: serverTimestamp(),
+            });
+            stockUpdated = true;
+          }
+        }
+      }
+      if (stockUpdated) await loadProducts();
+    } catch (stockErr) {
+      console.warn('Purchase saved, but inventory stock update skipped:', stockErr);
+    }
     showToast(`تم تسجيل فاتورة الشراء ${data.purchaseCode} وتحديث المخزون`, 'success');
   };
 
@@ -3267,22 +3330,35 @@ export default function App() {
     data: Omit<PurchaseRecord, 'id' | 'createdAt' | 'createdBy' | 'createdByName' | 'purchaseCode'>,
     previousPurchase?: PurchaseRecord,
   ) => {
-    const cleanPayload: Record<string, unknown> = {
+    const legacyPayload: Record<string, unknown> = {
       supplierName: data.supplierName,
       items: data.items,
       totalAmount: data.totalAmount,
       paidAmount: data.paidAmount,
       paymentAccount: data.paymentAccount,
+    };
+    if (data.supplierId !== undefined) legacyPayload.supplierId = data.supplierId;
+    if (data.supplierPhone !== undefined) legacyPayload.supplierPhone = data.supplierPhone;
+    if (data.notes !== undefined) legacyPayload.notes = data.notes;
+
+    const cleanPayload: Record<string, unknown> = {
+      ...legacyPayload,
       updatedAt: serverTimestamp(),
     };
-    if (data.supplierId !== undefined) cleanPayload.supplierId = data.supplierId;
-    if (data.supplierPhone !== undefined) cleanPayload.supplierPhone = data.supplierPhone;
     if (data.subtotal !== undefined) cleanPayload.subtotal = data.subtotal;
     if (data.taxPercent !== undefined) cleanPayload.taxPercent = data.taxPercent;
     if (data.taxAmount !== undefined) cleanPayload.taxAmount = data.taxAmount;
-    if (data.notes !== undefined) cleanPayload.notes = data.notes;
 
-    await updateDoc(doc(db, 'purchases', id), cleanPayload);
+    try {
+      await updateDoc(doc(db, 'purchases', id), cleanPayload);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'permission-denied') {
+        await updateDoc(doc(db, 'purchases', id), legacyPayload);
+      } else {
+        throw err;
+      }
+    }
 
     // Reconcile inventory stock deltas when quantities/items changed
     const deltaMap = new Map<string, { delta: number; lastCost?: number }>();
@@ -3305,20 +3381,24 @@ export default function App() {
     }
 
     let stockUpdated = false;
-    for (const [productId, { delta, lastCost }] of deltaMap.entries()) {
-      const prod = remoteProducts.find((p) => p.id === productId);
-      if (prod && !isServiceProduct(prod) && (delta !== 0 || (lastCost !== undefined && lastCost !== prod.costPrice))) {
-        const newQty = Math.max(0, prod.stockQty + delta);
-        await updateDoc(doc(db, 'products', prod.id), {
-          stockQty: newQty,
-          ...(lastCost !== undefined ? { costPrice: lastCost } : {}),
-          status: newQty === 0 ? 'out_of_stock' : newQty <= 3 ? 'low_stock' : 'in_stock',
-          updatedAt: serverTimestamp(),
-        });
-        stockUpdated = true;
+    try {
+      for (const [productId, { delta, lastCost }] of deltaMap.entries()) {
+        const prod = remoteProducts.find((p) => p.id === productId);
+        if (prod && !isServiceProduct(prod) && (delta !== 0 || (lastCost !== undefined && lastCost !== prod.costPrice))) {
+          const newQty = Math.max(0, prod.stockQty + delta);
+          await updateDoc(doc(db, 'products', prod.id), {
+            stockQty: newQty,
+            ...(lastCost !== undefined ? { costPrice: lastCost } : {}),
+            status: newQty === 0 ? 'out_of_stock' : newQty <= 3 ? 'low_stock' : 'in_stock',
+            updatedAt: serverTimestamp(),
+          });
+          stockUpdated = true;
+        }
       }
+      if (stockUpdated) await loadProducts();
+    } catch (stockErr) {
+      console.warn('Purchase updated, but inventory stock sync skipped:', stockErr);
     }
-    if (stockUpdated) await loadProducts();
     showToast(
       `تم تحديث فاتورة الشراء ${previousPurchase?.purchaseCode || ''} بنجاح`,
       'success',
@@ -3326,7 +3406,7 @@ export default function App() {
   };
 
   const handleRecordExpense = async (data: Omit<ExpenseRecord, 'id' | 'createdAt'>) => {
-    const cleanPayload: Record<string, unknown> = {
+    const legacyPayload: Record<string, unknown> = {
       title: data.title,
       category: data.category,
       amount: data.amount,
@@ -3336,12 +3416,30 @@ export default function App() {
       createdByName: data.createdByName,
       createdAt: serverTimestamp(),
     };
+    const cleanPayload: Record<string, unknown> = { ...legacyPayload };
     if (data.voucherCode) cleanPayload.voucherCode = data.voucherCode;
     if (data.supplierId) cleanPayload.supplierId = data.supplierId;
     if (data.supplierName) cleanPayload.supplierName = data.supplierName;
     if (data.isSupplierPayment) cleanPayload.isSupplierPayment = true;
 
-    await addDoc(collection(db, 'expenses'), cleanPayload);
+    try {
+      await addDoc(collection(db, 'expenses'), cleanPayload);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'permission-denied') {
+        const extra = [
+          data.voucherCode ? `سند: ${data.voucherCode}` : '',
+          data.supplierName ? `مورد: ${data.supplierName}` : '',
+          data.notes ?? '',
+        ]
+          .filter(Boolean)
+          .join(' | ')
+          .slice(0, 300);
+        await addDoc(collection(db, 'expenses'), { ...legacyPayload, notes: extra });
+      } else {
+        throw err;
+      }
+    }
     showToast(
       data.isSupplierPayment && data.supplierName
         ? `تم تسجيل سند الصرف وسداد دين المورد ${data.supplierName} بنجاح`

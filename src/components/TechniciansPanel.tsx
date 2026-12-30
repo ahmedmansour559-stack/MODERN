@@ -745,18 +745,6 @@ export const TechniciansPanel: React.FC<TechniciansPanelProps> = ({
                           </span>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          startEditingTech(tech);
-                        }}
-                        title="تعديل بيانات الفني"
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:border-sky-400 hover:text-sky-700 whitespace-nowrap shrink-0"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        تعديل
-                      </button>
                     </div>
 
                     <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-slate-600">
@@ -1393,7 +1381,18 @@ export const TechniciansPanel: React.FC<TechniciansPanelProps> = ({
                       return (
                         <li
                           key={log.id}
-                          className="rounded-xl bg-slate-50 border border-slate-100 p-3 text-xs space-y-1"
+                          onClick={() => {
+                            if (busy) return;
+                            setEditingLog({
+                              id: log.id,
+                              status: log.status,
+                              location: log.location,
+                              ticketCode: log.ticketCode || '',
+                              note: log.note || '',
+                            });
+                          }}
+                          title="اضغط على السجل لفتحه وتعديله"
+                          className="cursor-pointer rounded-xl bg-slate-50 border border-slate-100 hover:border-sky-300 hover:bg-sky-50/40 p-3 text-xs space-y-1 transition-colors"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-semibold text-slate-900">
@@ -1402,28 +1401,11 @@ export const TechniciansPanel: React.FC<TechniciansPanelProps> = ({
                               </span>{' '}
                               · {log.location}
                             </span>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                               <span className="text-slate-400 inline-flex items-center gap-1 tabular-nums">
                                 <Clock className="h-3 w-3" />
                                 {formatShortDate(log.createdAt)}
                               </span>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  setEditingLog({
-                                    id: log.id,
-                                    status: log.status,
-                                    location: log.location,
-                                    ticketCode: log.ticketCode || '',
-                                    note: log.note || '',
-                                  })
-                                }
-                                title="تعديل السجل"
-                                className="rounded-md p-1 text-slate-500 hover:bg-white hover:text-sky-700"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" />
-                              </button>
                               <button
                                 type="button"
                                 disabled={busy}

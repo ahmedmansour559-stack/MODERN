@@ -48,14 +48,15 @@ export function isMobileDevice(): boolean {
 const app = initializeApp(firebaseConfig);
 function createDb() {
   // iOS Safari, standalone PWAs, and Android mobile browsers frequently deadlock on
-  // IndexedDB multi-tab persistence or drop WebChannel streams; use clean memory cache + long polling on mobile.
+  // IndexedDB multi-tab persistence; use clean memory cache + auto-detect long polling
+  // (fast native WebChannel streaming by default, falling back only behind restrictive proxies).
   if (isMobileDevice()) {
     try {
       return initializeFirestore(
         app,
         {
           localCache: memoryLocalCache(),
-          experimentalForceLongPolling: true,
+          experimentalAutoDetectLongPolling: true,
         },
         firebaseConfig.firestoreDatabaseId,
       );

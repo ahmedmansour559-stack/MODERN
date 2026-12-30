@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2, MessageCircle, Palette, Printer, X } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
-import { prewarmPdfForElement, sharePdfToWhatsApp } from '../lib/pdfShare';
+import { sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
 import {
   formatOMR,
@@ -97,13 +97,6 @@ export const VoucherPrintModal: React.FC<VoucherPrintModalProps> = ({
     voucher.kind === 'payment'
       ? voucher.record.voucherCode || `PAY-${voucher.record.id.slice(0, 6).toUpperCase()}`
       : voucher.record.receiptCode;
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      prewarmPdfForElement('printable-receipt', `${voucherCode}.pdf`);
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [voucherCode, designId, showStamp]);
 
   const handlePrint = async () => {
     setPrintingDoc(true);

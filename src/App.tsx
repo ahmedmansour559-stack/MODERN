@@ -921,6 +921,9 @@ export default function App() {
   const listenersReady = Boolean(
     authReady && uid && emailVerifiedOrStaff && accountActive && (isOwner || profileSyncedUid === uid),
   );
+  // Heavy admin ERP collections only subscribe while the user is inside the Admin Dashboard
+  // (keeps Store, Home, Maintenance, and Tracking pages instant and lightweight).
+  const adminListenersReady = Boolean(listenersReady && (view === 'admin' || dashboardUnlocked));
 
   // Live orders & maintenance listeners
   useEffect(() => {
@@ -1080,7 +1083,7 @@ export default function App() {
   // Live invoices listener
   useEffect(() => {
     if (
-      !listenersReady ||
+      !adminListenersReady ||
       !uid ||
       !(permissions.manageInvoices || permissions.viewDailyReport || permissions.viewFinancialTotals)
     ) {
@@ -1088,7 +1091,7 @@ export default function App() {
       return;
     }
     let initialized = false;
-    const q = query(collection(db, 'invoices'), orderBy('createdAt', 'desc'), limit(500));
+    const q = query(collection(db, 'invoices'), orderBy('createdAt', 'desc'), limit(300));
     return onSnapshot(
       q,
       (snap) => {
@@ -1120,7 +1123,7 @@ export default function App() {
       },
     );
   }, [
-    listenersReady,
+    adminListenersReady,
     uid,
     permissions.manageInvoices,
     permissions.viewDailyReport,
@@ -1130,7 +1133,7 @@ export default function App() {
   // Live quotations listener
   useEffect(() => {
     if (
-      !listenersReady ||
+      !adminListenersReady ||
       !uid ||
       !(
         permissions.manageQuotations ||
@@ -1175,7 +1178,7 @@ export default function App() {
       },
     );
   }, [
-    listenersReady,
+    adminListenersReady,
     uid,
     permissions.manageQuotations,
     permissions.manageInvoices,
@@ -1215,7 +1218,7 @@ export default function App() {
       permissions.viewFinancialTotals;
 
     if (
-      !listenersReady ||
+      !adminListenersReady ||
       !uid ||
       !(canReadSuppliers || canReadPurchases || canReadCustomersLedger || canReadAccounting)
     ) {
@@ -1234,7 +1237,7 @@ export default function App() {
     if (canReadSuppliers) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'suppliers'), limit(3000)),
+          query(collection(db, 'suppliers'), limit(1000)),
           (snap) =>
             setSuppliers(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Supplier, 'id'>) })),
@@ -1251,7 +1254,7 @@ export default function App() {
     if (canReadPurchases) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'purchases'), orderBy('createdAt', 'desc'), limit(250)),
+          query(collection(db, 'purchases'), orderBy('createdAt', 'desc'), limit(200)),
           (snap) =>
             setPurchases(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseRecord, 'id'>) })),
@@ -1268,7 +1271,7 @@ export default function App() {
     if (canReadCustomersLedger) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'customers_ledger'), limit(5000)),
+          query(collection(db, 'customers_ledger'), limit(1500)),
           (snap) =>
             setCustomersLedger(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CustomerLedger, 'id'>) })),
@@ -1285,7 +1288,7 @@ export default function App() {
     if (canReadAccounting) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'expenses'), orderBy('createdAt', 'desc'), limit(500)),
+          query(collection(db, 'expenses'), orderBy('createdAt', 'desc'), limit(250)),
           (snap) =>
             setExpenses(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExpenseRecord, 'id'>) })),
@@ -1297,7 +1300,7 @@ export default function App() {
       );
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'customer_receipts'), orderBy('createdAt', 'desc'), limit(500)),
+          query(collection(db, 'customer_receipts'), orderBy('createdAt', 'desc'), limit(250)),
           (snap) =>
             setReceipts(
               snap.docs.map((d) => ({
@@ -1312,7 +1315,7 @@ export default function App() {
       );
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'returns_ledger'), orderBy('createdAt', 'desc'), limit(150)),
+          query(collection(db, 'returns_ledger'), orderBy('createdAt', 'desc'), limit(120)),
           (snap) =>
             setReturnsLedger(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReturnRecord, 'id'>) })),
@@ -1324,7 +1327,7 @@ export default function App() {
       );
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'treasury_transfers'), orderBy('createdAt', 'desc'), limit(100)),
+          query(collection(db, 'treasury_transfers'), orderBy('createdAt', 'desc'), limit(80)),
           (snap) =>
             setTransfers(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TreasuryTransfer, 'id'>) })),
@@ -1345,7 +1348,7 @@ export default function App() {
       unsubs.forEach((fn) => fn());
     };
   }, [
-    listenersReady,
+    adminListenersReady,
     uid,
     isOwner,
     permissions.manageAccounting,
@@ -1360,14 +1363,14 @@ export default function App() {
 
   // Live Feedback listener (Owner & User Managers)
   useEffect(() => {
-    if (!listenersReady || !uid || !(isOwner || permissions.manageUsers)) {
+    if (!adminListenersReady || !uid || !(isOwner || permissions.manageUsers)) {
       setFeedbackList([]);
       return;
     }
 
     let feedbackInit = false;
     const unsubFeedback = onSnapshot(
-      query(collection(db, 'feedback'), orderBy('createdAt', 'desc'), limit(100)),
+      query(collection(db, 'feedback'), orderBy('createdAt', 'desc'), limit(80)),
       (snap) => {
         if (feedbackInit) {
           const added = snap
@@ -1398,12 +1401,12 @@ export default function App() {
     return () => {
       unsubFeedback();
     };
-  }, [listenersReady, uid, isOwner, permissions.manageUsers]);
+  }, [adminListenersReady, uid, isOwner, permissions.manageUsers]);
 
   // Live Daily Activity Logs listener (Owner, User Managers & Daily Report viewers)
   useEffect(() => {
     if (
-      !listenersReady ||
+      !adminListenersReady ||
       !uid ||
       !(isOwner || permissions.manageUsers || permissions.viewDailyReport)
     ) {
@@ -1413,7 +1416,7 @@ export default function App() {
 
     let logsInit = false;
     const unsubLogs = onSnapshot(
-      query(collection(db, 'daily_activity_logs'), orderBy('createdAt', 'desc'), limit(120)),
+      query(collection(db, 'daily_activity_logs'), orderBy('createdAt', 'desc'), limit(100)),
       (snap) => {
         const todayKey = getTodayDayKey();
         const allDocs = snap.docs.map((d) => ({
@@ -1454,11 +1457,11 @@ export default function App() {
     return () => {
       unsubLogs();
     };
-  }, [listenersReady, uid, isOwner, permissions.manageUsers, permissions.viewDailyReport]);
+  }, [adminListenersReady, uid, isOwner, permissions.manageUsers, permissions.viewDailyReport]);
 
   // Live users & staff invites RBAC directory listeners
   useEffect(() => {
-    if (!listenersReady || !uid || !permissions.manageUsers) {
+    if (!adminListenersReady || !uid || !permissions.manageUsers) {
       setUsersList([]);
       setStaffInvites([]);
       return;
@@ -1497,7 +1500,7 @@ export default function App() {
       unsubUsers();
       unsubInvites();
     };
-  }, [listenersReady, uid, permissions.manageUsers]);
+  }, [adminListenersReady, uid, permissions.manageUsers]);
 
   // Live Manual Shortages register listener
   useEffect(() => {
@@ -1506,11 +1509,11 @@ export default function App() {
       permissions.manageProducts ||
       permissions.manageSuppliers ||
       permissions.manageInvoices;
-    if (!listenersReady || !uid || !canReadShortages) {
+    if (!adminListenersReady || !uid || !canReadShortages) {
       setShortages([]);
       return;
     }
-    const qShortages = query(collection(db, 'shortages'), orderBy('createdAt', 'desc'), limit(250));
+    const qShortages = query(collection(db, 'shortages'), orderBy('createdAt', 'desc'), limit(200));
     const unsubShortages = onSnapshot(
       qShortages,
       (snap) => {
@@ -1527,7 +1530,7 @@ export default function App() {
     );
     return () => unsubShortages();
   }, [
-    listenersReady,
+    adminListenersReady,
     uid,
     isOwner,
     permissions.manageProducts,
@@ -2957,25 +2960,79 @@ export default function App() {
     payload: Omit<Quotation, 'id' | 'createdAt' | 'updatedAt'>,
     editingId?: string,
   ) => {
+    const isPermErr = (err: unknown) => {
+      const code = (err as { code?: string })?.code || '';
+      return code === 'permission-denied';
+    };
+    const minimalItems = (payload.items || []).map((it) => ({
+      description: it.description,
+      qty: Math.max(1, Math.min(999, Math.round(it.qty) || 1)),
+      unitPrice: it.unitPrice,
+    }));
+
     if (editingId) {
-      await updateDoc(doc(db, 'quotations', editingId), {
-        ...payload,
-        updatedAt: serverTimestamp(),
-      });
+      // Do NOT send immutable quotationCode/createdBy on update
+      const { quotationCode: _qc, createdBy: _cb, createdByName: _cbn, ...updateData } = payload;
+      try {
+        await updateDoc(doc(db, 'quotations', editingId), {
+          ...updateData,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (!isPermErr(err)) throw err;
+        await updateDoc(doc(db, 'quotations', editingId), {
+          customerName: payload.customerName,
+          customerPhone: payload.customerPhone,
+          items: minimalItems,
+          subtotal: payload.subtotal,
+          discount: payload.discount,
+          taxPercent: payload.taxPercent,
+          taxAmount: payload.taxAmount,
+          totalAmount: payload.totalAmount,
+          status: payload.status,
+          notes: payload.notes,
+          updatedAt: serverTimestamp(),
+        });
+      }
       showToast(`تم تحديث عرض السعر ${payload.quotationCode}`, 'success');
     } else {
-      await addDoc(collection(db, 'quotations'), {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      await handleLogDailyActivity({
-        actionType: 'quotation',
-        documentCode: payload.quotationCode,
-        customerName: payload.customerName,
-        amount: payload.totalAmount,
-        summary: `إصدار عرض سعر جديد ${payload.quotationCode} للعميل ${payload.customerName}`,
-      });
+      try {
+        await addDoc(collection(db, 'quotations'), {
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (!isPermErr(err)) throw err;
+        await addDoc(collection(db, 'quotations'), {
+          quotationCode: payload.quotationCode,
+          customerName: payload.customerName,
+          customerPhone: payload.customerPhone,
+          items: minimalItems,
+          subtotal: payload.subtotal,
+          discount: payload.discount,
+          taxPercent: payload.taxPercent,
+          taxAmount: payload.taxAmount,
+          totalAmount: payload.totalAmount,
+          status: payload.status,
+          notes: payload.notes,
+          createdBy: auth.currentUser?.uid || payload.createdBy,
+          createdByName: payload.createdByName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      try {
+        await handleLogDailyActivity({
+          actionType: 'quotation',
+          documentCode: payload.quotationCode,
+          customerName: payload.customerName,
+          amount: payload.totalAmount,
+          summary: `إصدار عرض سعر جديد ${payload.quotationCode} للعميل ${payload.customerName}`.slice(0, 250),
+        });
+      } catch {
+        // Never fail an already-saved quotation because of activity-log write issues
+      }
       showToast(`تم إصدار عرض السعر ${payload.quotationCode}`, 'success');
     }
   };

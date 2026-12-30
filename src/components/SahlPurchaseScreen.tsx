@@ -156,7 +156,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
   // Navigation & active saved purchase
   const [activePurchaseId, setActivePurchaseId] = useState<string | null>(initialPurchaseId);
   const [purchaseCode, setPurchaseCode] = useState<string>(() => generateCode('PUR'));
-  const [nowClock, setNowClock] = useState<Date>(() => new Date());
+  const [nowClock] = useState<Date>(() => new Date());
 
   // Supplier, Notes & Direct 4-Option Payment Method
   const [supplierId, setSupplierId] = useState('');
@@ -212,12 +212,6 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
       : paymentChoice === 'bank_muscat'
         ? 'bank_muscat'
         : 'cash';
-
-  // Live clock
-  useEffect(() => {
-    const t = window.setInterval(() => setNowClock(new Date()), 30000);
-    return () => window.clearInterval(t);
-  }, []);
 
   // Load saved purchase into workspace
   const loadPurchaseIntoEditor = useCallback(

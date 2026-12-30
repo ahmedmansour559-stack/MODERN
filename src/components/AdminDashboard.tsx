@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { addDoc, collection, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
@@ -128,33 +128,54 @@ import {
   type UserPermissions,
   type UserProfile,
 } from '../types';
-import { AccountingPanel } from './AccountingPanel';
-import { BackupPanel } from './BackupPanel';
 import { ChatThread } from './ChatThread';
-import { DailyJournalReportPanel } from './DailyJournalReportPanel';
 import {
   ExcelImportModal,
   type BulkImportProgressCb,
   type BulkSaveResult,
 } from './ExcelImportModal';
-import { InventoryAuditPanel } from './InventoryAuditPanel';
 import { buildInvoiceFromTicket, InvoicePreviewModal } from './InvoicePreviewModal';
-import { InvoicesPanel } from './InvoicesPanel';
 import { MaintenanceReceiptModal } from './MaintenanceReceiptModal';
 import {
   getOperationalAlertsSummary,
   OperationalAlertsPanel,
 } from './OperationalAlertsPanel';
-import { OwnerReportsPanel } from './OwnerReportsPanel';
 import { ProductQuickModal } from './ProductQuickModal';
-import { QuotationsPanel } from './QuotationsPanel';
-import { ShortagesPanel } from './ShortagesPanel';
 import { SignatureImage } from './SignatureImage';
 import { type SignaturePayload } from './SignaturePadBox';
 import { SmartPartCombobox } from './SmartPartCombobox';
-import { TechniciansPanel } from './TechniciansPanel';
-import { UsersPermissionsPanel } from './UsersPermissionsPanel';
 import { type SignaturePayload as QuoteSigPayload } from './SignaturePadBox';
+
+const AccountingPanel = lazy(() =>
+  import('./AccountingPanel').then((m) => ({ default: m.AccountingPanel })),
+);
+const BackupPanel = lazy(() =>
+  import('./BackupPanel').then((m) => ({ default: m.BackupPanel })),
+);
+const DailyJournalReportPanel = lazy(() =>
+  import('./DailyJournalReportPanel').then((m) => ({ default: m.DailyJournalReportPanel })),
+);
+const InventoryAuditPanel = lazy(() =>
+  import('./InventoryAuditPanel').then((m) => ({ default: m.InventoryAuditPanel })),
+);
+const InvoicesPanel = lazy(() =>
+  import('./InvoicesPanel').then((m) => ({ default: m.InvoicesPanel })),
+);
+const OwnerReportsPanel = lazy(() =>
+  import('./OwnerReportsPanel').then((m) => ({ default: m.OwnerReportsPanel })),
+);
+const QuotationsPanel = lazy(() =>
+  import('./QuotationsPanel').then((m) => ({ default: m.QuotationsPanel })),
+);
+const ShortagesPanel = lazy(() =>
+  import('./ShortagesPanel').then((m) => ({ default: m.ShortagesPanel })),
+);
+const TechniciansPanel = lazy(() =>
+  import('./TechniciansPanel').then((m) => ({ default: m.TechniciansPanel })),
+);
+const UsersPermissionsPanel = lazy(() =>
+  import('./UsersPermissionsPanel').then((m) => ({ default: m.UsersPermissionsPanel })),
+);
 
 interface AdminDashboardProps {
   user: User;
@@ -2968,12 +2989,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
-      {/* REPORTS TAB (Kept mounted while open in MDI tabs) */}
-      {effectiveOpenTabs.includes('reports') && canViewTotals && (
-        <div
-          key={`reports-${tabRefreshKeys.reports || 0}`}
-          className={activeTab === 'reports' ? 'block' : 'hidden'}
-        >
+      <Suspense
+        fallback={
+          <div className="flex items-center justify-center py-14 text-xs font-bold text-slate-500">
+            جارٍ تحميل الشاشة...
+          </div>
+        }
+      >
+      {/* REPORTS TAB (Mounted ONLY when active to prevent heavy background recalculations) */}
+      {activeTab === 'reports' && canViewTotals && (
+        <div key={`reports-${tabRefreshKeys.reports || 0}`}>
           <OwnerReportsPanel
             orders={orders}
             tickets={tickets}
@@ -2993,12 +3018,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* DAILY JOURNAL REPORT TAB */}
-      {effectiveOpenTabs.includes('daily_report') && (isOwner || Boolean(permissions.viewDailyReport)) && (
-        <div
-          key={`daily_report-${tabRefreshKeys.daily_report || 0}`}
-          className={activeTab === 'daily_report' ? 'block' : 'hidden'}
-        >
+      {/* DAILY JOURNAL REPORT TAB (Mounted ONLY when active) */}
+      {activeTab === 'daily_report' && (isOwner || Boolean(permissions.viewDailyReport)) && (
+        <div key={`daily_report-${tabRefreshKeys.daily_report || 0}`}>
           <DailyJournalReportPanel
             invoices={invoices}
             orders={orders}
@@ -3112,20 +3134,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-      {/* DEDICATED RECEIPT VOUCHER TAB (سند قبض — الأخضر الاحترافي) */}
-      {effectiveOpenTabs.includes('receipt_voucher') && allowedTabIds.includes('receipt_voucher') && (
-          <div
-            key={`receipt_voucher-${tabRefreshKeys.receipt_voucher || 0}`}
-            className={activeTab === 'receipt_voucher' ? 'block' : 'hidden'}
-          >
+      {/* DEDICATED RECEIPT VOUCHER TAB (Mounted ONLY when active to avoid 5 duplicate AccountingPanel instances) */}
+      {activeTab === 'receipt_voucher' && allowedTabIds.includes('receipt_voucher') && (
+          <div key={`receipt_voucher-${tabRefreshKeys.receipt_voucher || 0}`}>
             <AccountingPanel
               lockedView="receipts"
-              canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
-              canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
+              canManageSuppliers={isFullAdmin || Boolean(permissions.manageSuppliers)}
+              canManageAccounting={isFullAdmin || Boolean(permissions.manageAccounting)}
               canDeleteRecords={canDeleteRecords}
               canViewTotals={canViewTotals}
               showSummaries={showSummaries}
-              isOwner={isOwner}
+              isOwner={isFullAdmin}
               granularPermissions={currentUserProfile?.granularPermissions}
               actorUid={user.uid}
               actorName={user.displayName || 'إدارة المركز'}
@@ -3162,20 +3181,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-      {/* DEDICATED PAYMENT VOUCHER TAB (سند صرف — الأحمر الاحترافي) */}
-      {effectiveOpenTabs.includes('payment_voucher') && allowedTabIds.includes('payment_voucher') && (
-          <div
-            key={`payment_voucher-${tabRefreshKeys.payment_voucher || 0}`}
-            className={activeTab === 'payment_voucher' ? 'block' : 'hidden'}
-          >
+      {/* DEDICATED PAYMENT VOUCHER TAB (Mounted ONLY when active) */}
+      {activeTab === 'payment_voucher' && allowedTabIds.includes('payment_voucher') && (
+          <div key={`payment_voucher-${tabRefreshKeys.payment_voucher || 0}`}>
             <AccountingPanel
               lockedView="expenses"
-              canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
-              canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
+              canManageSuppliers={isFullAdmin || Boolean(permissions.manageSuppliers)}
+              canManageAccounting={isFullAdmin || Boolean(permissions.manageAccounting)}
               canDeleteRecords={canDeleteRecords}
               canViewTotals={canViewTotals}
               showSummaries={showSummaries}
-              isOwner={isOwner}
+              isOwner={isFullAdmin}
               granularPermissions={currentUserProfile?.granularPermissions}
               actorUid={user.uid}
               actorName={user.displayName || 'إدارة المركز'}
@@ -3212,20 +3228,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-      {/* DEDICATED CUSTOMERS TAB (العملاء) */}
-      {effectiveOpenTabs.includes('customers_dir') && allowedTabIds.includes('customers_dir') && (
-          <div
-            key={`customers_dir-${tabRefreshKeys.customers_dir || 0}`}
-            className={activeTab === 'customers_dir' ? 'block' : 'hidden'}
-          >
+      {/* DEDICATED CUSTOMERS TAB (Mounted ONLY when active) */}
+      {activeTab === 'customers_dir' && allowedTabIds.includes('customers_dir') && (
+          <div key={`customers_dir-${tabRefreshKeys.customers_dir || 0}`}>
             <AccountingPanel
               lockedView="customers"
-              canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
-              canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
+              canManageSuppliers={isFullAdmin || Boolean(permissions.manageSuppliers)}
+              canManageAccounting={isFullAdmin || Boolean(permissions.manageAccounting)}
               canDeleteRecords={canDeleteRecords}
               canViewTotals={canViewTotals}
               showSummaries={showSummaries}
-              isOwner={isOwner}
+              isOwner={isFullAdmin}
               granularPermissions={currentUserProfile?.granularPermissions}
               actorUid={user.uid}
               actorName={user.displayName || 'إدارة المركز'}
@@ -3262,20 +3275,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-      {/* DEDICATED SUPPLIERS TAB (الموردون) */}
-      {effectiveOpenTabs.includes('suppliers_dir') && allowedTabIds.includes('suppliers_dir') && (
-          <div
-            key={`suppliers_dir-${tabRefreshKeys.suppliers_dir || 0}`}
-            className={activeTab === 'suppliers_dir' ? 'block' : 'hidden'}
-          >
+      {/* DEDICATED SUPPLIERS TAB (Mounted ONLY when active) */}
+      {activeTab === 'suppliers_dir' && allowedTabIds.includes('suppliers_dir') && (
+          <div key={`suppliers_dir-${tabRefreshKeys.suppliers_dir || 0}`}>
             <AccountingPanel
               lockedView="suppliers"
-              canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
-              canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
+              canManageSuppliers={isFullAdmin || Boolean(permissions.manageSuppliers)}
+              canManageAccounting={isFullAdmin || Boolean(permissions.manageAccounting)}
               canDeleteRecords={canDeleteRecords}
               canViewTotals={canViewTotals}
               showSummaries={showSummaries}
-              isOwner={isOwner}
+              isOwner={isFullAdmin}
               granularPermissions={currentUserProfile?.granularPermissions}
               actorUid={user.uid}
               actorName={user.displayName || 'إدارة المركز'}
@@ -3312,20 +3322,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-      {/* DEDICATED TREASURY TAB (الخزينة) */}
-      {effectiveOpenTabs.includes('treasury') && allowedTabIds.includes('treasury') && (
-          <div
-            key={`treasury-${tabRefreshKeys.treasury || 0}`}
-            className={activeTab === 'treasury' ? 'block' : 'hidden'}
-          >
+      {/* DEDICATED TREASURY TAB (Mounted ONLY when active) */}
+      {activeTab === 'treasury' && allowedTabIds.includes('treasury') && (
+          <div key={`treasury-${tabRefreshKeys.treasury || 0}`}>
             <AccountingPanel
               lockedView="treasury"
-              canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
-              canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
+              canManageSuppliers={isFullAdmin || Boolean(permissions.manageSuppliers)}
+              canManageAccounting={isFullAdmin || Boolean(permissions.manageAccounting)}
               canDeleteRecords={canDeleteRecords}
               canViewTotals={canViewTotals}
               showSummaries={showSummaries}
-              isOwner={isOwner}
+              isOwner={isFullAdmin}
               granularPermissions={currentUserProfile?.granularPermissions}
               actorUid={user.uid}
               actorName={user.displayName || 'إدارة المركز'}
@@ -3375,10 +3382,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               customersLedger={customersLedger}
               actorUid={user.uid}
               actorName={user.displayName || 'إدارة المركز'}
-              isOwner={isOwner}
+              isOwner={isFullAdmin}
               approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
               granularPermissions={currentUserProfile?.granularPermissions}
-              maxPrintCount={isOwner ? undefined : currentUserProfile?.maxPrintCount}
+              maxPrintCount={isFullAdmin ? undefined : currentUserProfile?.maxPrintCount}
               canDeleteRecords={canDeleteRecords}
               onAddStoreCategory={onAddStoreCategory}
               onSaveProduct={onSaveProduct}
@@ -3392,12 +3399,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-      {/* STOCKTAKE / INVENTORY AUDIT TAB (الجرد) */}
-      {effectiveOpenTabs.includes('stocktake') && allowedTabIds.includes('stocktake') && onUpdateProductStock && (
-        <div
-          key={`stocktake-${tabRefreshKeys.stocktake || 0}`}
-          className={activeTab === 'stocktake' ? 'block' : 'hidden'}
-        >
+      {/* STOCKTAKE / INVENTORY AUDIT TAB (Mounted ONLY when active) */}
+      {activeTab === 'stocktake' && allowedTabIds.includes('stocktake') && onUpdateProductStock && (
+        <div key={`stocktake-${tabRefreshKeys.stocktake || 0}`}>
           <InventoryAuditPanel
             products={products}
             customCategories={customCategories}
@@ -3410,16 +3414,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* MANUAL SHORTAGES TAB (النواقص) */}
-      {effectiveOpenTabs.includes('shortages') &&
+      {/* MANUAL SHORTAGES TAB (Mounted ONLY when active) */}
+      {activeTab === 'shortages' &&
         allowedTabIds.includes('shortages') &&
         onAddShortage &&
         onUpdateShortage &&
         onDeleteShortage && (
-          <div
-            key={`shortages-${tabRefreshKeys.shortages || 0}`}
-            className={activeTab === 'shortages' ? 'block' : 'hidden'}
-          >
+          <div key={`shortages-${tabRefreshKeys.shortages || 0}`}>
             <ShortagesPanel
               shortages={shortages}
               products={products}
@@ -5414,6 +5415,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onNotify={onNotify}
         />
       )}
+      </Suspense>
         </div>
       </div>
 

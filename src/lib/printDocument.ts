@@ -1,4 +1,4 @@
-import { generatePdfFileFromElement } from './pdfShare';
+import { generatePdfFileFromElement, type PdfPaperSize } from './pdfShare';
 
 export function isIOSDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -15,6 +15,7 @@ export interface PrintDocumentOptions {
   elementId: string;
   fileName: string;
   title?: string;
+  paperSize?: PdfPaperSize;
   preferPdfOnIOS?: boolean;
   onStatus?: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
@@ -28,7 +29,14 @@ export interface PrintDocumentOptions {
  * - On Desktop / Android, uses native window.print() with clean print-modal CSS isolation.
  */
 export async function printDocumentReliably(options: PrintDocumentOptions): Promise<void> {
-  const { elementId, fileName, title = 'معاينة للطباعة', preferPdfOnIOS = true, onStatus } = options;
+  const {
+    elementId,
+    fileName,
+    title = 'معاينة للطباعة',
+    paperSize = 'a4',
+    preferPdfOnIOS = true,
+    onStatus,
+  } = options;
 
   if (preferPdfOnIOS && isIOSDevice()) {
     // Open tab synchronously inside user gesture so iOS Safari never blocks it
@@ -47,7 +55,7 @@ export async function printDocumentReliably(options: PrintDocumentOptions): Prom
 
     try {
       onStatus?.('جاري تجهيز نسخة طباعة متوافقة مع الآيفون (PDF)...', 'info');
-      const pdfFile = await generatePdfFileFromElement(elementId, fileName);
+      const pdfFile = await generatePdfFileFromElement(elementId, fileName, paperSize);
       if (pdfFile) {
         const pdfUrl = URL.createObjectURL(pdfFile);
         if (previewTab && !previewTab.closed) {

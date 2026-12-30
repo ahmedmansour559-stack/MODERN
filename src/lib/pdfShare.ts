@@ -1,9 +1,7 @@
 import html2canvas from 'html2canvas-pro';
 import { jsPDF } from 'jspdf';
 
-const PDF_CACHE_TTL_MS = 25_000;
-const pdfCache = new Map<string, { file: File; createdAt: number }>();
-const inflightPdf = new Map<string, Promise<File | null>>();
+export type PdfPaperSize = 'a4' | 'a5';
 
 function isMobileBrowser(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -24,36 +22,41 @@ export function normalizeWaPhone(raw: string): string {
 export async function generatePdfFileFromElement(
   elementId: string,
   fileName: string,
+  paperSize: PdfPaperSize = 'a4',
 ): Promise<File | null> {
   const el = document.getElementById(elementId);
   if (!el) return null;
 
   const mobile = isMobileBrowser();
+  const isA5 = paperSize === 'a5';
+  const targetWidthPx = isA5 ? 559 : 794;
+  const targetMinHeightPx = isA5 ? 740 : 1060;
+
   const canvas = await html2canvas(el, {
     scale: mobile ? 1.5 : 2,
     useCORS: true,
     allowTaint: true,
     backgroundColor: '#ffffff',
     logging: false,
-    windowWidth: 1024,
+    windowWidth: isA5 ? 640 : 1024,
     ignoreElements: (node) => node.classList?.contains('no-print'),
     onclone: (clonedDoc) => {
-      clonedDoc.documentElement.style.fontSize = '13px';
-      // Strip any mobile preview zoom transforms so PDF renders crisp 100% A4
+      clonedDoc.documentElement.style.fontSize = isA5 ? '11.5px' : '13px';
+      // Strip any mobile preview zoom transforms so PDF renders crisp 100% A4/A5
       clonedDoc
         .querySelectorAll<HTMLElement>('[data-a4-preview-outer], [data-a4-preview-inner]')
         .forEach((wrapper) => {
           wrapper.style.transform = 'none';
-          wrapper.style.width = '794px';
+          wrapper.style.width = `${targetWidthPx}px`;
           wrapper.style.height = 'auto';
           wrapper.style.overflow = 'visible';
         });
       const target = clonedDoc.getElementById(elementId);
       if (target) {
-        target.style.width = '794px';
-        target.style.maxWidth = '794px';
-        target.style.minHeight = '1060px';
-        target.style.padding = '36px 40px';
+        target.style.width = `${targetWidthPx}px`;
+        target.style.maxWidth = `${targetWidthPx}px`;
+        target.style.minHeight = `${targetMinHeightPx}px`;
+        target.style.padding = isA5 ? '20px 24px' : '36px 40px';
         target.style.margin = '0';
         target.style.boxSizing = 'border-box';
         target.style.borderRadius = '0';
@@ -68,16 +71,16 @@ export async function generatePdfFileFromElement(
     },
   });
 
-  const imgData = canvas.toDataURL('image/jpeg', mobile ? 0.9 : 0.95);
+  const imgData = canvas.toDataURL('image/jpeg', mobile ? 0.88 : 0.94);
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: 'a4',
+    format: isA5 ? 'a5' : 'a4',
     compress: true,
   });
 
-  const pageWidth = pdf.internal.pageSize.getWidth(); // 210mm
-  const pageHeight = pdf.internal.pageSize.getHeight(); // 297mm
+  const pageWidth = pdf.internal.pageSize.getWidth(); // 210mm (A4) or 148mm (A5)
+  const pageHeight = pdf.internal.pageSize.getHeight(); // 297mm (A4) or 210mm (A5)
   const imgHeight = (canvas.height * pageWidth) / canvas.width;
 
   if (imgHeight <= pageHeight + 2) {
@@ -93,7 +96,7 @@ export async function generatePdfFileFromElement(
     );
   } else {
     const ratio = pageHeight / imgHeight;
-    if (ratio >= 0.7) {
+    if (ratio >= 0.68) {
       const scaledW = pageWidth * ratio;
       const offsetX = (pageWidth - scaledW) / 2;
       pdf.addImage(imgData, 'JPEG', offsetX, 0, scaledW, pageHeight, undefined, 'FAST');
@@ -103,7 +106,7 @@ export async function generatePdfFileFromElement(
       pdf.addImage(imgData, 'JPEG', 0, position, pageWidth, imgHeight, undefined, 'FAST');
       heightLeft -= pageHeight;
       while (heightLeft > 0) {
-        pdf.addPage('a4', 'portrait');
+        pdf.addPage(isA5 ? 'a5' : 'a4', 'portrait');
         position = -(imgHeight - heightLeft);
         pdf.addImage(imgData, 'JPEG', 0, position, pageWidth, imgHeight, undefined, 'FAST');
         heightLeft -= pageHeight;
@@ -116,78 +119,27 @@ export async function generatePdfFileFromElement(
   return new File([blob], safeName, { type: 'application/pdf' });
 }
 
-/**
- * Pre-generates the PDF file in the background when a print preview opens so
- * tapping "WhatsApp" on Android/iOS calls navigator.share({ files }) in 0ms
- * inside the active user gesture (preventing gesture expiry & "Downloading..." fallback).
- */
-export function prewarmPdfForElement(elementId: string, fileName: string): void {
-  const safeName = fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`;
-  const key = `${elementId}::${safeName}`;
-  const existing = pdfCache.get(key);
-  if (existing && Date.now() - existing.createdAt < PDF_CACHE_TTL_MS) return;
-  if (inflightPdf.has(key)) return;
-
-  const job = generatePdfFileFromElement(elementId, safeName)
-    .then((file) => {
-      if (file) {
-        pdfCache.set(key, { file, createdAt: Date.now() });
-      }
-      return file;
-    })
-    .catch(() => null)
-    .finally(() => {
-      inflightPdf.delete(key);
-    });
-  inflightPdf.set(key, job);
-}
-
-export function invalidatePdfCache(elementId?: string): void {
-  if (!elementId) {
-    pdfCache.clear();
-    return;
-  }
-  for (const key of Array.from(pdfCache.keys())) {
-    if (key.startsWith(`${elementId}::`)) pdfCache.delete(key);
-  }
-}
-
 export async function sharePdfToWhatsApp(options: {
   elementId: string;
   fileName: string;
   phone: string;
   caption: string;
+  paperSize?: PdfPaperSize;
   onStatus?: (msg: string) => void;
 }): Promise<boolean> {
-  const { elementId, fileName, phone, caption, onStatus } = options;
+  const { elementId, fileName, phone, caption, paperSize = 'a4', onStatus } = options;
   const mobile = isMobileBrowser();
   const safeName = fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`;
-  const cacheKey = `${elementId}::${safeName}`;
   const waPhone = normalizeWaPhone(phone);
   const waUrl = waPhone
     ? `https://wa.me/${waPhone}?text=${encodeURIComponent(caption)}`
     : `https://wa.me/?text=${encodeURIComponent(caption)}`;
 
   try {
-    // Use pre-warmed PDF synchronously when fresh so Android/iOS keep the tap gesture alive
-    const cached = pdfCache.get(cacheKey);
-    let file: File | null =
-      cached && Date.now() - cached.createdAt < PDF_CACHE_TTL_MS ? cached.file : null;
-
-    if (!file) {
-      const pending = inflightPdf.get(cacheKey);
-      file = pending ? await pending : await generatePdfFileFromElement(elementId, safeName);
-      if (file) {
-        pdfCache.set(cacheKey, { file, createdAt: Date.now() });
-      }
-    }
+    const file = await generatePdfFileFromElement(elementId, safeName, paperSize);
 
     // 1. Native Web Share API with actual PDF file (opens WhatsApp directly on Android/iOS with PDF attached)
-    if (
-      file &&
-      typeof navigator !== 'undefined' &&
-      typeof navigator.share === 'function'
-    ) {
+    if (file && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       const canShareFiles =
         typeof navigator.canShare === 'function'
           ? (() => {

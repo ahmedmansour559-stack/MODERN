@@ -158,10 +158,36 @@ input[role="combobox"] {
   justify-content: space-between;
 }
 
+/* Standardized A5 Sheet Preview & Print Geometry (148mm × 210mm) — Maintenance Receipts */
+.a5-sheet {
+  width: 100%;
+  max-width: 148mm;
+  min-height: 196mm;
+  margin-inline: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
 @media print {
   @page {
     size: A4 portrait;
     margin: 5mm;
+  }
+
+  @page a5-sheet-page {
+    size: A5 portrait;
+    margin: 4mm;
+  }
+
+  body.print-paper-a5 #printable-receipt,
+  .a5-sheet {
+    page: a5-sheet-page;
+    width: 140mm !important;
+    max-width: 140mm !important;
+    font-size: 10.5px !important;
+    padding: 3mm 4mm !important;
   }
 
   html,

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
 import { exportSalesInvoiceToExcel } from '../lib/invoiceExcelExport';
-import { prewarmPdfForElement, sharePdfToWhatsApp } from '../lib/pdfShare';
+import { sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
 import {
   formatOMR,
@@ -305,13 +305,6 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
       setPrintingDoc(false);
     }
   };
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      prewarmPdfForElement('printable-invoice', `${invoice.invoiceCode}.pdf`);
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [invoice.id, invoice.invoiceCode, templateId, showStamp, localStaffSig, localCustomerSig]);
 
   const handleSharePdfWhatsApp = async () => {
     setSharingPdf(true);

@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
-import { prewarmPdfForElement, sharePdfToWhatsApp } from '../lib/pdfShare';
+import { sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
 import {
   formatOMR,
@@ -118,9 +118,9 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
 
   useEffect(() => {
     if (!ticket) return;
-    document.body.classList.add('has-print-modal');
+    document.body.classList.add('has-print-modal', 'print-paper-a5');
     return () => {
-      document.body.classList.remove('has-print-modal');
+      document.body.classList.remove('has-print-modal', 'print-paper-a5');
     };
   }, [Boolean(ticket)]);
 
@@ -151,13 +151,6 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
 
   const allowStaffSigning = viewerRole === 'admin' && canStaffSign && Boolean(onStaffSign);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      prewarmPdfForElement('printable-receipt', `Receipt-${ticket.ticketCode}.pdf`);
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [ticket.id, ticket.ticketCode, justStaffSigned]);
-
   const handleSharePdfWhatsApp = async () => {
     setSharingPdf(true);
     try {
@@ -170,6 +163,7 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
         fileName: `Receipt-${ticket.ticketCode}.pdf`,
         phone: viewerRole === 'customer' ? '96899500475' : ticket.customerPhone,
         caption,
+        paperSize: 'a5',
         onStatus: (msg) => onToast?.(msg, 'info'),
       });
     } finally {
@@ -316,11 +310,11 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
       onClick={onClose}
     >
       <div
-        className="print-modal-card w-full max-w-[228mm] rounded-3xl bg-white shadow-2xl overflow-hidden my-2 sm:my-4"
+        className="print-modal-card w-full max-w-[172mm] rounded-3xl bg-white shadow-2xl overflow-hidden my-2 sm:my-4"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Action bar hidden on print */}
-        <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
           <p className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
             <span>
               {canSignNow
@@ -330,7 +324,7 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
                   : 'معاينة إيصال استلام الصيانة (PDF)'}
             </span>
             <span className="rounded-md bg-sky-100 px-2 py-0.5 text-[10px] font-extrabold text-sky-800">
-              A4
+              A5 (148×210mm)
             </span>
           </p>
           <div className="flex flex-wrap items-center gap-2">
@@ -403,7 +397,8 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
                 void printDocumentReliably({
                   elementId: 'printable-receipt',
                   fileName: `Receipt-${ticket.ticketCode}.pdf`,
-                  title: `إيصال صيانة ${ticket.ticketCode}`,
+                  title: `إيصال صيانة ${ticket.ticketCode} (A5)`,
+                  paperSize: 'a5',
                   onStatus: (msg, tone) => onToast?.(msg, tone),
                 })
               }
@@ -584,32 +579,32 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
           </div>
         )}
 
-        {/* Printable A4 Receipt Body (210mm × 297mm) with Mobile Fit/Zoom Preview */}
-        <A4PreviewViewport titleHint={`معاينة إيصال الصيانة (${ticket.customerName})`}>
+        {/* Printable A5 Receipt Body (148mm × 210mm) with Mobile Fit/Zoom Preview */}
+        <A4PreviewViewport sheetWidthPx={559} titleHint={`معاينة إيصال الصيانة A5 (${ticket.customerName})`}>
           <div
             id="printable-receipt"
-            className="a4-sheet rounded-lg border border-slate-200 shadow-md p-6 sm:p-[12mm] bg-white text-slate-900"
+            className="a5-sheet rounded-lg border border-slate-200 shadow-md p-4 sm:p-[7mm] bg-white text-slate-900 text-[11px]"
           >
-            <div className="space-y-5">
-              {/* Symmetrical Bilingual Corporate Letterhead */}
-              <div className="border-b-2 border-sky-600 pb-4">
-                <div className="grid grid-cols-2 items-start gap-6">
-                  <div dir="rtl" className="text-right space-y-1">
-                    <h1 className="text-xl font-black text-slate-900 leading-tight">
+            <div className="space-y-3">
+              {/* Symmetrical Bilingual Corporate Letterhead (A5 Compact) */}
+              <div className="border-b-2 border-sky-600 pb-2.5">
+                <div className="grid grid-cols-2 items-start gap-3">
+                  <div dir="rtl" className="text-right space-y-0.5">
+                    <h1 className="text-base font-black text-slate-900 leading-tight">
                       {SHOP_INFO.name}
                     </h1>
-                    <p className="text-xs font-bold text-sky-700">{SHOP_INFO.crLabelAr}</p>
-                    <p className="text-[11px] text-slate-600 leading-snug">{SHOP_INFO.addressAr}</p>
+                    <p className="text-[10.5px] font-bold text-sky-700">{SHOP_INFO.crLabelAr}</p>
+                    <p className="text-[10px] text-slate-600 leading-snug">{SHOP_INFO.addressAr}</p>
                   </div>
-                  <div dir="ltr" className="text-left space-y-1">
-                    <p className="text-base font-extrabold uppercase tracking-wide text-slate-900 leading-tight">
+                  <div dir="ltr" className="text-left space-y-0.5">
+                    <p className="text-xs font-extrabold uppercase tracking-wide text-slate-900 leading-tight">
                       {SHOP_INFO.nameEn}
                     </p>
-                    <p className="text-xs font-bold text-sky-700">{SHOP_INFO.crLabelEn}</p>
-                    <p className="text-[11px] text-slate-600 leading-snug">{SHOP_INFO.addressEn}</p>
+                    <p className="text-[10.5px] font-bold text-sky-700">{SHOP_INFO.crLabelEn}</p>
+                    <p className="text-[10px] text-slate-600 leading-snug">{SHOP_INFO.addressEn}</p>
                   </div>
                 </div>
-                <div className="mt-3 pt-2.5 border-t border-sky-100 flex items-center justify-between gap-4 text-[11px] font-semibold">
+                <div className="mt-2 pt-1.5 border-t border-sky-100 flex items-center justify-between gap-2 text-[10px] font-semibold">
                   <span dir="ltr" className="tabular-nums text-slate-900">
                     Tel: {SHOP_INFO.phonesLine}
                   </span>
@@ -620,16 +615,16 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
               </div>
 
               {/* Clean Receipt Title & Metadata Strip */}
-              <div className="flex items-center justify-between gap-4 rounded-xl bg-sky-50/70 border border-sky-200 px-4 py-2.5">
-                <div className="flex items-center gap-3">
-                  <span className="inline-block rounded-lg bg-sky-600 px-3 py-1 text-xs font-extrabold text-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-sky-50/70 border border-sky-200 px-3 py-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="inline-block rounded-md bg-sky-600 px-2 py-0.5 text-[10.5px] font-extrabold text-white">
                     {ticket.quoteAmount > 0 ? 'إيصال صيانة وعرض سعر' : 'إيصال استلام جهاز للصيانة'}
                   </span>
-                  <span className="font-mono text-sm font-black text-slate-900">
+                  <span className="font-mono text-xs font-black text-slate-900">
                     {ticket.ticketCode}
                   </span>
                 </div>
-                <div className="flex items-center gap-2.5 text-xs text-slate-600">
+                <div className="flex items-center gap-2 text-[10.5px] text-slate-600">
                   <span>
                     الاستلام: <strong className="text-slate-900">{formatShortDate(ticket.createdAt)}</strong>
                   </span>
@@ -641,27 +636,27 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
               </div>
 
               {/* Customer & Device Summary */}
-              <div className="grid grid-cols-2 gap-4 rounded-2xl bg-slate-50 border border-slate-200 p-4 text-xs">
-                <div className="space-y-1">
-                  <p className="text-slate-500">بيانات العميل / Customer</p>
-                  <p className="text-sm font-bold text-slate-900">{ticket.customerName}</p>
-                  <p className="font-mono text-slate-700" dir="ltr">
+              <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px]">
+                <div className="space-y-0.5">
+                  <p className="text-[10px] text-slate-500">بيانات العميل / Customer</p>
+                  <p className="text-xs font-bold text-slate-900">{ticket.customerName}</p>
+                  <p className="font-mono text-slate-700 text-[10.5px]" dir="ltr">
                     {ticket.customerPhone}
                   </p>
-                  <p className="text-slate-500">
+                  <p className="text-[10px] text-slate-500">
                     {ticket.area} — {ticket.address}
                   </p>
                 </div>
-                <div className="text-end space-y-1">
-                  <p className="text-slate-500">بيانات الجهاز المستلَم / Device</p>
-                  <p className="text-sm font-bold text-slate-900">
+                <div className="text-end space-y-0.5">
+                  <p className="text-[10px] text-slate-500">بيانات الجهاز المستلَم / Device</p>
+                  <p className="text-xs font-bold text-slate-900">
                     {ticket.deviceType} — {ticket.deviceBrand}
                   </p>
                   {ticket.assignedTechName && (
-                    <p className="text-slate-600">الفني المكلّف: {ticket.assignedTechName}</p>
+                    <p className="text-[10.5px] text-slate-600">الفني المكلّف: {ticket.assignedTechName}</p>
                   )}
                   {ticket.quoteAmount > 0 && (
-                    <p className="font-bold text-sky-700 tabular-nums text-sm">
+                    <p className="font-bold text-sky-700 tabular-nums text-xs">
                       التكلفة المقدّرة: {formatOMR(ticket.quoteAmount)}
                     </p>
                   )}
@@ -669,18 +664,18 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
               </div>
 
           {/* Issue & Quote Details */}
-          <div className="rounded-2xl border border-slate-200 p-4 space-y-2 text-xs">
+          <div className="rounded-xl border border-slate-200 p-2.5 space-y-1.5 text-[11px]">
             <p className="font-bold text-slate-900">وصف العطل / الخدمة المطلوبة:</p>
-            <p className="text-sm leading-relaxed text-slate-700">{ticket.issueSummary}</p>
+            <p className="text-xs leading-relaxed text-slate-700">{ticket.issueSummary}</p>
             {ticket.quoteNote && (
-              <p className="pt-2 border-t border-slate-100 text-slate-700 leading-relaxed">
+              <p className="pt-1.5 border-t border-slate-100 text-slate-700 leading-relaxed">
                 <strong>تفاصيل وملاحظات عرض السعر:</strong> {ticket.quoteNote}
               </p>
             )}
             {ticket.partsUsed && ticket.partsUsed.length > 0 && (
-              <div className="pt-2 border-t border-slate-100">
-                <p className="font-bold text-slate-800 mb-1">قطع الغيار المرتبطة بالتذكرة:</p>
-                <ul className="space-y-1 text-slate-700">
+              <div className="pt-1.5 border-t border-slate-100">
+                <p className="font-bold text-slate-800 mb-0.5">قطع الغيار المرتبطة بالتذكرة:</p>
+                <ul className="space-y-0.5 text-slate-700">
                   {ticket.partsUsed.map((p, idx) => (
                     <li key={idx} className="flex justify-between">
                       <span>
@@ -698,28 +693,28 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
 
           {/* Highlighted Quote Amount Box */}
           {ticket.quoteAmount > 0 && (
-            <div className="rounded-2xl border-2 border-sky-200 bg-sky-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="rounded-xl border-2 border-sky-200 bg-sky-50/70 px-3 py-2 flex items-center justify-between gap-2">
               <div>
-                <p className="text-xs font-semibold text-sky-800">
+                <p className="text-[11px] font-semibold text-sky-800">
                   إجمالي عرض السعر المعتمد للصيانة
                 </p>
-                <p className="text-[11px] text-slate-600 mt-0.5">
+                <p className="text-[10px] text-slate-600">
                   يتم البدء في الإصلاح فور موافقة العميل (التوقيع الإلكتروني اختياري).
                 </p>
               </div>
-              <p className="text-2xl font-bold text-slate-900 tabular-nums">
+              <p className="text-lg font-extrabold text-slate-900 tabular-nums shrink-0">
                 {formatOMR(ticket.quoteAmount)}
               </p>
             </div>
           )}
 
           {/* Mandatory Liability Disclaimer */}
-          <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 space-y-2 text-xs text-amber-950">
-            <p className="font-bold flex items-center gap-1.5 text-sm text-amber-900">
-              <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0" />
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 space-y-1 text-[10.5px] text-amber-950">
+            <p className="font-bold flex items-center gap-1 text-xs text-amber-900">
+              <ShieldAlert className="h-3.5 w-3.5 text-amber-700 shrink-0" />
               شروط الاستلام وإخلاء المسؤولية / Terms &amp; Disclaimer
             </p>
-            <ul className="list-disc pr-5 space-y-1.5 leading-relaxed font-medium">
+            <ul className="list-disc pr-4 space-y-0.5 leading-snug font-medium">
               <li>
                 المركز غير مسؤول عن البيانات أو الملفات أو البرامج الموجودة على الجهاز، ويُنصح بأخذ نسخة احتياطية قبل تسليم الجهاز للصيانة.
               </li>
@@ -734,58 +729,58 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
 
             </div>
 
-            {/* A4 Bottom Footer: Customer Signature | Technician Signature + Official Circular Stamp ALWAYS Side-by-Side */}
-            <div className="print-avoid-break mt-6 pt-4 border-t border-slate-200 grid grid-cols-2 gap-6 items-end text-xs text-slate-600">
-              <div className="space-y-1.5">
+            {/* A5 Bottom Footer: Customer Signature | Technician Signature + Official Circular Stamp */}
+            <div className="print-avoid-break mt-3 pt-2.5 border-t border-slate-200 grid grid-cols-2 gap-3 items-end text-[10.5px] text-slate-600">
+              <div className="space-y-1">
                 <p className="font-semibold text-slate-800">توقيع العميل (اختياري)</p>
                 {effectiveSignature ? (
-                  <div className="space-y-1">
-                    <div className="min-h-[72px] rounded-lg bg-white border-b border-slate-400 px-2 py-1 flex items-end max-w-[230px]">
+                  <div className="space-y-0.5">
+                    <div className="min-h-[52px] rounded-md bg-white border-b border-slate-400 px-1.5 py-0.5 flex items-end max-w-[180px]">
                       <SignatureImage
                         src={effectiveSignature}
                         alt={`توقيع العميل ${effectiveSignedName || ticket.customerName}`}
-                        className="block h-16 w-auto max-w-full object-contain"
+                        className="block h-12 w-auto max-w-full object-contain"
                       />
                     </div>
-                    <p className="text-[11px] font-semibold text-slate-900">
+                    <p className="text-[10px] font-semibold text-slate-900">
                       {effectiveSignedName || ticket.customerName}
                     </p>
                     {effectiveApprovedDate && (
-                      <p className="text-[10px] text-emerald-700 font-medium">
+                      <p className="text-[9.5px] text-emerald-700 font-medium">
                         توقيع وموافقة إلكترونية · {effectiveApprovedDate}
                       </p>
                     )}
                   </div>
                 ) : (
-                  <div className="mt-12 w-48 border-b border-slate-400" />
+                  <div className="mt-9 w-36 border-b border-slate-400" />
                 )}
               </div>
 
-              <div className="flex items-end justify-end gap-3.5">
-                <CompanyStamp size="md" />
-                <div className="text-end space-y-1.5 min-w-[155px]">
+              <div className="flex items-end justify-end gap-2">
+                <CompanyStamp size="sm" />
+                <div className="text-end space-y-1 min-w-[120px]">
                   <p className="font-semibold text-slate-800">
                     الموظف / الفني المعتمد
                   </p>
                   {effectiveStaffSignature ? (
-                    <div className="space-y-1">
-                      <div className="min-h-[72px] rounded-lg bg-white border-b border-slate-400 px-2 py-1 flex items-end justify-end">
+                    <div className="space-y-0.5">
+                      <div className="min-h-[52px] rounded-md bg-white border-b border-slate-400 px-1.5 py-0.5 flex items-end justify-end">
                         <SignatureImage
                           src={effectiveStaffSignature}
                           alt={`توقيع الفني ${effectiveStaffSignedName}`}
-                          className="block h-16 w-auto max-w-full object-contain"
+                          className="block h-12 w-auto max-w-full object-contain"
                         />
                       </div>
-                      <p className="text-[11px] font-semibold text-slate-900">
+                      <p className="text-[10px] font-semibold text-slate-900">
                         {effectiveStaffSignedName}
                       </p>
-                      <p className="text-[10px] text-indigo-700 font-medium">
+                      <p className="text-[9.5px] text-indigo-700 font-medium">
                         توقيع معتمد تلقائياً
                         {effectiveStaffSignedDate ? ` · ${effectiveStaffSignedDate}` : ''}
                       </p>
                     </div>
                   ) : (
-                    <div className="mt-12 mr-auto w-44 border-b border-slate-400" />
+                    <div className="mt-9 mr-auto w-32 border-b border-slate-400" />
                   )}
                 </div>
               </div>

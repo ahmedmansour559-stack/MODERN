@@ -21,9 +21,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { doc, getDoc } from 'firebase/firestore';
 import { SHOP_INFO } from '../data/catalog';
 import { exportTableToExcel } from '../lib/excelUtils';
-import { prewarmPdfForElement, sharePdfToWhatsApp } from '../lib/pdfShare';
+import { auth, db } from '../lib/firebase';
+import { sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
 import { A4PreviewViewport } from './A4PreviewViewport';
 import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
@@ -107,6 +109,16 @@ function makeUid(): string {
   return `qrow-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function normalizeQuotationCode(raw: string): string {
+  const trimmed = raw.trim().toUpperCase();
+  if (/^(QUO|QUT)-[0-9]{4,8}$/.test(trimmed)) return trimmed;
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length > 0) {
+    return `QUO-${digits.slice(0, 8).padStart(4, '0')}`;
+  }
+  return generateCode('QUO');
+}
+
 export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   quotations,
   products,
@@ -151,7 +163,8 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   // Editor state
   const [activeQuoteId, setActiveQuoteId] = useState<string | null>(null);
   const [quotationCode, setQuotationCode] = useState<string>(() => generateCode('QUO'));
-  const [nowClock, setNowClock] = useState<Date>(() => new Date());
+  const [nowClock] = useState<Date>(() => new Date());
+  const [saveErrorDiag, setSaveErrorDiag] = useState<string | null>(null);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerCompany, setCustomerCompany] = useState('');
@@ -241,11 +254,6 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   const rowQtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const rowPriceRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  useEffect(() => {
-    const t = window.setInterval(() => setNowClock(new Date()), 30000);
-    return () => window.clearInterval(t);
-  }, []);
-
   const filteredQuickProducts = useMemo(() => {
     const q = quickQuery.trim();
     if (!q) return products;
@@ -292,14 +300,6 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       .filter((c) => smartMatch(q, c.name, c.phone, c.company, c.address))
       .slice(0, 60);
   }, [allSelectableCustomers, customerName]);
-
-  useEffect(() => {
-    if (!previewQuotation) return;
-    const timer = window.setTimeout(() => {
-      prewarmPdfForElement('printable-quotation', `${previewQuotation.quotationCode}.pdf`);
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [previewQuotation, quoteThemeId, showStamp, showElectronicSignature]);
 
   const loadQuotationIntoEditor = useCallback(
     (q: Quotation) => {
@@ -617,49 +617,91 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
         return;
       }
       const validItems: InvoiceItem[] = rows
-        .filter((r) => r.name.trim().length > 0 && r.qty > 0)
+        .filter((r) => r.name.trim().length > 0 && Number(r.qty) > 0)
         .map((r) => ({
-          ...(r.productId ? { productId: r.productId } : {}),
+          ...(r.productId ? { productId: r.productId.slice(0, 128) } : {}),
           description: r.name.trim().slice(0, 160),
-          qty: r.qty,
-          unitPrice: r.price,
-          unitCost: r.costPrice || 0,
-        }));
-      if (!customerName.trim() || validItems.length === 0) {
-        onToast('يرجى إدخال اسم العميل وإضافة صنف واحد على الأقل.', 'warning');
+          qty: Math.max(0.1, Math.min(999, Number(r.qty) || 1)),
+          unitPrice: Math.max(0, Math.min(50000, Number(r.price) || 0)),
+          unitCost: Math.max(0, Math.min(50000, Number(r.costPrice) || 0)),
+        }))
+        .slice(0, 30);
+      const rawCustomer = customerName.trim();
+      if (rawCustomer.length < 2 || validItems.length === 0) {
+        onToast('يرجى إدخال اسم العميل (حرفان على الأقل) وإضافة صنف واحد على الأقل.', 'warning');
         return;
       }
 
+      const clampNum = (v: number, min: number, max: number) =>
+        Math.max(min, Math.min(max, Number.isFinite(v) ? v : min));
+      const existing = activeQuoteId ? quotations.find((q) => q.id === activeQuoteId) : undefined;
+      const safeCode = existing?.quotationCode || normalizeQuotationCode(quotationCode);
+      const effectiveUid = (auth.currentUser?.uid || actorUid || '').trim();
+      const rawStaffSig = existing?.staffSignature || approvedStaffSignature || '';
+      const validStaffSig =
+        rawStaffSig.startsWith('data:image/png;base64,') && rawStaffSig.length <= 100000
+          ? rawStaffSig
+          : '';
+      const rawCustSig = existing?.customerSignature || '';
+      const validCustSig =
+        rawCustSig.startsWith('data:image/png;base64,') && rawCustSig.length <= 100000
+          ? rawCustSig
+          : '';
+
+      setSaveErrorDiag(null);
       setSaving(true);
       try {
-        const existing = activeQuoteId ? quotations.find((q) => q.id === activeQuoteId) : undefined;
         await onSaveQuotation(
           {
-            quotationCode: existing?.quotationCode || quotationCode.trim() || generateCode('QUO'),
-            customerName: customerName.trim().slice(0, 100),
-            customerPhone: customerPhone.trim().slice(0, 24) || '99000000',
+            quotationCode: safeCode,
+            customerName: rawCustomer.slice(0, 100),
+            customerPhone: (customerPhone.trim() || '99000000').slice(0, 24),
             customerCompany: customerCompany.trim().slice(0, 120),
-            validUntil,
+            validUntil: (validUntil || '').slice(0, 30),
             items: validItems,
-            subtotal: computed.sumGross,
-            discount: computed.totalDiscount,
-            taxPercent: computed.globalVat,
-            taxAmount: computed.totalVat,
-            totalAmount: computed.grandTotal,
+            subtotal: clampNum(computed.sumGross, 0, 500000),
+            discount: clampNum(computed.totalDiscount, 0, 500000),
+            taxPercent: clampNum(computed.globalVat, 0, 30),
+            taxAmount: clampNum(computed.totalVat, 0, 200000),
+            totalAmount: clampNum(computed.grandTotal, 0, 700000),
             status,
             notes: notes.trim().slice(0, 500),
-            staffSignature: existing?.staffSignature || approvedStaffSignature || '',
-            staffSignedName: existing?.staffSignedName || actorName,
-            customerSignature: existing?.customerSignature || '',
-            customerSignedName: existing?.customerSignedName || '',
-            printCount: existing?.printCount || 0,
-            lastPrintedBy: existing?.lastPrintedBy || '',
-            createdBy: existing?.createdBy || actorUid,
-            createdByName: existing?.createdByName || actorName,
+            staffSignature: validStaffSig,
+            staffSignedName: (existing?.staffSignedName || actorName || 'إدارة المركز').slice(0, 100),
+            customerSignature: validCustSig,
+            customerSignedName: (existing?.customerSignedName || '').slice(0, 100),
+            printCount: Math.max(0, Math.min(9999, Math.trunc(existing?.printCount || 0))),
+            lastPrintedBy: (existing?.lastPrintedBy || '').slice(0, 100),
+            createdBy: existing?.createdBy || effectiveUid,
+            createdByName: (existing?.createdByName || actorName || 'إدارة المركز').slice(0, 100),
           },
           activeQuoteId || undefined,
         );
         if (startNewAfter) handleNewQuotation();
+      } catch (err) {
+        const errCode = (err as { code?: string })?.code || '';
+        console.error('Quotation save error:', errCode, err);
+        if (errCode === 'permission-denied') {
+          let diag = '';
+          try {
+            const curUser = auth.currentUser;
+            if (!curUser) {
+              diag = 'لا يوجد مستخدم مسجّل الدخول.';
+            } else {
+              const snap = await getDoc(doc(db, 'users', curUser.uid));
+              const u = snap.exists()
+                ? (snap.data() as { role?: string; active?: boolean; permissions?: Record<string, boolean> })
+                : null;
+              diag = `البريد: ${curUser.email || '—'} (${curUser.emailVerified ? 'مؤكّد' : 'غير مؤكّد'}) | الدور: ${u?.role ?? 'غير موجود'} | نشط: ${u?.active ? 'نعم' : 'لا'} | manageQuotations: ${u?.permissions?.manageQuotations ? 'نعم' : 'لا'} | manageInvoices: ${u?.permissions?.manageInvoices ? 'نعم' : 'لا'}`;
+            }
+          } catch {
+            diag = 'تعذّر قراءة ملف المستخدم من Firestore.';
+          }
+          setSaveErrorDiag(diag);
+          onToast(`رفضت قاعدة البيانات حفظ عرض السعر — ${diag}`, 'error');
+        } else {
+          onToast(`تعذّر حفظ عرض السعر${errCode ? ` (${errCode})` : ''} — تحقق من الاتصال والبيانات.`, 'error');
+        }
       } finally {
         setSaving(false);
       }
@@ -1152,6 +1194,21 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
 
             {/* 2. CENTER WIDE AREA */}
             <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-50">
+              {saveErrorDiag && (
+                <div className="shrink-0 flex items-start justify-between gap-2 bg-rose-50 border-b border-rose-300 px-2.5 py-1.5 text-[11px] font-bold text-rose-900">
+                  <span className="break-words leading-snug">
+                    تشخيص رفض حفظ عرض السعر: {saveErrorDiag}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSaveErrorDiag(null)}
+                    className="rounded p-0.5 text-rose-700 hover:bg-rose-100 shrink-0"
+                    aria-label="إغلاق"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               <section className="relative z-30 overflow-visible shrink-0 bg-white border-b border-slate-300 p-1.5 flex flex-col lg:flex-row items-stretch gap-2">
                 <div className="flex-1 min-w-0 space-y-1.5">
                   {/* Row 1: Product Search + Quick New Product + Qty + Price + Add */}

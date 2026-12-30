@@ -222,7 +222,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
   // Active saved invoice & editable invoice number
   const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(initialInvoiceId);
   const [invoiceCode, setInvoiceCode] = useState<string>(() => generateCode('INV'));
-  const [nowClock, setNowClock] = useState<Date>(() => new Date());
+  const [nowClock] = useState<Date>(() => new Date());
 
   // Linked source (optional import from maintenance/order/quotation)
   const [linkedType, setLinkedType] = useState<InvoiceLinkedType>('none');
@@ -309,12 +309,6 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
   const quickPriceRef = useRef<HTMLInputElement>(null);
   const rowQtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const rowPriceRefs = useRef<Record<string, HTMLInputElement | null>>({});
-
-  // Live clock
-  useEffect(() => {
-    const t = window.setInterval(() => setNowClock(new Date()), 30000);
-    return () => window.clearInterval(t);
-  }, []);
 
   // Load saved sales invoice into workspace
   const loadInvoiceIntoEditor = useCallback(

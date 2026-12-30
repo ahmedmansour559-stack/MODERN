@@ -63,8 +63,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   try {
-    const isVertexExpressKey = apiKey.startsWith('AQ.');
-    const ai = new GoogleGenAI(isVertexExpressKey ? { vertexai: true, apiKey } : { apiKey });
+    const ai = new GoogleGenAI({ apiKey });
+    const MODEL_NAME = 'gemini-3.5-flash-lite';
 
     if (mode === 'purchase') {
       const prompt = [
@@ -83,7 +83,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       ].join('\n');
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: MODEL_NAME,
         contents: [
           {
             role: 'user',

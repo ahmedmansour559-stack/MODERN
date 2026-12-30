@@ -224,10 +224,22 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   onToast,
 }) => {
   const allowDelete = isOwner || canDeleteRecords;
-  const allowDeleteCustomer = allowDelete && (isOwner || granularPermissions?.acc_customers_delete !== false);
-  const allowDeleteSupplier = allowDelete && (isOwner || granularPermissions?.acc_suppliers_delete !== false);
-  const allowAddCustomer = isOwner || granularPermissions?.acc_customers_new !== false;
-  const allowAddSupplier = isOwner || granularPermissions?.acc_suppliers_new !== false;
+  const allowDeleteCustomer =
+    allowDelete &&
+    (isOwner ||
+      (granularPermissions?.customers_delete ?? granularPermissions?.acc_customers_delete) !==
+        false);
+  const allowDeleteSupplier =
+    allowDelete &&
+    (isOwner ||
+      (granularPermissions?.suppliers_delete ?? granularPermissions?.acc_suppliers_delete) !==
+        false);
+  const allowAddCustomer =
+    isOwner ||
+    (granularPermissions?.customers_new ?? granularPermissions?.acc_customers_new) !== false;
+  const allowAddSupplier =
+    isOwner ||
+    (granularPermissions?.suppliers_new ?? granularPermissions?.acc_suppliers_new) !== false;
   const allowSummaries = (canViewTotals ?? isOwner) && showSummaries;
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [selectedCustomerIds, setSelectedCustomerIds] = useState<Set<string>>(() => new Set());

@@ -125,12 +125,21 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
   onDeletePurchase,
   onNotify,
 }) => {
-  const allowPurNew = isOwner || granularPermissions?.pur_new !== false;
-  const allowPurEdit = isOwner || granularPermissions?.pur_edit !== false;
-  const allowPurDelete = isOwner || (canDelete && granularPermissions?.pur_delete !== false);
-  const allowPurCash = isOwner || granularPermissions?.pur_cash !== false;
-  const allowPurCredit = isOwner || granularPermissions?.pur_credit !== false;
-  const allowPurEditTax = isOwner || granularPermissions?.pur_edit_tax !== false;
+  const allowPurNew =
+    isOwner || (granularPermissions?.purchase_new ?? granularPermissions?.pur_new) !== false;
+  const allowPurEdit =
+    isOwner || (granularPermissions?.purchase_edit ?? granularPermissions?.pur_edit) !== false;
+  const allowPurDelete =
+    isOwner ||
+    (canDelete &&
+      (granularPermissions?.purchase_delete ?? granularPermissions?.pur_delete) !== false);
+  const allowPurCash =
+    isOwner || (granularPermissions?.purchase_cash ?? granularPermissions?.pur_cash) !== false;
+  const allowPurCredit =
+    isOwner || (granularPermissions?.purchase_credit ?? granularPermissions?.pur_credit) !== false;
+  const allowPurEditTax =
+    isOwner ||
+    (granularPermissions?.purchase_edit_tax ?? granularPermissions?.pur_edit_tax) !== false;
 
   // Resizable & Show/Hide Table Columns
   const {

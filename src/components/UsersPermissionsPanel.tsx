@@ -70,11 +70,11 @@ type PermTabKey =
 
 const PERM_TABS: { key: PermTabKey; label: string }[] = [
   { key: 'general', label: 'صلاحيات عامة' },
-  { key: 'invoices', label: 'الفواتير' },
-  { key: 'inventory', label: 'البضاعة' },
+  { key: 'invoices', label: 'الفواتير والعروض' },
+  { key: 'inventory', label: 'البضاعة والمخزون' },
   { key: 'accounts', label: 'الحسابات' },
-  { key: 'treasury', label: 'الخزينة' },
-  { key: 'reports', label: 'تقارير متقدمة' },
+  { key: 'treasury', label: 'الخزينة والسندات' },
+  { key: 'reports', label: 'التقارير' },
 ];
 
 const ROLE_ORDER: UserRole[] = ['technician', 'sales', 'manager', 'admin', 'customer'];
@@ -88,12 +88,9 @@ const INVOICE_TAB_KEYS = [
   'sales_cash',
   'sales_credit',
   'sales_allow_discount',
-  'sales_below_min_price',
   'sales_below_cost',
   'sales_edit_tax',
   'sales_returns',
-  'sales_followup',
-  'sales_view_profits',
   'sales_view_current_profit',
   'quotes_view',
   'quotes_new',
@@ -107,47 +104,19 @@ const INVOICE_TAB_KEYS = [
   'purchase_credit',
   'purchase_returns',
   'purchase_edit_tax',
-  'stocktake_view',
-  'stocktake_new',
-  'stocktake_edit',
-  'stocktake_delete',
-  'transfers_view',
-  'transfers_new',
-  'transfers_edit',
-  'transfers_delete',
-  'settlements_view',
-  'settlements_new',
-  'settlements_edit',
-  'settlements_delete',
-  'expenses_view',
-  'expenses_new',
-  'expenses_edit',
-  'expenses_delete',
-  'receipts_view',
-  'receipts_new',
-  'receipts_edit',
-  'receipts_delete',
-  'treasury_transfer',
-  'treasury_transfer_edit',
-  'treasury_transfer_delete',
-  'checks_followup',
-  'checks_add',
-  'voucher_skip_treasury',
-  'close_credit_invoices',
 ] as const;
 
 const INVENTORY_TAB_KEYS = [
   'products_view',
   'products_new',
   'products_edit',
-  'products_edit_opening_qty',
   'products_delete',
-  'products_item_movement_report',
-  'products_warehouse_stock_report',
-  'products_warehouse_movement_report',
   'products_view_cost',
   'products_sell_out_of_stock',
-  'products_print_barcode',
+  'menu_stocktake',
+  'stocktake_view',
+  'stocktake_edit',
+  'menu_shortages',
 ] as const;
 
 const ACCOUNTS_TAB_KEYS = [
@@ -162,19 +131,136 @@ const ACCOUNTS_TAB_KEYS = [
 ] as const;
 
 const TREASURY_TAB_KEYS = [
+  'receipts_view',
+  'receipts_new',
+  'receipts_delete',
+  'expenses_view',
+  'expenses_new',
+  'expenses_delete',
   'treasury_view_balances',
-  'treasury_view_totals',
   'treasury_transfer',
-  'voucher_skip_treasury',
 ] as const;
 
 const REPORTS_TAB_KEYS = [
   'reports_daily',
-  'reports_vouchers',
   'reports_profit_loss',
 ] as const;
 
+const GENERAL_OPERATIONS_MENU_KEYS = [
+  'menu_tickets',
+  'menu_orders',
+  'menu_technicians',
+  'menu_alerts',
+  'menu_feedback',
+  'menu_users',
+  'menu_backup',
+] as const;
+
 const GENERAL_MENU_KEYS: string[] = GENERAL_MENU_PERMISSIONS.map((m) => m.key);
+
+// Bidirectional sync groups so General menu toggles and sub-tab view flags NEVER conflict
+const PERMISSION_SYNC_GROUPS: readonly (readonly string[])[] = [
+  ['menu_sales', 'sales_view'],
+  ['menu_purchases', 'purchase_view'],
+  ['menu_quotations', 'quotes_view'],
+  ['menu_products', 'products_view'],
+  ['menu_stocktake', 'stocktake_view'],
+  ['menu_customers', 'customers_view'],
+  ['menu_suppliers', 'suppliers_view'],
+  ['menu_receipts', 'receipts_view'],
+  ['menu_expenses', 'expenses_view'],
+  ['menu_treasury', 'treasury_view_balances'],
+  ['menu_daily_report', 'reports_daily'],
+  ['menu_reports', 'reports_profit_loss', 'sales_view_profits', 'treasury_view_totals'],
+];
+
+// Parent view -> child actions: turning OFF parent clears children; turning ON child enables parent
+const PERMISSION_SECTION_CHILDREN: Record<string, readonly string[]> = {
+  sales_view: [
+    'sales_new',
+    'sales_edit',
+    'sales_delete',
+    'sales_edit_price',
+    'sales_cash',
+    'sales_credit',
+    'sales_allow_discount',
+    'sales_below_cost',
+    'sales_edit_tax',
+    'sales_returns',
+    'sales_view_current_profit',
+  ],
+  quotes_view: ['quotes_new', 'quotes_edit', 'quotes_delete'],
+  purchase_view: [
+    'purchase_new',
+    'purchase_edit',
+    'purchase_delete',
+    'purchase_cash',
+    'purchase_credit',
+    'purchase_returns',
+    'purchase_edit_tax',
+  ],
+  products_view: [
+    'products_new',
+    'products_edit',
+    'products_delete',
+    'products_view_cost',
+    'products_sell_out_of_stock',
+  ],
+  stocktake_view: ['stocktake_edit'],
+  customers_view: ['customers_new', 'customers_edit', 'customers_delete'],
+  suppliers_view: ['suppliers_new', 'suppliers_edit', 'suppliers_delete'],
+  receipts_view: ['receipts_new', 'receipts_delete'],
+  expenses_view: ['expenses_new', 'expenses_delete'],
+  treasury_view_balances: ['treasury_transfer'],
+};
+
+const CHILD_TO_PARENT_VIEW: Record<string, string> = {};
+for (const [parentKey, children] of Object.entries(PERMISSION_SECTION_CHILDREN)) {
+  for (const childKey of children) {
+    CHILD_TO_PARENT_VIEW[childKey] = parentKey;
+  }
+}
+
+function applyPermissionConsistency(
+  current: GranularPermissions,
+  key: string,
+  value: boolean,
+): GranularPermissions {
+  const next: GranularPermissions = { ...current, [key]: value };
+
+  const syncWithGroup = (targetKey: string, val: boolean) => {
+    next[targetKey] = val;
+    for (const group of PERMISSION_SYNC_GROUPS) {
+      if (group.includes(targetKey)) {
+        for (const peer of group) {
+          next[peer] = val;
+        }
+      }
+    }
+  };
+
+  syncWithGroup(key, value);
+
+  // If turning ON a child action, ensure its parent section & menu screen are also enabled
+  if (value && CHILD_TO_PARENT_VIEW[key]) {
+    syncWithGroup(CHILD_TO_PARENT_VIEW[key], true);
+  }
+
+  // If turning OFF a parent view (or its synced menu key), turn OFF its child actions too
+  if (!value) {
+    for (const [parentKey, children] of Object.entries(PERMISSION_SECTION_CHILDREN)) {
+      const parentGroup =
+        PERMISSION_SYNC_GROUPS.find((g) => g.includes(parentKey)) || [parentKey];
+      if (parentGroup.includes(key)) {
+        for (const child of children) {
+          next[child] = false;
+        }
+      }
+    }
+  }
+
+  return next;
+}
 
 const ALL_GRANULAR_KEYS: string[] = Array.from(
   new Set([
@@ -184,6 +270,8 @@ const ALL_GRANULAR_KEYS: string[] = Array.from(
     ...ACCOUNTS_TAB_KEYS,
     ...TREASURY_TAB_KEYS,
     ...REPORTS_TAB_KEYS,
+    'sales_view_profits',
+    'treasury_view_totals',
   ]),
 );
 
@@ -364,15 +452,15 @@ function buildGranularFromCore(
 }
 
 function deriveCoreFromGranular(
-  generalCore: UserPermissions,
+  _generalCore: UserPermissions,
   gp: GranularPermissions,
 ): UserPermissions {
   const anyDelete = ALL_GRANULAR_KEYS.some((k) => k.endsWith('_delete') && gp[k] === true);
   return {
-    manageMaintenance: Boolean(generalCore.manageMaintenance || gp.menu_tickets),
-    manageOrders: Boolean(generalCore.manageOrders || gp.menu_orders),
-    manageTechnicians: Boolean(generalCore.manageTechnicians || gp.menu_technicians),
-    manageUsers: Boolean(generalCore.manageUsers || gp.menu_users),
+    manageMaintenance: Boolean(gp.menu_tickets),
+    manageOrders: Boolean(gp.menu_orders),
+    manageTechnicians: Boolean(gp.menu_technicians),
+    manageUsers: Boolean(gp.menu_users),
     manageInvoices: Boolean(
       gp.menu_sales || gp.sales_view || gp.sales_new || gp.sales_edit || gp.sales_returns,
     ),
@@ -391,7 +479,6 @@ function deriveCoreFromGranular(
       gp.menu_receipts ||
         gp.menu_expenses ||
         gp.menu_customers ||
-        gp.menu_parties ||
         gp.menu_treasury ||
         gp.expenses_view ||
         gp.expenses_new ||
@@ -400,9 +487,7 @@ function deriveCoreFromGranular(
         gp.treasury_transfer ||
         gp.treasury_view_balances ||
         gp.customers_view ||
-        gp.customers_new ||
-        gp.checks_followup ||
-        gp.settlements_view,
+        gp.customers_new,
     ),
     manageProducts: Boolean(
       gp.menu_products ||
@@ -412,9 +497,9 @@ function deriveCoreFromGranular(
         gp.products_new ||
         gp.products_edit ||
         gp.stocktake_view ||
-        gp.stocktake_new,
+        gp.stocktake_edit,
     ),
-    viewDailyReport: Boolean(gp.menu_daily_report || gp.reports_daily || gp.reports_vouchers),
+    viewDailyReport: Boolean(gp.menu_daily_report || gp.reports_daily),
     viewFinancialTotals: Boolean(
       gp.menu_reports ||
         gp.treasury_view_totals ||
@@ -422,7 +507,7 @@ function deriveCoreFromGranular(
         gp.sales_view_profits ||
         gp.sales_view_current_profit,
     ),
-    deleteRecords: Boolean(generalCore.deleteRecords || anyDelete),
+    deleteRecords: anyDelete,
   };
 }
 
@@ -754,17 +839,9 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
   const setGranularFlag = (key: string, value: boolean) => {
     if (isReadOnlyPermissions) return;
     setEditor((prev) => {
-      const nextGranular = { ...prev.granular, [key]: value };
+      const nextGranular = applyPermissionConsistency(prev.granular, key, value);
       const nextCore = deriveCoreFromGranular(prev.corePerms, nextGranular);
       return { ...prev, granular: nextGranular, corePerms: nextCore };
-    });
-  };
-
-  const setCoreFlag = (key: keyof UserPermissions, value: boolean) => {
-    if (isReadOnlyPermissions) return;
-    setEditor((prev) => {
-      const nextCore = { ...prev.corePerms, [key]: value };
-      return { ...prev, corePerms: nextCore };
     });
   };
 
@@ -783,37 +860,18 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
   const setTabAllFlags = (tab: PermTabKey, checked: boolean) => {
     if (isReadOnlyPermissions) return;
     setEditor((prev) => {
-      if (tab === 'general') {
-        const nextGranular = { ...prev.granular };
-        for (const k of GENERAL_MENU_KEYS) {
-          nextGranular[k] = k === 'menu_users' && isTargetSelf ? true : checked;
-        }
-        return {
-          ...prev,
-          granular: nextGranular,
-          corePerms: deriveCoreFromGranular(
-            {
-              ...prev.corePerms,
-              manageMaintenance: checked,
-              manageOrders: checked,
-              manageTechnicians: checked,
-              manageUsers: isTargetSelf ? true : checked,
-              deleteRecords: checked,
-            },
-            nextGranular,
-          ),
-        };
-      }
-      const keysByTab: Record<Exclude<PermTabKey, 'general'>, readonly string[]> = {
+      const keysByTab: Record<PermTabKey, readonly string[]> = {
+        general: GENERAL_MENU_KEYS,
         invoices: INVOICE_TAB_KEYS,
         inventory: INVENTORY_TAB_KEYS,
         accounts: ACCOUNTS_TAB_KEYS,
         treasury: TREASURY_TAB_KEYS,
         reports: REPORTS_TAB_KEYS,
       };
-      const nextGranular = { ...prev.granular };
+      let nextGranular = { ...prev.granular };
       for (const k of keysByTab[tab]) {
-        nextGranular[k] = checked;
+        const nextVal = k === 'menu_users' && isTargetSelf ? true : checked;
+        nextGranular = applyPermissionConsistency(nextGranular, k, nextVal);
       }
       const nextCore = deriveCoreFromGranular(prev.corePerms, nextGranular);
       return { ...prev, granular: nextGranular, corePerms: nextCore };
@@ -1713,15 +1771,18 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
 
         {/* TAB BODY SHEET */}
         <div className="flex-1 overflow-y-auto border-t border-slate-300 bg-white px-2.5 py-3 sm:px-5 sm:py-4">
-          {/* TAB 1: صلاحيات عامة (كافة شاشات القائمة + الصلاحيات الأساسية) */}
+          {/* TAB 1: صلاحيات عامة (الشاشات الأساسية + اختصار الأقسام + الطباعة والتوقيع) */}
           {activePermTab === 'general' && (
-            <div className="space-y-4 sm:space-y-5 max-w-5xl">
-              <div className="space-y-2.5 pb-4 border-b border-slate-100">
+            <div className="space-y-4 max-w-5xl">
+              {/* Group A: شاشات التشغيل والإدارة */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-2.5">
                 <p className="text-xs font-extrabold text-emerald-800">
-                  شاشات القائمة الرئيسية المسموح للمستخدم بفتحها:
+                  شاشات التشغيل والمتابعة والإدارة:
                 </p>
-                <div className="grid grid-cols-2 lg:grid-cols-3 gap-x-2.5 gap-y-2 sm:gap-y-3 sm:gap-x-5">
-                  {GENERAL_MENU_PERMISSIONS.map((menuItem) => {
+                <div className="grid grid-cols-2 lg:grid-cols-3 gap-x-2.5 gap-y-2.5">
+                  {GENERAL_MENU_PERMISSIONS.filter((m) =>
+                    (GENERAL_OPERATIONS_MENU_KEYS as readonly string[]).includes(m.key),
+                  ).map((menuItem) => {
                     const isDanger =
                       menuItem.key === 'menu_users' || menuItem.key === 'menu_backup';
                     const isLockedSelf = menuItem.key === 'menu_users' && isTargetSelf;
@@ -1732,28 +1793,40 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                         checked={Boolean(gp[menuItem.key])}
                         disabled={isReadOnlyPermissions || isLockedSelf}
                         danger={isDanger}
-                        onChange={(v) => {
-                          setGranularFlag(menuItem.key, v);
-                          if (menuItem.key === 'menu_tickets') setCoreFlag('manageMaintenance', v);
-                          if (menuItem.key === 'menu_orders') setCoreFlag('manageOrders', v);
-                          if (menuItem.key === 'menu_technicians') setCoreFlag('manageTechnicians', v);
-                          if (menuItem.key === 'menu_users') setCoreFlag('manageUsers', v);
-                        }}
+                        onChange={(v) => setGranularFlag(menuItem.key, v)}
                       />
                     );
                   })}
-                  <PermCheckbox
-                    label="صلاحية حذف السجلات العامة"
-                    checked={Boolean(editor.corePerms.deleteRecords)}
-                    disabled={isReadOnlyPermissions}
-                    danger
-                    onChange={(v) => setCoreFlag('deleteRecords', v)}
-                  />
+                </div>
+              </div>
+
+              {/* Group B: اختصار فتح شاشات الفواتير والمخزون والمحاسبة (متزامنة تلقائياً مع التبويبات) */}
+              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <p className="text-xs font-extrabold text-slate-800">
+                    اختصار فتح الأقسام الرئيسية:
+                  </p>
+                  <span className="text-[10.5px] text-slate-500">
+                    تتزامن تلقائياً مع التبويبات الأخرى بدون أي تعارض
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 lg:grid-cols-3 gap-x-2.5 gap-y-2.5">
+                  {GENERAL_MENU_PERMISSIONS.filter(
+                    (m) => !(GENERAL_OPERATIONS_MENU_KEYS as readonly string[]).includes(m.key),
+                  ).map((menuItem) => (
+                    <PermCheckbox
+                      key={menuItem.key}
+                      label={menuItem.label}
+                      checked={Boolean(gp[menuItem.key])}
+                      disabled={isReadOnlyPermissions}
+                      onChange={(v) => setGranularFlag(menuItem.key, v)}
+                    />
+                  ))}
                 </div>
               </div>
 
               {/* Print Limit */}
-              <div className="flex flex-wrap items-center gap-4 pb-4 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2.5">
                 <label className="text-xs font-bold text-slate-700">
                   الحد الأقصى لطباعة الفاتورة الواحدة (0 = مفتوح):
                 </label>
@@ -1766,12 +1839,12 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                   onChange={(e) =>
                     setEditor((prev) => ({ ...prev, maxPrintCount: e.target.value }))
                   }
-                  className="w-24 rounded-[4px] border border-slate-300 px-2.5 py-1 text-center text-sm font-bold text-slate-900 focus:border-emerald-500 focus:outline-none disabled:bg-slate-100"
+                  className="w-24 rounded-[4px] border border-slate-300 bg-white px-2.5 py-1 text-center text-sm font-bold text-slate-900 focus:border-emerald-500 focus:outline-none disabled:bg-slate-100"
                 />
               </div>
 
               {/* Approved Digital Signature */}
-              <div className="space-y-2.5">
+              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                     <PenLine className="h-4 w-4 text-emerald-600" />
@@ -1844,89 +1917,43 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
             </div>
           )}
 
-          {/* TAB 2: الفواتير (EXACT SAHL ERP SCREENSHOT MATRIX) */}
+          {/* TAB 2: الفواتير والعروض (ملخّصة ومنسقة ببطاقات متجاوبة بدون تمرير أفقي أو تعارض) */}
           {activePermTab === 'invoices' && (
-            <div className="space-y-4 text-[13px] overflow-x-auto">
-              {/* BLOCK 1: المبيعات */}
-              <div className="min-w-[820px] space-y-2.5 pb-4 border-b border-slate-100">
-                {/* Row 1 */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="عرض فواتير المبيعات"
-                      checked={Boolean(gp.sales_view)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('sales_view', v)}
-                    />
-                  </div>
-                  <div className="col-span-1">
-                    <PermCheckbox
-                      label="جديد"
-                      checked={Boolean(gp.sales_new)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('sales_new', v)}
-                    />
-                  </div>
-                  <div className="col-span-1">
-                    <PermCheckbox
-                      label="تعديل"
-                      checked={Boolean(gp.sales_edit)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('sales_edit', v)}
-                    />
-                  </div>
-                  <div className="col-span-1">
-                    <PermCheckbox
-                      label="حذف"
-                      checked={Boolean(gp.sales_delete)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('sales_delete', v)}
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="تعديل أسعار البيع"
-                      checked={Boolean(gp.sales_edit_price)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('sales_edit_price', v)}
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="البيع نقدى"
-                      checked={Boolean(gp.sales_cash)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('sales_cash', v)}
-                    />
-                  </div>
-                  <div className="col-span-3">
-                    <PermCheckbox
-                      label="البيع آجل"
-                      checked={Boolean(gp.sales_credit)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('sales_credit', v)}
-                    />
-                  </div>
+            <div className="space-y-3.5 max-w-5xl">
+              {/* Card 1: فواتير المبيعات */}
+              <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/25 p-3 space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-emerald-200/60">
+                  <span className="text-xs font-extrabold text-emerald-900">فواتير المبيعات</span>
+                  <PermCheckbox
+                    label="فتح شاشة المبيعات"
+                    checked={Boolean(gp.sales_view)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('sales_view', v)}
+                  />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                  <PermCheckbox label="فاتورة جديدة" checked={Boolean(gp.sales_new)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('sales_new', v)} />
+                  <PermCheckbox label="تعديل الفاتورة" checked={Boolean(gp.sales_edit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_edit', v)} />
+                  <PermCheckbox label="حذف الفاتورة" checked={Boolean(gp.sales_delete)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_delete', v)} />
+                  <PermCheckbox label="مرتجعات المبيعات" checked={Boolean(gp.sales_returns)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('sales_returns', v)} />
+                  <PermCheckbox label="البيع نقدي / بنكي" checked={Boolean(gp.sales_cash)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('sales_cash', v)} />
+                  <PermCheckbox label="البيع آجل" checked={Boolean(gp.sales_credit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_credit', v)} />
+                  <PermCheckbox label="تعديل أسعار البيع" checked={Boolean(gp.sales_edit_price)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('sales_edit_price', v)} />
+                  <PermCheckbox label="تعديل الضريبة" checked={Boolean(gp.sales_edit_tax)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_edit_tax', v)} />
+                  <PermCheckbox label="البيع بأقل من التكلفة" checked={Boolean(gp.sales_below_cost)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_below_cost', v)} />
+                  <PermCheckbox label="عرض ربح الفاتورة" checked={Boolean(gp.sales_view_current_profit)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('sales_view_current_profit', v)} />
                 </div>
 
-                {/* Row 2: Discount permission + numeric max % + numeric max amount (NO customer table!) */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-5" />
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="إضافة خصم للفاتورة"
-                      checked={Boolean(gp.sales_allow_discount)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('sales_allow_discount', v)}
-                    />
-                  </div>
-                  <div className="col-span-2 flex items-center gap-2">
-                    <span className="text-xs font-semibold text-slate-700 whitespace-nowrap">
-                      أعلى نسبة خصم %
-                    </span>
+                {/* Discount Limit Strip */}
+                <div className="pt-2 border-t border-emerald-200/60 flex flex-wrap items-center gap-3">
+                  <PermCheckbox
+                    label="السماح بالخصم"
+                    checked={Boolean(gp.sales_allow_discount)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('sales_allow_discount', v)}
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-slate-600">أعلى نسبة %</span>
                     <input
                       type="number"
                       min={0}
@@ -1937,13 +1964,11 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                       onChange={(e) =>
                         setEditor((prev) => ({ ...prev, maxDiscountPercent: e.target.value }))
                       }
-                      className="w-16 rounded-[3px] border border-slate-300 bg-white px-2 py-0.5 text-center text-xs font-bold text-slate-900 focus:border-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                      className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-center text-xs font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
                     />
                   </div>
-                  <div className="col-span-3 flex items-center gap-2">
-                    <span className="text-xs font-semibold text-slate-700 whitespace-nowrap">
-                      أعلى قيمة خصم
-                    </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-slate-600">أعلى قيمة</span>
                     <input
                       type="number"
                       min={0}
@@ -1954,570 +1979,198 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                       onChange={(e) =>
                         setEditor((prev) => ({ ...prev, maxDiscountAmount: e.target.value }))
                       }
-                      className="w-20 rounded-[3px] border border-slate-300 bg-white px-2 py-0.5 text-center text-xs font-bold text-slate-900 focus:border-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                      className="w-20 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-center text-xs font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
                     />
-                    <span className="text-[11px] text-slate-400">ر.ع</span>
-                  </div>
-                </div>
-
-                {/* Row 3 */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-5" />
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="البيع بأقل من أقل سعر بيع"
-                      checked={Boolean(gp.sales_below_min_price)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('sales_below_min_price', v)}
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="البيع بأقل من سعر الشراء"
-                      checked={Boolean(gp.sales_below_cost)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('sales_below_cost', v)}
-                    />
-                  </div>
-                  <div className="col-span-3">
-                    <PermCheckbox
-                      label="تعديل الضريبة في البيع"
-                      checked={Boolean(gp.sales_edit_tax)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('sales_edit_tax', v)}
-                    />
-                  </div>
-                </div>
-
-                {/* Row 4 */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-5" />
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="مرتجعات المبيعات"
-                      checked={Boolean(gp.sales_returns)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('sales_returns', v)}
-                    />
-                  </div>
-                  <div className="col-span-5">
-                    <PermCheckbox
-                      label="متابعة فواتير البيع"
-                      checked={Boolean(gp.sales_followup)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('sales_followup', v)}
-                    />
-                  </div>
-                </div>
-
-                {/* Row 5 */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-5" />
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="عرض أرباح فواتير البيع"
-                      checked={Boolean(gp.sales_view_profits)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('sales_view_profits', v)}
-                    />
-                  </div>
-                  <div className="col-span-5">
-                    <PermCheckbox
-                      label="عرض ربح الفاتورة الحالية"
-                      checked={Boolean(gp.sales_view_current_profit)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('sales_view_current_profit', v)}
-                    />
+                    <span className="text-[11px] text-slate-500">ر.ع</span>
                   </div>
                 </div>
               </div>
 
-              {/* BLOCK 2: عروض الأسعار والمشتريات */}
-              <div className="min-w-[820px] space-y-2.5 pb-4 border-b border-slate-100">
-                {/* Quotations Row */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="عرض عروض الأسعار"
-                      checked={Boolean(gp.quotes_view)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('quotes_view', v)}
-                    />
-                  </div>
-                  <div className="col-span-1">
-                    <PermCheckbox
-                      label="جديد"
-                      checked={Boolean(gp.quotes_new)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('quotes_new', v)}
-                    />
-                  </div>
-                  <div className="col-span-1">
-                    <PermCheckbox
-                      label="تعديل"
-                      checked={Boolean(gp.quotes_edit)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('quotes_edit', v)}
-                    />
-                  </div>
-                  <div className="col-span-8">
-                    <PermCheckbox
-                      label="حذف"
-                      checked={Boolean(gp.quotes_delete)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('quotes_delete', v)}
-                    />
-                  </div>
+              {/* Card 2: عروض الأسعار */}
+              <div className="rounded-xl border border-sky-200/80 bg-sky-50/25 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-sky-200/60">
+                  <span className="text-xs font-extrabold text-sky-900">عروض الأسعار</span>
+                  <PermCheckbox
+                    label="فتح عروض الأسعار"
+                    checked={Boolean(gp.quotes_view)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('quotes_view', v)}
+                  />
                 </div>
-
-                {/* Purchases Row 1 */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="عرض فواتير الشراء"
-                      checked={Boolean(gp.purchase_view)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('purchase_view', v)}
-                    />
-                  </div>
-                  <div className="col-span-1">
-                    <PermCheckbox
-                      label="جديد"
-                      checked={Boolean(gp.purchase_new)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('purchase_new', v)}
-                    />
-                  </div>
-                  <div className="col-span-1">
-                    <PermCheckbox
-                      label="تعديل"
-                      checked={Boolean(gp.purchase_edit)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('purchase_edit', v)}
-                    />
-                  </div>
-                  <div className="col-span-1">
-                    <PermCheckbox
-                      label="حذف"
-                      checked={Boolean(gp.purchase_delete)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('purchase_delete', v)}
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="الشراء نقدى"
-                      checked={Boolean(gp.purchase_cash)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('purchase_cash', v)}
-                    />
-                  </div>
-                  <div className="col-span-5">
-                    <PermCheckbox
-                      label="الشراء آجل"
-                      checked={Boolean(gp.purchase_credit)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('purchase_credit', v)}
-                    />
-                  </div>
-                </div>
-
-                {/* Purchases Row 2 */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-5" />
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="مرتجعات المشتريات"
-                      checked={Boolean(gp.purchase_returns)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('purchase_returns', v)}
-                    />
-                  </div>
-                  <div className="col-span-5">
-                    <PermCheckbox
-                      label="تعديل الضريبة في الشراء"
-                      checked={Boolean(gp.purchase_edit_tax)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('purchase_edit_tax', v)}
-                    />
-                  </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <PermCheckbox label="عرض سعر جديد" checked={Boolean(gp.quotes_new)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('quotes_new', v)} />
+                  <PermCheckbox label="تعديل عرض السعر" checked={Boolean(gp.quotes_edit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('quotes_edit', v)} />
+                  <PermCheckbox label="حذف عرض السعر" checked={Boolean(gp.quotes_delete)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('quotes_delete', v)} />
                 </div>
               </div>
 
-              {/* BLOCK 3: الجرد والتحويلات والتسويات والمصروفات والمقبوضات والخزينة */}
-              <div className="min-w-[820px] space-y-2.5">
-                {[
-                  {
-                    label: 'عرض الجرد',
-                    view: 'stocktake_view',
-                    create: 'stocktake_new',
-                    edit: 'stocktake_edit',
-                    del: 'stocktake_delete',
-                  },
-                  {
-                    label: 'عرض تحويلات الفروع',
-                    view: 'transfers_view',
-                    create: 'transfers_new',
-                    edit: 'transfers_edit',
-                    del: 'transfers_delete',
-                  },
-                  {
-                    label: 'عرض التسويات',
-                    view: 'settlements_view',
-                    create: 'settlements_new',
-                    edit: 'settlements_edit',
-                    del: 'settlements_delete',
-                  },
-                  {
-                    label: 'عرض المصروفات',
-                    view: 'expenses_view',
-                    create: 'expenses_new',
-                    edit: 'expenses_edit',
-                    del: 'expenses_delete',
-                  },
-                  {
-                    label: 'عرض المقبوضات',
-                    view: 'receipts_view',
-                    create: 'receipts_new',
-                    edit: 'receipts_edit',
-                    del: 'receipts_delete',
-                  },
-                ].map((row) => (
-                  <div key={row.view} className="grid grid-cols-12 items-center gap-2">
-                    <div className="col-span-2">
-                      <PermCheckbox
-                        label={row.label}
-                        checked={Boolean(gp[row.view])}
-                        disabled={isReadOnlyPermissions}
-                        onChange={(v) => setGranularFlag(row.view, v)}
-                      />
-                    </div>
-                    <div className="col-span-1">
-                      <PermCheckbox
-                        label="جديد"
-                        checked={Boolean(gp[row.create])}
-                        disabled={isReadOnlyPermissions}
-                        onChange={(v) => setGranularFlag(row.create, v)}
-                      />
-                    </div>
-                    <div className="col-span-1">
-                      <PermCheckbox
-                        label="تعديل"
-                        checked={Boolean(gp[row.edit])}
-                        disabled={isReadOnlyPermissions}
-                        danger
-                        onChange={(v) => setGranularFlag(row.edit, v)}
-                      />
-                    </div>
-                    <div className="col-span-8">
-                      <PermCheckbox
-                        label="حذف"
-                        checked={Boolean(gp[row.del])}
-                        disabled={isReadOnlyPermissions}
-                        danger
-                        onChange={(v) => setGranularFlag(row.del, v)}
-                      />
-                    </div>
-                  </div>
-                ))}
-
-                {/* Treasury transfer */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="تحويل من خزينة لأخرى"
-                      checked={Boolean(gp.treasury_transfer)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('treasury_transfer', v)}
-                    />
-                  </div>
-                  <div className="col-span-1" />
-                  <div className="col-span-1">
-                    <PermCheckbox
-                      label="تعديل"
-                      checked={Boolean(gp.treasury_transfer_edit)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('treasury_transfer_edit', v)}
-                    />
-                  </div>
-                  <div className="col-span-8">
-                    <PermCheckbox
-                      label="حذف"
-                      checked={Boolean(gp.treasury_transfer_delete)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('treasury_transfer_delete', v)}
-                    />
-                  </div>
+              {/* Card 3: فواتير المشتريات */}
+              <div className="rounded-xl border border-rose-200/80 bg-rose-50/25 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-rose-200/60">
+                  <span className="text-xs font-extrabold text-rose-900">فواتير المشتريات</span>
+                  <PermCheckbox
+                    label="فتح شاشة المشتريات"
+                    checked={Boolean(gp.purchase_view)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('purchase_view', v)}
+                  />
                 </div>
-
-                {/* Checks / Installments */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-3">
-                    <PermCheckbox
-                      label="متابعة سداد الشيكات والأقساط"
-                      checked={Boolean(gp.checks_followup)}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag('checks_followup', v)}
-                    />
-                  </div>
-                  <div className="col-span-9">
-                    <PermCheckbox
-                      label="إضافة شيك/قسط"
-                      checked={Boolean(gp.checks_add)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('checks_add', v)}
-                    />
-                  </div>
-                </div>
-
-                {/* Skip treasury in vouchers with helper explanation */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-3">
-                    <PermCheckbox
-                      label="إلغاء الخزينة في الصرف أو القبض"
-                      checked={Boolean(gp.voucher_skip_treasury)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('voucher_skip_treasury', v)}
-                    />
-                  </div>
-                  <div className="col-span-9 text-xs text-slate-400">
-                    هذه الصلاحية تسمح بتسجيل صرف أو قبض يؤثر على حساب العميل أو المورد بدون التأثير في الخزينة
-                  </div>
-                </div>
-
-                {/* Close credit invoices */}
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-12">
-                    <PermCheckbox
-                      label="إغلاق الفواتير الآجلة (إيقاف تنبيهات السداد لها)"
-                      checked={Boolean(gp.close_credit_invoices)}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag('close_credit_invoices', v)}
-                    />
-                  </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                  <PermCheckbox label="فاتورة شراء جديدة" checked={Boolean(gp.purchase_new)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('purchase_new', v)} />
+                  <PermCheckbox label="تعديل المشتريات" checked={Boolean(gp.purchase_edit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('purchase_edit', v)} />
+                  <PermCheckbox label="حذف المشتريات" checked={Boolean(gp.purchase_delete)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('purchase_delete', v)} />
+                  <PermCheckbox label="مرتجعات المشتريات" checked={Boolean(gp.purchase_returns)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('purchase_returns', v)} />
+                  <PermCheckbox label="الشراء نقدي / بنكي" checked={Boolean(gp.purchase_cash)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('purchase_cash', v)} />
+                  <PermCheckbox label="الشراء آجل" checked={Boolean(gp.purchase_credit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('purchase_credit', v)} />
+                  <PermCheckbox label="تعديل الضريبة" checked={Boolean(gp.purchase_edit_tax)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('purchase_edit_tax', v)} />
                 </div>
               </div>
             </div>
           )}
 
-          {/* TAB 3: البضاعة (EXACT SAHL ERP SCREENSHOT LAYOUT) */}
+          {/* TAB 3: البضاعة والمخزون (فقط الصلاحيات الفعلية المطبّقة في النظام) */}
           {activePermTab === 'inventory' && (
-            <div className="space-y-3 max-w-4xl text-[13px]">
-              <div className="flex flex-wrap items-center gap-x-8 gap-y-2.5 pb-2 border-b border-slate-100">
-                <PermCheckbox
-                  label="عرض الأصناف"
-                  checked={Boolean(gp.products_view)}
-                  disabled={isReadOnlyPermissions}
-                  onChange={(v) => setGranularFlag('products_view', v)}
-                />
-                <PermCheckbox
-                  label="جديد"
-                  checked={Boolean(gp.products_new)}
-                  disabled={isReadOnlyPermissions}
-                  onChange={(v) => setGranularFlag('products_new', v)}
-                />
-                <PermCheckbox
-                  label="تعديل"
-                  checked={Boolean(gp.products_edit)}
-                  disabled={isReadOnlyPermissions}
-                  danger
-                  onChange={(v) => setGranularFlag('products_edit', v)}
-                />
-                <PermCheckbox
-                  label="تعديل الكمية الإفتتاحية"
-                  checked={Boolean(gp.products_edit_opening_qty)}
-                  disabled={isReadOnlyPermissions}
-                  danger
-                  onChange={(v) => setGranularFlag('products_edit_opening_qty', v)}
-                />
-                <PermCheckbox
-                  label="حذف"
-                  checked={Boolean(gp.products_delete)}
-                  disabled={isReadOnlyPermissions}
-                  danger
-                  onChange={(v) => setGranularFlag('products_delete', v)}
-                />
-              </div>
-
-              <div className="flex flex-col items-start gap-2.5">
-                <PermCheckbox
-                  label="تقرير حركة الصنف"
-                  checked={Boolean(gp.products_item_movement_report)}
-                  disabled={isReadOnlyPermissions}
-                  onChange={(v) => setGranularFlag('products_item_movement_report', v)}
-                />
-                <PermCheckbox
-                  label="تقرير بضاعة مخزن"
-                  checked={Boolean(gp.products_warehouse_stock_report)}
-                  disabled={isReadOnlyPermissions}
-                  danger
-                  onChange={(v) => setGranularFlag('products_warehouse_stock_report', v)}
-                />
-                <PermCheckbox
-                  label="تقرير حركة مخزن"
-                  checked={Boolean(gp.products_warehouse_movement_report)}
-                  disabled={isReadOnlyPermissions}
-                  onChange={(v) => setGranularFlag('products_warehouse_movement_report', v)}
-                />
-                <PermCheckbox
-                  label="يمكنه معرفة تكلفة الأصناف"
-                  checked={Boolean(gp.products_view_cost)}
-                  disabled={isReadOnlyPermissions}
-                  danger
-                  onChange={(v) => setGranularFlag('products_view_cost', v)}
-                />
-                <PermCheckbox
-                  label="يمكنه بيع أو تحويل كميات غير متاحة بالمخزن"
-                  checked={Boolean(gp.products_sell_out_of_stock)}
-                  disabled={isReadOnlyPermissions}
-                  danger
-                  onChange={(v) => setGranularFlag('products_sell_out_of_stock', v)}
-                />
-                <PermCheckbox
-                  label="طباعة ملصقات الباركود"
-                  checked={Boolean(gp.products_print_barcode)}
-                  disabled={isReadOnlyPermissions}
-                  danger
-                  onChange={(v) => setGranularFlag('products_print_barcode', v)}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* TAB 4: الحسابات */}
-          {activePermTab === 'accounts' && (
-            <div className="space-y-3 max-w-4xl">
-              {[
-                {
-                  label: 'عرض حسابات العملاء والمديونيات',
-                  view: 'customers_view',
-                  create: 'customers_new',
-                  edit: 'customers_edit',
-                  del: 'customers_delete',
-                },
-                {
-                  label: 'عرض حسابات الموردين والمستحقات',
-                  view: 'suppliers_view',
-                  create: 'suppliers_new',
-                  edit: 'suppliers_edit',
-                  del: 'suppliers_delete',
-                },
-              ].map((row) => (
-                <div
-                  key={row.view}
-                  className="grid grid-cols-12 items-center gap-2 pb-2.5 border-b border-slate-100 last:border-b-0"
-                >
-                  <div className="col-span-4">
-                    <PermCheckbox
-                      label={row.label}
-                      checked={Boolean(gp[row.view])}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag(row.view, v)}
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="جديد"
-                      checked={Boolean(gp[row.create])}
-                      disabled={isReadOnlyPermissions}
-                      onChange={(v) => setGranularFlag(row.create, v)}
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <PermCheckbox
-                      label="تعديل"
-                      checked={Boolean(gp[row.edit])}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag(row.edit, v)}
-                    />
-                  </div>
-                  <div className="col-span-4">
-                    <PermCheckbox
-                      label="حذف"
-                      checked={Boolean(gp[row.del])}
-                      disabled={isReadOnlyPermissions}
-                      danger
-                      onChange={(v) => setGranularFlag(row.del, v)}
-                    />
-                  </div>
+            <div className="space-y-3.5 max-w-4xl">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+                  <span className="text-xs font-extrabold text-slate-900">الأصناف والأسعار</span>
+                  <PermCheckbox
+                    label="عرض البضاعة والأصناف"
+                    checked={Boolean(gp.products_view)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('products_view', v)}
+                  />
                 </div>
-              ))}
-            </div>
-          )}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <PermCheckbox label="إضافة صنف جديد" checked={Boolean(gp.products_new)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('products_new', v)} />
+                  <PermCheckbox label="تعديل الأصناف" checked={Boolean(gp.products_edit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('products_edit', v)} />
+                  <PermCheckbox label="حذف الأصناف" checked={Boolean(gp.products_delete)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('products_delete', v)} />
+                  <PermCheckbox label="معرفة سعر التكلفة" checked={Boolean(gp.products_view_cost)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('products_view_cost', v)} />
+                  <PermCheckbox label="البيع بدون رصيد متاح" checked={Boolean(gp.products_sell_out_of_stock)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('products_sell_out_of_stock', v)} />
+                </div>
+              </div>
 
-          {/* TAB 5: الخزينة */}
-          {activePermTab === 'treasury' && (
-            <div className="space-y-3 max-w-3xl">
-              <div className="grid grid-cols-2 gap-x-2.5 gap-y-2.5 sm:gap-3.5">
-                <PermCheckbox
-                  label="عرض أرصدة الخزينة والبنوك"
-                  checked={Boolean(gp.treasury_view_balances)}
-                  disabled={isReadOnlyPermissions}
-                  onChange={(v) => setGranularFlag('treasury_view_balances', v)}
-                />
-                <PermCheckbox
-                  label="عرض الإجماليات المالية والأرباح"
-                  checked={Boolean(gp.treasury_view_totals)}
-                  disabled={isReadOnlyPermissions}
-                  onChange={(v) => setGranularFlag('treasury_view_totals', v)}
-                />
-                <PermCheckbox
-                  label="تحويل من خزينة لأخرى"
-                  checked={Boolean(gp.treasury_transfer)}
-                  disabled={isReadOnlyPermissions}
-                  danger
-                  onChange={(v) => setGranularFlag('treasury_transfer', v)}
-                />
-                <PermCheckbox
-                  label="إلغاء الخزينة في الصرف أو القبض"
-                  checked={Boolean(gp.voucher_skip_treasury)}
-                  disabled={isReadOnlyPermissions}
-                  danger
-                  onChange={(v) => setGranularFlag('voucher_skip_treasury', v)}
-                />
+              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
+                <p className="text-xs font-extrabold text-slate-900 pb-2 border-b border-slate-100">
+                  الجرد المخزني والنواقص
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <PermCheckbox label="فتح الجرد المخزني" checked={Boolean(gp.stocktake_view)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('stocktake_view', v)} />
+                  <PermCheckbox label="تعديل الكميات والجرد" checked={Boolean(gp.stocktake_edit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('stocktake_edit', v)} />
+                  <PermCheckbox label="شاشة النواقص اليدوية" checked={Boolean(gp.menu_shortages)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('menu_shortages', v)} />
+                </div>
               </div>
             </div>
           )}
 
-          {/* TAB 6: تقارير متقدمة */}
+          {/* TAB 4: الحسابات (العملاء والموردين ببطاقتين واضحتين على الهاتف) */}
+          {activePermTab === 'accounts' && (
+            <div className="space-y-3.5 max-w-4xl">
+              <div className="rounded-xl border border-sky-200/80 bg-sky-50/25 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-sky-200/60">
+                  <span className="text-xs font-extrabold text-sky-900">حسابات العملاء والمديونيات</span>
+                  <PermCheckbox
+                    label="عرض العملاء"
+                    checked={Boolean(gp.customers_view)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('customers_view', v)}
+                  />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <PermCheckbox label="إضافة عميل" checked={Boolean(gp.customers_new)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('customers_new', v)} />
+                  <PermCheckbox label="تعديل بيانات العميل" checked={Boolean(gp.customers_edit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('customers_edit', v)} />
+                  <PermCheckbox label="حذف عميل" checked={Boolean(gp.customers_delete)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('customers_delete', v)} />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-amber-200/80 bg-amber-50/25 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-amber-200/60">
+                  <span className="text-xs font-extrabold text-amber-900">حسابات الموردين والمستحقات</span>
+                  <PermCheckbox
+                    label="عرض الموردين"
+                    checked={Boolean(gp.suppliers_view)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('suppliers_view', v)}
+                  />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <PermCheckbox label="إضافة مورد" checked={Boolean(gp.suppliers_new)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('suppliers_new', v)} />
+                  <PermCheckbox label="تعديل بيانات المورد" checked={Boolean(gp.suppliers_edit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('suppliers_edit', v)} />
+                  <PermCheckbox label="حذف مورد" checked={Boolean(gp.suppliers_delete)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('suppliers_delete', v)} />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: الخزينة والسندات (تجميع سندات القبض والصرف والتحويلات بدون تكرار) */}
+          {activePermTab === 'treasury' && (
+            <div className="space-y-3.5 max-w-4xl">
+              <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/25 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-emerald-200/60">
+                  <span className="text-xs font-extrabold text-emerald-900">سندات القبض (تحصيل العملاء)</span>
+                  <PermCheckbox
+                    label="عرض سندات القبض"
+                    checked={Boolean(gp.receipts_view)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('receipts_view', v)}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <PermCheckbox label="تسجيل سند قبض جديد" checked={Boolean(gp.receipts_new)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('receipts_new', v)} />
+                  <PermCheckbox label="حذف سند قبض" checked={Boolean(gp.receipts_delete)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('receipts_delete', v)} />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-rose-200/80 bg-rose-50/25 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-rose-200/60">
+                  <span className="text-xs font-extrabold text-rose-900">سندات الصرف والمصروفات</span>
+                  <PermCheckbox
+                    label="عرض سندات الصرف"
+                    checked={Boolean(gp.expenses_view)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('expenses_view', v)}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <PermCheckbox label="تسجيل سند صرف / سداد مورد" checked={Boolean(gp.expenses_new)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('expenses_new', v)} />
+                  <PermCheckbox label="حذف سند صرف" checked={Boolean(gp.expenses_delete)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('expenses_delete', v)} />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-2.5">
+                <p className="text-xs font-extrabold text-slate-900 pb-2 border-b border-slate-200/80">
+                  الخزينة والبنوك
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <PermCheckbox label="عرض أرصدة الخزينة والبنوك" checked={Boolean(gp.treasury_view_balances)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('treasury_view_balances', v)} />
+                  <PermCheckbox label="التحويل بين الخزينة والبنوك" checked={Boolean(gp.treasury_transfer)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('treasury_transfer', v)} />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 6: التقارير */}
           {activePermTab === 'reports' && (
             <div className="space-y-3 max-w-3xl">
-              <div className="grid grid-cols-2 gap-x-2.5 gap-y-2.5 sm:gap-3.5">
-                <PermCheckbox
-                  label="عرض التقرير اليومي الشامل"
-                  checked={Boolean(gp.reports_daily)}
-                  disabled={isReadOnlyPermissions}
-                  onChange={(v) => setGranularFlag('reports_daily', v)}
-                />
-                <PermCheckbox
-                  label="تقارير سندات الصرف والقبض والحسابات"
-                  checked={Boolean(gp.reports_vouchers)}
-                  disabled={isReadOnlyPermissions}
-                  onChange={(v) => setGranularFlag('reports_vouchers', v)}
-                />
-                <PermCheckbox
-                  label="تقارير الأرباح والخسائر والمبيعات"
-                  checked={Boolean(gp.reports_profit_loss)}
-                  disabled={isReadOnlyPermissions}
-                  danger
-                  onChange={(v) => setGranularFlag('reports_profit_loss', v)}
-                />
+              <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-2.5">
+                <p className="text-xs font-extrabold text-slate-900 pb-2 border-b border-slate-200/80">
+                  التقارير المالية واليومية
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <PermCheckbox
+                    label="التقرير اليومي الشامل"
+                    checked={Boolean(gp.reports_daily)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_daily', v)}
+                  />
+                  <PermCheckbox
+                    label="التقارير المالية والأرباح والخسائر"
+                    checked={Boolean(gp.reports_profit_loss)}
+                    disabled={isReadOnlyPermissions}
+                    danger
+                    onChange={(v) => setGranularFlag('reports_profit_loss', v)}
+                  />
+                </div>
               </div>
             </div>
           )}

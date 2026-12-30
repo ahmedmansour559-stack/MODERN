@@ -183,7 +183,8 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
 }) => {
   const allowSummaries = (canViewTotals ?? isOwner) && showSummaries;
   const allowSalesReturns = isOwner || granularPermissions?.sales_returns !== false;
-  const allowPurchaseReturns = isOwner || granularPermissions?.pur_returns !== false;
+  const allowPurchaseReturns =
+    isOwner || (granularPermissions?.purchase_returns ?? granularPermissions?.pur_returns) !== false;
   const [invoiceSubTab, setInvoiceSubTab] = useState<'sales' | 'purchases'>(
     lockedMode || (canManageSalesInvoices ? 'sales' : 'purchases'),
   );

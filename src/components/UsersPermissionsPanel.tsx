@@ -88,6 +88,7 @@ const INVOICE_TAB_KEYS = [
   'sales_cash',
   'sales_credit',
   'sales_allow_discount',
+  'sales_below_price',
   'sales_below_cost',
   'sales_edit_tax',
   'sales_returns',
@@ -184,6 +185,7 @@ const PERMISSION_SECTION_CHILDREN: Record<string, readonly string[]> = {
     'sales_cash',
     'sales_credit',
     'sales_allow_discount',
+    'sales_below_price',
     'sales_below_cost',
     'sales_edit_tax',
     'sales_returns',
@@ -244,6 +246,34 @@ function applyPermissionConsistency(
   // If turning ON a child action, ensure its parent section & menu screen are also enabled
   if (value && CHILD_TO_PARENT_VIEW[key]) {
     syncWithGroup(CHILD_TO_PARENT_VIEW[key], true);
+  }
+
+  // Price override hierarchy: sales_below_cost => sales_below_price => sales_edit_price
+  if (value && key === 'sales_below_cost') {
+    next.sales_below_price = true;
+    next.sales_edit_price = true;
+  } else if (value && key === 'sales_below_price') {
+    next.sales_edit_price = true;
+  } else if (!value && key === 'sales_edit_price') {
+    next.sales_below_price = false;
+    next.sales_below_cost = false;
+  } else if (!value && key === 'sales_below_price') {
+    next.sales_below_cost = false;
+  }
+
+  // Prevent locked-out Sales / Purchase screens when enabling view without cash or credit
+  if (value && (key === 'sales_view' || key === 'menu_sales' || key === 'sales_new')) {
+    if (!next.sales_cash && !next.sales_credit) {
+      next.sales_cash = true;
+    }
+    if (key === 'sales_view' || key === 'menu_sales') {
+      if (next.sales_new === undefined) next.sales_new = true;
+    }
+  }
+  if (value && (key === 'purchase_view' || key === 'menu_purchases' || key === 'purchase_new')) {
+    if (!next.purchase_cash && !next.purchase_credit) {
+      next.purchase_cash = true;
+    }
   }
 
   // If turning OFF a parent view (or its synced menu key), turn OFF its child actions too
@@ -329,7 +359,7 @@ function buildGranularFromCore(
     sales_cash: inv,
     sales_credit: inv && (isFullAdmin || role === 'manager'),
     sales_allow_discount: inv,
-    sales_below_min_price: isFullAdmin,
+    sales_below_price: isFullAdmin || (inv && role === 'manager'),
     sales_below_cost: isFullAdmin,
     sales_edit_tax: isFullAdmin || (inv && role === 'manager'),
     sales_returns: inv,
@@ -841,7 +871,10 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
     setEditor((prev) => {
       const nextGranular = applyPermissionConsistency(prev.granular, key, value);
       const nextCore = deriveCoreFromGranular(prev.corePerms, nextGranular);
-      return { ...prev, granular: nextGranular, corePerms: nextCore };
+      // Avoid silent conflict: role === 'admin' bypasses granular flags in Firestore rules & app.
+      // When restricting any permission on an 'admin' staff user, downgrade role to 'manager' automatically.
+      const nextRole = !value && prev.role === 'admin' ? 'manager' : prev.role;
+      return { ...prev, role: nextRole, granular: nextGranular, corePerms: nextCore };
     });
   };
 
@@ -874,7 +907,8 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
         nextGranular = applyPermissionConsistency(nextGranular, k, nextVal);
       }
       const nextCore = deriveCoreFromGranular(prev.corePerms, nextGranular);
-      return { ...prev, granular: nextGranular, corePerms: nextCore };
+      const nextRole = !checked && prev.role === 'admin' ? 'manager' : prev.role;
+      return { ...prev, role: nextRole, granular: nextGranular, corePerms: nextCore };
     });
   };
 
@@ -1940,7 +1974,8 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                   <PermCheckbox label="البيع آجل" checked={Boolean(gp.sales_credit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_credit', v)} />
                   <PermCheckbox label="تعديل أسعار البيع" checked={Boolean(gp.sales_edit_price)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('sales_edit_price', v)} />
                   <PermCheckbox label="تعديل الضريبة" checked={Boolean(gp.sales_edit_tax)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_edit_tax', v)} />
-                  <PermCheckbox label="البيع بأقل من التكلفة" checked={Boolean(gp.sales_below_cost)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_below_cost', v)} />
+                  <PermCheckbox label="البيع بأقل من سعر البيع (بتأكيد)" checked={Boolean(gp.sales_below_price)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_below_price', v)} />
+                  <PermCheckbox label="البيع بأقل من سعر الشراء (بتأكيد)" checked={Boolean(gp.sales_below_cost)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_below_cost', v)} />
                   <PermCheckbox label="عرض ربح الفاتورة" checked={Boolean(gp.sales_view_current_profit)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('sales_view_current_profit', v)} />
                 </div>
 
@@ -1953,7 +1988,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                     onChange={(v) => setGranularFlag('sales_allow_discount', v)}
                   />
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] font-bold text-slate-600">أعلى نسبة %</span>
+                    <span className="text-[11px] font-bold text-slate-600">أعلى نسبة % (0=مفتوح)</span>
                     <input
                       type="number"
                       min={0}
@@ -1968,7 +2003,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                     />
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] font-bold text-slate-600">أعلى قيمة</span>
+                    <span className="text-[11px] font-bold text-slate-600">أعلى قيمة (0=مفتوح)</span>
                     <input
                       type="number"
                       min={0}
@@ -2046,7 +2081,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                   <PermCheckbox label="تعديل الأصناف" checked={Boolean(gp.products_edit)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('products_edit', v)} />
                   <PermCheckbox label="حذف الأصناف" checked={Boolean(gp.products_delete)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('products_delete', v)} />
                   <PermCheckbox label="معرفة سعر التكلفة" checked={Boolean(gp.products_view_cost)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('products_view_cost', v)} />
-                  <PermCheckbox label="البيع بدون رصيد متاح" checked={Boolean(gp.products_sell_out_of_stock)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('products_sell_out_of_stock', v)} />
+                  <PermCheckbox label="البيع بكمية أكبر من المخزن (بتأكيد)" checked={Boolean(gp.products_sell_out_of_stock)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('products_sell_out_of_stock', v)} />
                 </div>
               </div>
 

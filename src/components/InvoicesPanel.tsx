@@ -843,7 +843,7 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
       const allowedPct = typeof maxDiscountPercent === 'number' ? maxDiscountPercent : 0;
       const allowedAmt = typeof maxDiscountAmount === 'number' ? maxDiscountAmount : 0;
       const actualPct = totals.subtotal > 0 ? (totals.discount / totals.subtotal) * 100 : 0;
-      if (allowDiscFlag === false || (allowedPct <= 0 && allowedAmt <= 0)) {
+      if (allowDiscFlag === false) {
         onNotify('ليست لديك صلاحية منح خصومات. راجع مدير النظام في شاشة الصلاحيات.', 'error');
         return;
       }

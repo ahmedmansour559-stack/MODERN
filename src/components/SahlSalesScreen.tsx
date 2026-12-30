@@ -8,6 +8,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ChevronDown,
@@ -106,6 +107,7 @@ interface SalesLineRow {
   unit: string;
   available: number;
   costPrice: number;
+  catalogPrice: number;
   qty: number;
   price: number;
   discount: number;
@@ -199,11 +201,21 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
   const allowSalesCash = isOwner || granularPermissions?.sales_cash !== false;
   const allowSalesCredit = isOwner || granularPermissions?.sales_credit !== false;
   const allowDiscount = isOwner || granularPermissions?.sales_allow_discount !== false;
+  const allowBelowPrice =
+    isOwner ||
+    granularPermissions?.sales_below_price === true ||
+    (granularPermissions?.sales_below_price === undefined && allowEditPrice);
   const allowBelowCost = isOwner || granularPermissions?.sales_below_cost === true;
   const allowEditTax = isOwner || granularPermissions?.sales_edit_tax !== false;
   const allowViewCost = isOwner || granularPermissions?.products_view_cost !== false;
   const allowSellOutOfStock = isOwner || granularPermissions?.products_sell_out_of_stock !== false;
   const allowViewCurrentProfit = isOwner || granularPermissions?.sales_view_current_profit === true;
+
+  const [saveWarningModal, setSaveWarningModal] = useState<{
+    warnings: { kind: 'stock' | 'cost' | 'price'; text: string }[];
+    startNewAfter: boolean;
+    openPreviewAfter: boolean;
+  } | null>(null);
 
   // Active saved invoice & editable invoice number
   const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(initialInvoiceId);
@@ -343,6 +355,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           unit: 'قطعة',
           available: matched ? matched.stockQty : 0,
           costPrice: Number(it.unitCost ?? matched?.costPrice ?? 0) || 0,
+          catalogPrice: Number(matched?.price ?? it.unitPrice ?? 0) || 0,
           qty: Number(it.qty) || 1,
           price: Number(it.unitPrice) || 0,
           discount: 0,
@@ -622,6 +635,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
         unit: 'قطعة',
         available: matchedProd ? matchedProd.stockQty : 0,
         costPrice: matchedProd ? Number(matchedProd.costPrice) || 0 : 0,
+        catalogPrice: matchedProd ? Number(matchedProd.price) || 0 : 0,
         qty: qtyNum,
         price: priceNum,
         discount: 0,
@@ -700,6 +714,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
               unit: 'قطعة',
               available: matched?.stockQty ?? 0,
               costPrice: Number(p.unitCost ?? matched?.costPrice ?? 0) || 0,
+              catalogPrice: Number(matched?.price ?? p.unitPrice ?? 0) || 0,
               qty: p.qty,
               price: p.unitPrice,
               discount: 0,
@@ -722,6 +737,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
                     unit: 'خدمة',
                     available: 0,
                     costPrice: 0,
+                    catalogPrice: labor,
                     qty: 1,
                     price: labor,
                     discount: 0,
@@ -743,6 +759,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
               unit: 'خدمة',
               available: 0,
               costPrice: 0,
+              catalogPrice: Math.max(0, t.quoteAmount || 0),
               qty: 1,
               price: Math.max(0, t.quoteAmount || 0),
               discount: 0,
@@ -774,6 +791,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
               unit: 'قطعة',
               available: matched?.stockQty ?? 0,
               costPrice: Number(matched?.costPrice ?? it.costPrice ?? 0) || 0,
+              catalogPrice: Number(matched?.price ?? it.price ?? 0) || 0,
               qty: Math.max(1, it.qty),
               price: Math.max(0, it.price),
               discount: 0,
@@ -810,6 +828,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
         unit: 'قطعة',
         available: matched?.stockQty ?? 0,
         costPrice: Number(it.unitCost ?? matched?.costPrice ?? 0) || 0,
+        catalogPrice: Number(matched?.price ?? it.unitPrice ?? 0) || 0,
         qty: it.qty,
         price: it.unitPrice,
         discount: 0,
@@ -904,7 +923,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
 
   // Save current sales invoice to Firestore (F12)
   const handleSaveInvoice = useCallback(
-    async (startNewAfter = false, openPreviewAfter = false) => {
+    async (startNewAfter = false, openPreviewAfter = false, skipWarnings = false) => {
       if (rows.length === 0) {
         onNotify('أضف صنفاً واحداً على الأقل قبل حفظ فاتورة البيع.', 'warning');
         searchInputRef.current?.focus();
@@ -946,10 +965,10 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
         }
       }
 
-      const cleanCustomer = (typedName || 'عميل نقدي').slice(0, 100);
+      const cleanCustomer = (typedName.length >= 2 ? typedName : 'عميل نقدي').slice(0, 100);
       const cleanPhone = (resolvedPhoneRaw || '99500475').slice(0, 24);
 
-      // Enforce Granular Sales Permissions for Non-Owner Staff
+      // Enforce Granular Sales Permissions for Non-Owner/Non-Admin Staff
       if (!activeInvoiceId && !allowSalesNew) {
         onNotify('ليست لديك صلاحية إنشاء فاتورة مبيعات جديدة.', 'error');
         return;
@@ -966,29 +985,57 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
         onNotify('ليست لديك صلاحية البيع الآجل. راجع مدير النظام في شاشة الصلاحيات.', 'error');
         return;
       }
-      if (!isOwner && !allowBelowCost) {
-        const belowCostRow = rows.find((r) => r.costPrice > 0 && r.price < r.costPrice);
-        if (belowCostRow) {
-          onNotify(
-            `لا يُسمح بالبيع بأقل من سعر الشراء للصنف «${belowCostRow.name}».`,
-            'error',
-          );
-          return;
+
+      // Check stock, below-cost, and below-selling-price rules + build confirmation warnings
+      const pendingWarnings: { kind: 'stock' | 'cost' | 'price'; text: string }[] = [];
+      for (const r of rows) {
+        const prod = r.productId ? products.find((p) => p.id === r.productId) : undefined;
+        const effectiveCatalogPrice =
+          r.catalogPrice > 0 ? r.catalogPrice : prod ? Number(prod.price) || 0 : 0;
+        const effectiveCostPrice =
+          r.costPrice > 0 ? r.costPrice : prod ? Number(prod.costPrice) || 0 : 0;
+
+        // 1. Out-of-stock / quantity greater than available stock
+        if (prod && !isServiceProduct(prod) && r.qty > prod.stockQty) {
+          if (!isOwner && !allowSellOutOfStock) {
+            onNotify(
+              `الكمية المطلوبة للصنف «${r.name}» (${r.qty}) تتجاوز المتاح بالمخزن (${prod.stockQty}).`,
+              'error',
+            );
+            return;
+          }
+          pendingWarnings.push({
+            kind: 'stock',
+            text: `الصنف «${r.name}»: الكمية المطلوبة (${r.qty}) أكبر من المتاح في المخزن (${prod.stockQty}).`,
+          });
         }
-      }
-      if (!isOwner && !allowSellOutOfStock) {
-        const outRow = rows.find((r) => {
-          if (!r.productId) return false;
-          const prod = products.find((p) => p.id === r.productId);
-          if (!prod || isServiceProduct(prod)) return false;
-          return r.qty > prod.stockQty;
-        });
-        if (outRow) {
-          onNotify(
-            `الكمية المطلوبة للصنف «${outRow.name}» تتجاوز المتاح بالمخزن (${outRow.available}).`,
-            'error',
-          );
-          return;
+
+        // 2. Selling below purchase/cost price
+        if (effectiveCostPrice > 0 && r.price < effectiveCostPrice - 0.0005) {
+          if (!isOwner && !allowBelowCost) {
+            onNotify(
+              `لا يُسمح بالبيع بأقل من سعر الشراء للصنف «${r.name}» (سعر الشراء: ${formatOMR(effectiveCostPrice)}).`,
+              'error',
+            );
+            return;
+          }
+          pendingWarnings.push({
+            kind: 'cost',
+            text: `الصنف «${r.name}»: سعر البيع (${formatOMR(r.price)}) أقل من سعر الشراء (${formatOMR(effectiveCostPrice)}).`,
+          });
+        } else if (effectiveCatalogPrice > 0 && r.price < effectiveCatalogPrice - 0.0005) {
+          // 3. Selling below catalog selling price
+          if (!isOwner && !allowBelowPrice) {
+            onNotify(
+              `لا يُسمح بالبيع بأقل من سعر البيع المحدد للصنف «${r.name}» (${formatOMR(effectiveCatalogPrice)}).`,
+              'error',
+            );
+            return;
+          }
+          pendingWarnings.push({
+            kind: 'price',
+            text: `الصنف «${r.name}»: السعر المدخل (${formatOMR(r.price)}) أقل من سعر البيع المسجّل (${formatOMR(effectiveCatalogPrice)}).`,
+          });
         }
       }
 
@@ -998,7 +1045,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
         const allowedAmt = typeof maxDiscountAmount === 'number' ? maxDiscountAmount : 0;
         const actualPct =
           computed.sumGross > 0 ? (computed.totalDiscount / computed.sumGross) * 100 : 0;
-        if (allowDiscFlag === false || (allowedPct <= 0 && allowedAmt <= 0)) {
+        if (allowDiscFlag === false) {
           onNotify('ليست لديك صلاحية منح خصومات. راجع مدير النظام في شاشة الصلاحيات.', 'error');
           return;
         }
@@ -1016,6 +1063,16 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           );
           return;
         }
+      }
+
+      // Ask explicit Yes/No approval before saving when selling exceeding stock, below selling price, or below cost
+      if (!skipWarnings && pendingWarnings.length > 0) {
+        setSaveWarningModal({
+          warnings: pendingWarnings,
+          startNewAfter,
+          openPreviewAfter,
+        });
+        return;
       }
 
       const cleanItems: InvoiceItem[] = rows
@@ -1049,6 +1106,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       const finalNotes = extraNotes.join(' | ').slice(0, 500);
 
       const safeInvoiceCode = normalizeSalesInvoiceCode(invoiceCode);
+      const safeTaxPct = Math.max(0, Math.min(30, Number(computed.globalVatPct) || 0));
       const resolvedAccount: TreasuryAccount =
         paymentChoice === 'oman_arab_bank'
           ? 'oman_arab_bank'
@@ -1075,8 +1133,8 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           : undefined;
 
         if (existingInv) {
+          // NOTE: Do NOT send `invoiceCode` on update — Firestore rule treats `invoiceCode` as immutable.
           const updatePayload: Record<string, unknown> = {
-            invoiceCode: safeInvoiceCode,
             linkedType: linkedId ? linkedType : 'none',
             linkedId: linkedId.slice(0, 128),
             linkedCode: linkedCode.slice(0, 24),
@@ -1086,7 +1144,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             items: cleanItems,
             subtotal: computed.totalNet,
             discount: computed.totalDiscount,
-            taxPercent: computed.globalVatPct,
+            taxPercent: safeTaxPct,
             taxAmount: computed.totalVat,
             totalAmount: computed.grandTotal,
             costTotal: computed.costTotal,
@@ -1104,7 +1162,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             updatePayload.staffSignedAt = serverTimestamp();
           }
           await updateDoc(doc(db, 'invoices', existingInv.id), updatePayload);
-          onNotify(`تم تحديث فاتورة البيع ${safeInvoiceCode} بنجاح.`, 'success');
+          onNotify(`تم تحديث فاتورة البيع ${existingInv.invoiceCode} بنجاح.`, 'success');
         } else {
           const createPayload: Record<string, unknown> = {
             invoiceCode: safeInvoiceCode,
@@ -1117,7 +1175,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             items: cleanItems,
             subtotal: computed.totalNet,
             discount: computed.totalDiscount,
-            taxPercent: computed.globalVatPct,
+            taxPercent: safeTaxPct,
             taxAmount: computed.totalVat,
             totalAmount: computed.grandTotal,
             costTotal: computed.costTotal,
@@ -1140,13 +1198,17 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             createPayload.staffSignedAt = serverTimestamp();
           }
           const createdRef = await addDoc(collection(db, 'invoices'), createPayload);
-          await onLogDailyActivity?.({
-            actionType: 'invoice',
-            documentCode: safeInvoiceCode,
-            customerName: cleanCustomer,
-            amount: computed.grandTotal,
-            summary: `إصدار فاتورة بيع (${safeInvoiceCode}) للعميل ${cleanCustomer}`,
-          });
+          try {
+            await onLogDailyActivity?.({
+              actionType: 'invoice',
+              documentCode: safeInvoiceCode,
+              customerName: cleanCustomer,
+              amount: computed.grandTotal,
+              summary: `إصدار فاتورة بيع (${safeInvoiceCode}) للعميل ${cleanCustomer}`.slice(0, 250),
+            });
+          } catch {
+            // Never fail an already-saved invoice due to activity-log write issues
+          }
           setLastSavedInvoice({
             id: createdRef.id,
             invoiceCode: safeInvoiceCode,
@@ -1224,11 +1286,19 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     },
     [
       rows,
+      products,
       customerName,
       customerPhone,
       customerTaxNumber,
       customersLedger,
       isOwner,
+      allowSalesNew,
+      allowSalesEdit,
+      allowSalesCash,
+      allowSalesCredit,
+      allowSellOutOfStock,
+      allowBelowCost,
+      allowBelowPrice,
       computed,
       maxDiscountPercent,
       maxDiscountAmount,
@@ -3227,7 +3297,72 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
         onClose={() => setPrintPreviewOpen(false)}
       />
 
-      {/* 5. Quick Add New Product Modal directly from Sales Screen */}
+      {/* 5. Save Warning Confirmation Modal (Out-of-stock / Below Selling Price / Below Cost Price) */}
+      {saveWarningModal && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-3"
+          onClick={() => setSaveWarningModal(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-amber-300 bg-white shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-4 py-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white">
+                <AlertTriangle className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold text-amber-950">
+                  تنبيه قبل حفظ الفاتورة — هل توافق؟
+                </h3>
+                <p className="text-[11px] font-semibold text-amber-800">
+                  يرجى مراجعة الملاحظات التالية وتأكيد الموافقة أو الإلغاء:
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 space-y-2 max-h-[50vh] overflow-y-auto">
+              {saveWarningModal.warnings.map((w, idx) => (
+                <div
+                  key={idx}
+                  className={`rounded-xl border px-3 py-2 text-xs font-bold leading-relaxed ${
+                    w.kind === 'cost'
+                      ? 'border-rose-200 bg-rose-50 text-rose-900'
+                      : w.kind === 'stock'
+                        ? 'border-amber-200 bg-amber-50 text-amber-950'
+                        : 'border-sky-200 bg-sky-50 text-sky-950'
+                  }`}
+                >
+                  {w.text}
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => {
+                  const pending = saveWarningModal;
+                  setSaveWarningModal(null);
+                  void handleSaveInvoice(pending.startNewAfter, pending.openPreviewAfter, true);
+                }}
+                className="min-h-[42px] rounded-xl bg-emerald-600 px-3 py-2 text-xs sm:text-sm font-extrabold text-white hover:bg-emerald-700 shadow-xs"
+              >
+                نعم، موافق على الحفظ
+              </button>
+              <button
+                type="button"
+                onClick={() => setSaveWarningModal(null)}
+                className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm font-extrabold text-slate-800 hover:bg-slate-100"
+              >
+                لا، إلغاء ومراجعة
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 6. Quick Add New Product Modal directly from Sales Screen */}
       {onSaveProduct && (
         <ProductQuickModal
           open={quickNewProductOpen}

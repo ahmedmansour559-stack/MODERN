@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
 import { exportSalesInvoiceToExcel } from '../lib/invoiceExcelExport';
-import { sharePdfToWhatsApp } from '../lib/pdfShare';
+import { prewarmPdfForElement, sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
 import {
   formatOMR,
@@ -306,13 +306,31 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     }
   };
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      prewarmPdfForElement('printable-invoice', `${invoice.invoiceCode}.pdf`);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [invoice.id, invoice.invoiceCode, templateId, showStamp, localStaffSig, localCustomerSig]);
+
   const handleSharePdfWhatsApp = async () => {
     setSharingPdf(true);
     try {
+      const itemsLines = (invoice.items || [])
+        .slice(0, 12)
+        .map((it) => `• ${it.description} (${it.qty} × ${formatOMR(it.unitPrice)})`)
+        .join('\n');
       const caption =
         viewerRole === 'customer'
-          ? `فاتورة ${invoice.invoiceCode} — ${SHOP_INFO.fullTitle} (${formatOMR(invoice.totalAmount)})`
-          : `مرحباً ${invoice.customerName}، مرفق ملف PDF للفاتورة رقم ${invoice.invoiceCode} من ${SHOP_INFO.fullTitle} بقيمة ${formatOMR(invoice.totalAmount)}.`;
+          ? `فاتورة ${invoice.invoiceCode} — ${SHOP_INFO.fullTitle}\nالإجمالي: ${formatOMR(invoice.totalAmount)}`
+          : [
+              `مرحباً ${invoice.customerName}،`,
+              `فاتورة رقم ${invoice.invoiceCode} من ${SHOP_INFO.fullTitle}`,
+              itemsLines,
+              `الإجمالي: ${formatOMR(invoice.totalAmount)}`,
+            ]
+              .filter(Boolean)
+              .join('\n');
 
       await sharePdfToWhatsApp({
         elementId: 'printable-invoice',

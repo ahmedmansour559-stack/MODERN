@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  ChevronDown,
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
@@ -22,7 +23,7 @@ import {
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
 import { exportTableToExcel } from '../lib/excelUtils';
-import { sharePdfToWhatsApp } from '../lib/pdfShare';
+import { prewarmPdfForElement, sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
 import { A4PreviewViewport } from './A4PreviewViewport';
 import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
@@ -253,13 +254,52 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     );
   }, [products, quickQuery]);
 
+  const allSelectableCustomers = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { id: string; name: string; phone: string; company: string; address: string }[] = [];
+    for (const c of customersLedger) {
+      const key = (c.name || '').trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        id: c.id,
+        name: c.name,
+        phone: c.phone || '',
+        company: c.company || '',
+        address: c.address || '',
+      });
+    }
+    for (const q of quotations) {
+      const name = (q.customerName || '').trim();
+      const key = name.toLowerCase();
+      if (!key || key === 'عميل نقدي' || seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        id: `q-${q.id}`,
+        name,
+        phone: q.customerPhone || '',
+        company: q.customerCompany || '',
+        address: '',
+      });
+    }
+    return list;
+  }, [customersLedger, quotations]);
+
   const filteredCustomers = useMemo(() => {
     const q = customerName.trim();
-    if (!q) return customersLedger.slice(0, 20);
-    return customersLedger
+    if (!q) return allSelectableCustomers.slice(0, 60);
+    return allSelectableCustomers
       .filter((c) => smartMatch(q, c.name, c.phone, c.company, c.address))
-      .slice(0, 20);
-  }, [customersLedger, customerName]);
+      .slice(0, 60);
+  }, [allSelectableCustomers, customerName]);
+
+  useEffect(() => {
+    if (!previewQuotation) return;
+    const timer = window.setTimeout(() => {
+      prewarmPdfForElement('printable-quotation', `${previewQuotation.quotationCode}.pdf`);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [previewQuotation, quoteThemeId, showStamp, showElectronicSignature]);
 
   const loadQuotationIntoEditor = useCallback(
     (q: Quotation) => {
@@ -715,11 +755,24 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   const handleSharePdf = async (q: Quotation) => {
     setSharingPdf(true);
     try {
+      const itemsSummary = (q.items || [])
+        .slice(0, 12)
+        .map((it) => `• ${it.description} (${it.qty} × ${formatOMR(it.unitPrice)})`)
+        .join('\n');
+      const richCaption = [
+        `مرحباً ${q.customerName}،`,
+        `عرض سعر رقم ${q.quotationCode} من ${SHOP_INFO.fullTitle}`,
+        itemsSummary,
+        `الإجمالي: ${formatOMR(q.totalAmount)}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
       await sharePdfToWhatsApp({
         elementId: 'printable-quotation',
         fileName: `${q.quotationCode}.pdf`,
         phone: q.customerPhone,
-        caption: `عرض سعر رقم ${q.quotationCode} من ${SHOP_INFO.fullTitle} بقيمة ${formatOMR(q.totalAmount)}`,
+        caption: richCaption,
         onStatus: (msg) => onToast(msg, 'info'),
       });
     } finally {
@@ -1099,7 +1152,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
 
             {/* 2. CENTER WIDE AREA */}
             <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-50">
-              <section className="relative shrink-0 bg-white border-b border-slate-300 p-1.5 flex flex-col lg:flex-row items-stretch gap-2">
+              <section className="relative z-30 overflow-visible shrink-0 bg-white border-b border-slate-300 p-1.5 flex flex-col lg:flex-row items-stretch gap-2">
                 <div className="flex-1 min-w-0 space-y-1.5">
                   {/* Row 1: Product Search + Quick New Product + Qty + Price + Add */}
                   <div className="grid grid-cols-12 gap-1.5 items-center">
@@ -1208,38 +1261,87 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                   {/* Row 2: Customer + Phone + Company + Valid Until + Status */}
                   <div className="grid grid-cols-12 gap-1.5 items-center">
                     <div className="col-span-12 sm:col-span-4 relative">
-                      <input
-                        type="text"
-                        dir="auto"
-                        value={customerName}
-                        onFocus={() => setCustomerDropdownOpen(true)}
-                        onBlur={() => window.setTimeout(() => setCustomerDropdownOpen(false), 180)}
-                        onChange={(e) => {
-                          setCustomerName(e.target.value);
-                          setCustomerDropdownOpen(true);
-                        }}
-                        placeholder="اسم العميل *"
-                        className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
-                      />
-                      {customerDropdownOpen && filteredCustomers.length > 0 && (
-                        <div className="absolute right-0 left-0 top-full z-40 mt-1 max-h-52 overflow-y-auto rounded-lg border border-sky-200 bg-white shadow-xl divide-y divide-slate-100">
-                          {filteredCustomers.map((c) => (
+                      <div className="relative flex items-center">
+                        <input
+                          type="text"
+                          dir="auto"
+                          value={customerName}
+                          onFocus={() => setCustomerDropdownOpen(true)}
+                          onClick={() => setCustomerDropdownOpen(true)}
+                          onBlur={() => window.setTimeout(() => setCustomerDropdownOpen(false), 220)}
+                          onChange={(e) => {
+                            setCustomerName(e.target.value);
+                            setCustomerDropdownOpen(true);
+                          }}
+                          placeholder={`اسم العميل * (${allSelectableCustomers.length} عميل)`}
+                          className="w-full h-9 rounded-lg border border-slate-300 bg-white pr-2.5 pl-8 text-xs font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          aria-label="عرض قائمة العملاء"
+                          title="عرض قائمة العملاء"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setCustomerDropdownOpen((v) => !v);
+                          }}
+                          className="absolute left-1 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-sky-50 hover:text-sky-700"
+                        >
+                          <ChevronDown className={`h-4 w-4 transition-transform ${customerDropdownOpen ? 'rotate-180 text-sky-700' : ''}`} />
+                        </button>
+                      </div>
+                      {customerDropdownOpen && (
+                        <div className="absolute right-0 left-0 top-full z-[80] mt-1 max-h-60 overflow-y-auto rounded-lg border border-sky-300 bg-white shadow-2xl divide-y divide-slate-100">
+                          <div className="sticky top-0 bg-sky-50 px-2.5 py-1 text-[10.5px] font-extrabold text-sky-900 flex items-center justify-between">
+                            <span>قائمة العملاء ({filteredCustomers.length})</span>
                             <button
-                              key={c.id}
                               type="button"
                               onMouseDown={(e) => {
                                 e.preventDefault();
-                                setCustomerName(c.name);
-                                if (c.phone) setCustomerPhone(c.phone);
-                                if (c.company) setCustomerCompany(c.company);
                                 setCustomerDropdownOpen(false);
                               }}
-                              className="w-full px-3 py-2 text-right hover:bg-sky-600 hover:text-white flex items-center justify-between gap-2 text-xs transition-colors"
+                              className="text-slate-500 hover:text-slate-800"
                             >
-                              <span className="font-bold truncate">{c.name}</span>
-                              <span dir="ltr" className="font-mono text-[11px] opacity-80">{c.phone}</span>
+                              إغلاق
                             </button>
-                          ))}
+                          </div>
+                          {filteredCustomers.length === 0 ? (
+                            <div className="px-3 py-2.5 text-center text-[11px] text-slate-500">
+                              {allSelectableCustomers.length === 0
+                                ? 'لا يوجد عملاء مسجّلون في الدفتر بعد — اكتب اسم العميل مباشرة.'
+                                : 'لا يوجد عميل مطابق — يمكنك كتابة اسم العميل مباشرة.'}
+                            </div>
+                          ) : (
+                            filteredCustomers.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  setCustomerName(c.name);
+                                  if (c.phone) setCustomerPhone(c.phone);
+                                  if (c.company) setCustomerCompany(c.company);
+                                  setCustomerDropdownOpen(false);
+                                }}
+                                onClick={() => {
+                                  setCustomerName(c.name);
+                                  if (c.phone) setCustomerPhone(c.phone);
+                                  if (c.company) setCustomerCompany(c.company);
+                                  setCustomerDropdownOpen(false);
+                                }}
+                                className="w-full px-3 py-2 text-right hover:bg-sky-600 hover:text-white flex items-center justify-between gap-2 text-xs transition-colors"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-bold truncate">{c.name}</div>
+                                  {c.company && (
+                                    <div className="text-[10px] opacity-75 truncate">{c.company}</div>
+                                  )}
+                                </div>
+                                {c.phone && (
+                                  <span dir="ltr" className="font-mono text-[11px] opacity-80 shrink-0">{c.phone}</span>
+                                )}
+                              </button>
+                            ))
+                          )}
                         </div>
                       )}
                     </div>

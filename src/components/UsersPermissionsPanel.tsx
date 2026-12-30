@@ -935,13 +935,53 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
   };
 
   const handleSave = async () => {
-    if (isTargetOwner) {
-      onNotify('حساب المالك الأساسي يملك كامل الصلاحيات بشكل دائم.', 'info');
-      return;
-    }
-
     const cleanName = editor.displayName.trim().slice(0, 100);
     const cleanPhone = editor.phone.trim().slice(0, 24);
+
+    if (isTargetOwner) {
+      if (cleanName.length < 1) {
+        onNotify('يرجى إدخال اسم المالك.', 'warning');
+        return;
+      }
+      setSaving(true);
+      try {
+        const ownerRef = doc(db, 'users', editor.targetId);
+        const ownerSnap = await getDoc(ownerRef);
+        const ownerUpdates: Record<string, unknown> = {
+          displayName: cleanName,
+          phone: cleanPhone,
+          approvedSignature: editor.approvedSignature || '',
+          updatedAt: serverTimestamp(),
+        };
+        if (ownerSnap.exists()) {
+          await updateDoc(ownerRef, ownerUpdates);
+        } else {
+          await setDoc(ownerRef, {
+            uid: editor.targetId,
+            email: editor.email,
+            displayName: cleanName,
+            phone: cleanPhone,
+            role: 'admin',
+            permissions: normalizePermissions(ROLE_PRESET_PERMISSIONS.admin),
+            approvedSignature: editor.approvedSignature || '',
+            active: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        setShowSignPad(false);
+        onNotify(
+          'تم حفظ بيانات وتوقيع المالك المعتمد بنجاح — سيظهر تلقائياً على الفواتير والعروض والسندات.',
+          'success',
+        );
+      } catch (err) {
+        console.error('Owner signature save error:', err);
+        onNotify('تعذّر حفظ توقيع المالك، حاول مرة أخرى.', 'error');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     const maxDiscountPercent = Math.max(
       0,
       Math.min(100, Number(editor.maxDiscountPercent) || 0),
@@ -1323,6 +1363,14 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
     }
   };
 
+  const ownerProfileRecord = useMemo(
+    () =>
+      users.find((u) => u.id === currentUserId && isOwnerEmail(u.email)) ||
+      users.find((u) => isOwnerEmail(u.email)) ||
+      null,
+    [users, currentUserId],
+  );
+
   const gp = editor.granular;
 
   return (
@@ -1337,17 +1385,34 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
               {eligibleUsers.length + invites.length}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setEditor(createEmptyEditor('sales'));
-              setShowSignPad(false);
-            }}
-            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            جديد
-          </button>
+          <div className="flex items-center gap-1">
+            {ownerProfileRecord && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditor(createEditorFromUser(ownerProfileRecord));
+                  setActivePermTab('general');
+                  setShowSignPad(true);
+                }}
+                title="إضافة أو تعديل توقيع المالك المعتمد"
+                className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+              >
+                <PenLine className="h-3.5 w-3.5 text-amber-700" />
+                توقيع المالك
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setEditor(createEmptyEditor('sales'));
+                setShowSignPad(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              جديد
+            </button>
+          </div>
         </div>
 
         {/* Search + Filter */}
@@ -1589,12 +1654,12 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
 
             <button
               type="button"
-              disabled={saving || isTargetOwner}
+              disabled={saving}
               onClick={handleSave}
               className="inline-flex items-center justify-center gap-1.5 rounded bg-[#f4c63d] hover:bg-[#e5b72e] active:bg-[#d8aa22] px-6 py-2 text-sm font-extrabold text-slate-900 shadow-xs transition disabled:opacity-50 min-w-[110px]"
             >
               <Check className="h-4 w-4 text-sky-700 stroke-[3]" />
-              {saving ? 'جارٍ الحفظ...' : 'حفظ'}
+              {saving ? 'جارٍ الحفظ...' : isTargetOwner ? 'حفظ التوقيع' : 'حفظ'}
             </button>
 
             <button
@@ -1668,7 +1733,6 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
               <input
                 type="text"
                 dir="auto"
-                disabled={isTargetOwner}
                 value={editor.displayName}
                 onChange={(e) => setEditor((prev) => ({ ...prev, displayName: e.target.value }))}
                 placeholder="اسم الموظف"
@@ -1924,39 +1988,41 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                 />
               </div>
 
-              {/* Approved Digital Signature */}
+              {/* Approved Digital Signature (enabled for both Staff AND Owner!) */}
               <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                     <PenLine className="h-4 w-4 text-emerald-600" />
-                    التوقيع الإلكتروني المعتمد (يظهر تلقائياً على الفواتير وإيصالات الصيانة)
+                    {isTargetOwner
+                      ? 'توقيع المالك الإلكتروني المعتمد (يظهر تلقائياً على جميع الفواتير والعروض والسندات)'
+                      : 'التوقيع الإلكتروني المعتمد (يظهر تلقائياً على الفواتير وإيصالات الصيانة)'}
                   </span>
-                  {!isReadOnlyPermissions && (
-                    <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowSignPad((v) => !v)}
+                      className="rounded border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      {showSignPad
+                        ? 'إخفاء لوحة التوقيع'
+                        : editor.approvedSignature
+                          ? 'تغيير التوقيع'
+                          : isTargetOwner
+                            ? 'إضافة توقيع المالك'
+                            : 'رسم توقيع معتمد'}
+                    </button>
+                    {editor.approvedSignature && (
                       <button
                         type="button"
-                        onClick={() => setShowSignPad((v) => !v)}
-                        className="rounded border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+                        onClick={() =>
+                          setEditor((prev) => ({ ...prev, approvedSignature: '' }))
+                        }
+                        className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100"
                       >
-                        {showSignPad
-                          ? 'إخفاء لوحة التوقيع'
-                          : editor.approvedSignature
-                            ? 'تغيير التوقيع'
-                            : 'رسم توقيع معتمد'}
+                        مسح التوقيع
                       </button>
-                      {editor.approvedSignature && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditor((prev) => ({ ...prev, approvedSignature: '' }))
-                          }
-                          className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100"
-                        >
-                          مسح التوقيع
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
 
                 {editor.approvedSignature && !showSignPad && (
@@ -1969,26 +2035,62 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                   </div>
                 )}
 
-                {showSignPad && !isReadOnlyPermissions && (
+                {showSignPad && (
                   <div className="max-w-md">
                     <SignaturePadBox
-                      title="التوقيع الإلكتروني المعتمد"
+                      title={isTargetOwner ? 'توقيع المالك المعتمد' : 'التوقيع الإلكتروني المعتمد'}
                       nameLabel="اسم صاحب التوقيع"
                       signerName={editor.displayName}
                       onSignerNameChange={(val) =>
                         setEditor((prev) => ({ ...prev, displayName: val }))
                       }
                       accent="emerald"
-                      submitLabel="اعتماد التوقيع في النموذج"
+                      submitLabel={isTargetOwner ? 'اعتماد وحفظ توقيع المالك' : 'اعتماد التوقيع في النموذج'}
                       onSignatureChange={(dataUrl) =>
                         setEditor((prev) => ({ ...prev, approvedSignature: dataUrl }))
                       }
-                      onSave={(payload) => {
+                      onSave={async (payload) => {
                         setEditor((prev) => ({
                           ...prev,
                           approvedSignature: payload.signatureDataUrl,
                         }));
                         setShowSignPad(false);
+                        if (isTargetOwner) {
+                          setSaving(true);
+                          try {
+                            const ownerRef = doc(db, 'users', editor.targetId);
+                            const ownerSnap = await getDoc(ownerRef);
+                            const cleanName = (payload.signedName || editor.displayName || 'المالك').trim().slice(0, 100);
+                            const cleanPhone = editor.phone.trim().slice(0, 24);
+                            if (ownerSnap.exists()) {
+                              await updateDoc(ownerRef, {
+                                displayName: cleanName,
+                                phone: cleanPhone,
+                                approvedSignature: payload.signatureDataUrl,
+                                updatedAt: serverTimestamp(),
+                              });
+                            } else {
+                              await setDoc(ownerRef, {
+                                uid: editor.targetId,
+                                email: editor.email,
+                                displayName: cleanName,
+                                phone: cleanPhone,
+                                role: 'admin',
+                                permissions: normalizePermissions(ROLE_PRESET_PERMISSIONS.admin),
+                                approvedSignature: payload.signatureDataUrl,
+                                active: true,
+                                createdAt: serverTimestamp(),
+                                updatedAt: serverTimestamp(),
+                              });
+                            }
+                            onNotify('تم حفظ توقيع المالك المعتمد بنجاح.', 'success');
+                          } catch (err) {
+                            console.error('Owner quick signature save error:', err);
+                            onNotify('تعذّر حفظ توقيع المالك، اضغط زر حفظ في الأعلى لإعادة المحاولة.', 'error');
+                          } finally {
+                            setSaving(false);
+                          }
+                        }
                       }}
                       onCancel={() => setShowSignPad(false)}
                     />

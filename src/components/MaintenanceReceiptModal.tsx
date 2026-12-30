@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
-import { sharePdfToWhatsApp } from '../lib/pdfShare';
+import { prewarmPdfForElement, sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
 import {
   formatOMR,
@@ -150,6 +150,13 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
       : '';
 
   const allowStaffSigning = viewerRole === 'admin' && canStaffSign && Boolean(onStaffSign);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      prewarmPdfForElement('printable-receipt', `Receipt-${ticket.ticketCode}.pdf`);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [ticket.id, ticket.ticketCode, justStaffSigned]);
 
   const handleSharePdfWhatsApp = async () => {
     setSharingPdf(true);

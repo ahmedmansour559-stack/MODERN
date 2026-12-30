@@ -1762,12 +1762,12 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
   return (
     <div
       dir="rtl"
-      className="lg:h-[calc(100vh-134px)] lg:min-h-[600px] w-full overflow-hidden flex flex-col rounded-xl border border-emerald-200/90 border-t-4 border-t-emerald-600 bg-slate-100 text-slate-900 shadow-sm"
+      className="h-[calc(100dvh-38px)] lg:h-[calc(100vh-134px)] lg:min-h-[600px] w-full overflow-hidden flex flex-col rounded-none lg:rounded-xl border-0 lg:border lg:border-emerald-200/90 border-t-2 lg:border-t-4 border-t-emerald-600 bg-slate-100 text-slate-900 lg:shadow-sm"
     >
       {/* MOBILE COMPACT HEADER (< lg): Essential Invoice Code + Live Total + Quick Search/New */}
-      <div className="lg:hidden flex items-center justify-between gap-2 bg-white border-b border-emerald-200 px-3 py-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-extrabold text-emerald-800 shrink-0">
+      <div className="lg:hidden shrink-0 flex items-center justify-between gap-1.5 bg-white border-b border-emerald-200 px-2 py-1">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-[11px] font-extrabold text-emerald-800 shrink-0">
             {activeInvoiceId ? 'تعديل' : 'بيع'}
           </span>
           <span className="text-slate-300">·</span>
@@ -1779,8 +1779,11 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             aria-label="رقم فاتورة المبيعات"
             className="w-24 bg-transparent font-mono text-xs font-extrabold text-slate-900 border-b border-dashed border-emerald-300 focus:border-emerald-700 focus:outline-none"
           />
+          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-800 tabular-nums">
+            {rows.length} صنف
+          </span>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <span className="text-sm font-black text-emerald-900 tabular-nums ml-1">
             {formatOMR(computed.grandTotal)}
           </span>
@@ -1788,23 +1791,23 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             type="button"
             title="بحث الفواتير"
             onClick={() => setSearchInvoiceModalOpen(true)}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700"
           >
-            <Search className="h-4 w-4" />
+            <Search className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             title="فاتورة جديدة"
             onClick={handleNewInvoice}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700"
           >
-            <FilePlus2 className="h-4 w-4" />
+            <FilePlus2 className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
-      {/* MAIN 3-COLUMN WORKSPACE (Stacked Cleanly on Mobile, Full 3-Column on Desktop lg:) */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row lg:overflow-hidden">
+      {/* MAIN 3-COLUMN WORKSPACE (Full-Screen Flex on Mobile, Full 3-Column on Desktop lg:) */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         {/* 1. RIGHT NARROW COLUMN: Main Sales Invoice Actions (Desktop lg+ only) */}
         <aside className="hidden lg:flex w-[158px] shrink-0 bg-white border-l border-slate-300 flex-col justify-between p-2 gap-2 overflow-y-auto">
           <div className="space-y-1.5">
@@ -2382,80 +2385,95 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             />
           </div>
 
-          {/* MOBILE STREAMLINED ITEMS LIST (< lg): Clean cards with ONLY Name, Qty, Price, Total, Delete */}
-          <div className="lg:hidden bg-white divide-y divide-slate-100">
-            {rows.length === 0 ? (
-              <div className="py-10 px-4 text-center text-slate-400">
-                <p className="text-sm font-bold text-slate-500">لا توجد أصناف في الفاتورة بعد</p>
-                <p className="mt-1 text-xs">ابحث عن الصنف بالأعلى واضغط «أضف»</p>
-              </div>
-            ) : (
-              rows.map((row, idx) => {
-                const calc = computed.rowCalcs[idx];
-                return (
-                  <div key={row.uid} className="p-2.5 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-extrabold text-slate-900 leading-snug flex-1 min-w-0">
-                        <span className="text-emerald-700 font-mono ml-1">{idx + 1}.</span>
+          {/* MOBILE ULTRA-COMPACT SINGLE-LINE ITEMS LIST (< lg): Every item fits cleanly on 1 row */}
+          <div className="lg:hidden flex-1 min-h-0 flex flex-col overflow-hidden bg-white">
+            {/* Compact Sticky Header Row */}
+            <div className="shrink-0 grid grid-cols-[minmax(0,1fr)_44px_62px_58px_24px] items-center gap-1 bg-emerald-50/95 border-b border-emerald-200 px-1.5 py-1 text-[10.5px] font-extrabold text-emerald-950">
+              <span className="truncate">الصنف</span>
+              <span className="text-center">ك</span>
+              <span className="text-center">السعر</span>
+              <span className="text-center">الإجمالي</span>
+              <span aria-hidden="true" />
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
+              {rows.length === 0 ? (
+                <div className="py-10 px-4 text-center text-slate-400">
+                  <p className="text-xs font-bold text-slate-500">لا توجد أصناف في الفاتورة بعد</p>
+                  <p className="mt-1 text-[11px]">ابحث عن الصنف بالأعلى واضغط «أضف»</p>
+                </div>
+              ) : (
+                rows.map((row, idx) => {
+                  const calc = computed.rowCalcs[idx];
+                  const isSelected = idx === selectedRowIdx;
+                  return (
+                    <div
+                      key={row.uid}
+                      onClick={() => setSelectedRowIdx(idx)}
+                      className={`grid grid-cols-[minmax(0,1fr)_44px_62px_58px_24px] items-center gap-1 px-1.5 py-1 transition-colors ${
+                        isSelected
+                          ? 'bg-emerald-50/80'
+                          : idx % 2 === 0
+                            ? 'bg-white'
+                            : 'bg-slate-50/50'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedRowIdx(idx);
+                          setMoreRowModalOpen(true);
+                        }}
+                        title={row.name}
+                        className="min-w-0 text-start text-[11.5px] font-bold text-slate-900 truncate leading-tight"
+                      >
+                        <span className="text-emerald-700 font-mono text-[10.5px] ml-0.5">{idx + 1}.</span>
                         {row.name}
+                      </button>
+                      <input
+                        type="number"
+                        min="0.1"
+                        step="any"
+                        dir="auto"
+                        aria-label="الكمية"
+                        value={row.qty}
+                        onChange={(e) =>
+                          updateRow(idx, { qty: Math.max(0, Number(e.target.value) || 0) })
+                        }
+                        className="w-full h-7 rounded border border-slate-200 bg-slate-50 px-0.5 text-center text-[11.5px] font-extrabold text-slate-900 tabular-nums focus:bg-white focus:border-emerald-600 focus:outline-none"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.001"
+                        dir="auto"
+                        aria-label="السعر"
+                        value={row.price}
+                        onChange={(e) =>
+                          updateRow(idx, { price: Math.max(0, Number(e.target.value) || 0) })
+                        }
+                        className="w-full h-7 rounded border border-slate-200 bg-slate-50 px-0.5 text-center text-[11.5px] font-bold text-slate-900 tabular-nums focus:bg-white focus:border-emerald-600 focus:outline-none"
+                      />
+                      <span className="text-center font-mono text-[11.5px] font-black text-emerald-900 tabular-nums truncate">
+                        {calc.finalTotal.toFixed(3)}
                       </span>
                       <button
                         type="button"
                         aria-label="حذف الصنف"
-                        onClick={() =>
-                          setRows((prev) => prev.filter((_, i) => i !== idx))
-                        }
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rose-200 bg-rose-50/70 text-rose-600"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRows((prev) => prev.filter((_, i) => i !== idx));
+                        }}
+                        className="flex h-7 w-6 items-center justify-center rounded border border-rose-200/80 bg-rose-50/70 text-rose-600 active:bg-rose-100"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3 w-3" />
                       </button>
                     </div>
-                    <div className="grid grid-cols-3 gap-2 items-center">
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                          الكمية
-                        </label>
-                        <input
-                          type="number"
-                          min="0.1"
-                          step="any"
-                          dir="auto"
-                          value={row.qty}
-                          onChange={(e) =>
-                            updateRow(idx, { qty: Math.max(0, Number(e.target.value) || 0) })
-                          }
-                          className="w-full h-9 rounded-lg border border-slate-200 bg-slate-50 text-center text-sm font-extrabold text-slate-900 tabular-nums focus:bg-white focus:border-emerald-600 focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                          السعر
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.001"
-                          dir="auto"
-                          value={row.price}
-                          onChange={(e) =>
-                            updateRow(idx, { price: Math.max(0, Number(e.target.value) || 0) })
-                          }
-                          className="w-full h-9 rounded-lg border border-slate-200 bg-slate-50 text-center text-sm font-bold text-slate-900 tabular-nums focus:bg-white focus:border-emerald-600 focus:outline-none"
-                        />
-                      </div>
-                      <div className="text-left">
-                        <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                          الإجمالي
-                        </span>
-                        <span className="block h-9 leading-9 font-mono text-sm font-black text-emerald-900 tabular-nums">
-                          {calc.finalTotal.toFixed(3)}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
+                  );
+                })
+              )}
+            </div>
           </div>
 
           {/* DESKTOP RESIZABLE & CONFIGURABLE ITEMS TABLE (lg+ only) */}
@@ -2606,7 +2624,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       </div>
 
       {/* MOBILE COLLAPSIBLE DISCOUNT / VAT / WARRANTY + PRIMARY ACTION BAR (< lg) */}
-      <section className="lg:hidden bg-white border-t border-slate-200 p-2.5 space-y-2.5">
+      <section className="lg:hidden shrink-0 bg-white border-t border-slate-200 px-2 py-1.5 pb-safe space-y-1.5">
         <button
           type="button"
           onClick={() => setMobileCalcOptionsOpen((p) => !p)}

@@ -2368,16 +2368,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   );
 
   return (
-    <section className="w-full max-w-none mx-auto px-1.5 sm:px-2 py-1">
+    <section
+      className={`w-full max-w-none mx-auto ${
+        isMobileDocFocus ? 'p-0 lg:px-2 lg:py-1' : 'px-1.5 sm:px-2 py-1'
+      }`}
+    >
       {/* MOBILE ULTRA-SLIM FOCUS BAR (< lg): Shown during Invoice / Quotation / Voucher writing to maximize screen space */}
       {isDocumentEntryTab && (
-        <div className="no-print lg:hidden mb-1.5 flex items-center justify-between gap-2 rounded-xl bg-white border border-slate-200/90 px-2 py-1 shadow-2xs">
+        <div
+          className={`no-print lg:hidden flex items-center justify-between gap-2 bg-white border-b border-slate-200/90 px-2 h-[38px] ${
+            isMobileDocFocus
+              ? 'mb-0 rounded-none border-x-0 border-t-0'
+              : 'mb-1.5 rounded-xl border shadow-2xs'
+          }`}
+        >
           <button
             type="button"
             onClick={() => setMobileDrawerOpen(true)}
-            className="inline-flex items-center gap-2 min-w-0 rounded-lg px-1.5 py-1 hover:bg-slate-50 min-h-[36px]"
+            className="inline-flex items-center gap-1.5 min-w-0 rounded-lg px-1 py-0.5 hover:bg-slate-50 h-8"
           >
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-600 text-white shrink-0">
+            <span className="flex h-6 w-6 items-center justify-center rounded-md bg-sky-600 text-white shrink-0">
               <Menu className="h-3.5 w-3.5" />
             </span>
             <span className="text-xs font-extrabold text-slate-900 truncate">
@@ -2388,14 +2398,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <button
             type="button"
             onClick={() => setMobileChromeExpanded((p) => !p)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 min-h-[32px] text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 h-7 text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${
               mobileChromeExpanded
                 ? 'border-slate-900 bg-slate-900 text-white'
                 : 'border-slate-200 bg-slate-50 text-slate-700'
             }`}
           >
-            <span>{mobileChromeExpanded ? t('إخفاء الأزرار', 'Hide Bars') : t('الأزرار العلوية', 'Top Bars')}</span>
-            {mobileChromeExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            <span>{mobileChromeExpanded ? t('إخفاء الأزرار', 'Hide Bars') : t('الأزرار', 'Bars')}</span>
+            {mobileChromeExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
           </button>
         </div>
       )}
@@ -2754,7 +2764,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         )}
 
         {/* MAIN FULL-WIDTH MULTI-TAB WORKSPACE AREA */}
-        <div className="min-w-0 space-y-1.5">
+        <div className={`min-w-0 ${isMobileDocFocus ? 'space-y-0 lg:space-y-1.5' : 'space-y-1.5'}`}>
           {/* HORIZONTAL QUICK TOP BAR: متابعة الصيانة + متابعة المتجر + تقرير اليومية + الفنيين */}
           {visibleTopBarItems.length > 0 && (
             <div

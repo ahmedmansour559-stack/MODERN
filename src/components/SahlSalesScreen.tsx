@@ -4,6 +4,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
@@ -28,7 +29,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { buildSearchIndex, filterSearchIndex, generateSmartProductCode, smartMatch } from '../lib/smartSearch';
 import {
   formatOMR,
@@ -216,6 +217,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     startNewAfter: boolean;
     openPreviewAfter: boolean;
   } | null>(null);
+  const [saveErrorDiag, setSaveErrorDiag] = useState<string | null>(null);
 
   // Active saved invoice & editable invoice number
   const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(initialInvoiceId);
@@ -1143,7 +1145,18 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       const safeTaxAmount = clampNum(computed.totalVat, 0, 200000);
       const safeGrandTotal = clampNum(computed.grandTotal, 0, 700000);
       const safeCostTotal = clampNum(computed.costTotal, 0, 700000);
+      const effectiveActorId = (auth.currentUser?.uid || actorId || '').trim();
+      const minimalItems = cleanItems.map((it) => ({
+        description: it.description,
+        qty: Math.max(1, Math.min(999, Math.round(it.qty) || 1)),
+        unitPrice: it.unitPrice,
+      }));
+      const notesWithTax = [finalNotes, cleanTaxNumber ? `الرقم الضريبي: ${cleanTaxNumber}` : '']
+        .filter(Boolean)
+        .join(' | ')
+        .slice(0, 500);
 
+      setSaveErrorDiag(null);
       setSaving(true);
       try {
         const existingInv = activeInvoiceId
@@ -1196,17 +1209,37 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           try {
             await updateDoc(doc(db, 'invoices', existingInv.id), updatePayload);
           } catch (firstErr) {
-            if (cleanTaxNumber && isPermErr(firstErr)) {
-              const fallbackNotes = [finalNotes, `الرقم الضريبي: ${cleanTaxNumber}`]
-                .filter(Boolean)
-                .join(' | ')
-                .slice(0, 500);
+            if (!isPermErr(firstErr)) throw firstErr;
+            // Retry 1: without customerTaxNumber
+            try {
+              if (cleanTaxNumber) {
+                await updateDoc(doc(db, 'invoices', existingInv.id), {
+                  ...baseUpdatePayload,
+                  notes: notesWithTax,
+                });
+              } else {
+                throw firstErr;
+              }
+            } catch (secondErr) {
+              if (!isPermErr(secondErr)) throw secondErr;
+              // Retry 2: strict minimal universal schema (compatible with any older Firestore rules)
               await updateDoc(doc(db, 'invoices', existingInv.id), {
-                ...baseUpdatePayload,
-                notes: fallbackNotes,
+                linkedType: linkedId ? linkedType : 'none',
+                linkedId: linkedId.slice(0, 128),
+                linkedCode: linkedCode.slice(0, 24),
+                customerName: cleanCustomer,
+                customerPhone: cleanPhone,
+                items: minimalItems,
+                subtotal: safeSubtotal,
+                discount: safeDiscount,
+                taxPercent: safeTaxPct,
+                taxAmount: safeTaxAmount,
+                totalAmount: safeGrandTotal,
+                paymentMethod: resolvedPaymentMethod,
+                status: resolvedStatus,
+                notes: notesWithTax,
+                updatedAt: serverTimestamp(),
               });
-            } else {
-              throw firstErr;
             }
           }
           onNotify(`تم تحديث فاتورة البيع ${existingInv.invoiceCode} بنجاح.`, 'success');
@@ -1233,7 +1266,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             notes: finalNotes,
             printCount: 0,
             lastPrintedBy: '',
-            createdBy: actorId,
+            createdBy: effectiveActorId,
             createdByName: cleanStaffName,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -1251,17 +1284,41 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           try {
             createdRef = await addDoc(collection(db, 'invoices'), createPayload);
           } catch (firstErr) {
-            if (cleanTaxNumber && isPermErr(firstErr)) {
-              const fallbackNotes = [finalNotes, `الرقم الضريبي: ${cleanTaxNumber}`]
-                .filter(Boolean)
-                .join(' | ')
-                .slice(0, 500);
+            if (!isPermErr(firstErr)) throw firstErr;
+            // Retry 1: without customerTaxNumber
+            try {
+              if (cleanTaxNumber) {
+                createdRef = await addDoc(collection(db, 'invoices'), {
+                  ...baseCreatePayload,
+                  notes: notesWithTax,
+                });
+              } else {
+                throw firstErr;
+              }
+            } catch (secondErr) {
+              if (!isPermErr(secondErr)) throw secondErr;
+              // Retry 2: strict minimal universal schema (compatible with any older Firestore rules)
               createdRef = await addDoc(collection(db, 'invoices'), {
-                ...baseCreatePayload,
-                notes: fallbackNotes,
+                invoiceCode: safeInvoiceCode,
+                linkedType: linkedId ? linkedType : 'none',
+                linkedId: linkedId.slice(0, 128),
+                linkedCode: linkedCode.slice(0, 24),
+                customerName: cleanCustomer,
+                customerPhone: cleanPhone,
+                items: minimalItems,
+                subtotal: safeSubtotal,
+                discount: safeDiscount,
+                taxPercent: safeTaxPct,
+                taxAmount: safeTaxAmount,
+                totalAmount: safeGrandTotal,
+                paymentMethod: resolvedPaymentMethod,
+                status: resolvedStatus,
+                notes: notesWithTax,
+                createdBy: effectiveActorId,
+                createdByName: cleanStaffName,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
               });
-            } else {
-              throw firstErr;
             }
           }
           try {
@@ -1301,7 +1358,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             lastPrintedBy: '',
             staffSignature: hasValidSig ? effectiveSig : undefined,
             staffSignedName: cleanStaffName,
-            createdBy: actorId,
+            createdBy: effectiveActorId,
             createdByName: cleanStaffName,
             createdAt: new Date(),
             updatedAt: new Date(),
@@ -1343,10 +1400,33 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
         const errCode = (error as { code?: string })?.code || '';
         console.error('Sahl sales invoice save error:', errCode, error);
         if (errCode === 'permission-denied') {
-          onNotify(
-            'رفضت قاعدة البيانات حفظ الفاتورة — تأكد من تفعيل صلاحية «إدارة الفواتير» لهذا المستخدم أو تحديث قواعد Firestore.',
-            'error',
-          );
+          let diagDetail = '';
+          try {
+            const curUser = auth.currentUser;
+            const opLabel = activeInvoiceId ? `تعديل (${invoiceCode})` : `إنشاء (${safeInvoiceCode})`;
+            if (!curUser) {
+              diagDetail = `${opLabel} | لا يوجد مستخدم مسجّل الدخول حالياً.`;
+            } else {
+              const userSnap = await getDoc(doc(db, 'users', curUser.uid));
+              const uData = userSnap.exists()
+                ? (userSnap.data() as {
+                    role?: string;
+                    active?: boolean;
+                    permissions?: Record<string, boolean>;
+                  })
+                : null;
+              const roleVal = uData?.role ?? 'غير موجود';
+              const activeVal = uData ? (uData.active ? 'نشط' : 'موقوف') : 'لا يوجد ملف';
+              const invPerm = uData?.permissions?.manageInvoices === true ? 'مفعّلة' : 'غير مفعّلة';
+              const ordPerm = uData?.permissions?.manageOrders === true ? 'مفعّلة' : 'غير مفعّلة';
+              const verVal = curUser.emailVerified ? 'مؤكّد' : 'غير مؤكّد';
+              diagDetail = `${opLabel} | البريد: ${curUser.email || '—'} (${verVal}) | الدور: ${roleVal} | الحالة: ${activeVal} | manageInvoices: ${invPerm} | manageOrders: ${ordPerm}`;
+            }
+          } catch (diagErr) {
+            diagDetail = `تعذّر قراءة ملف المستخدم: ${diagErr instanceof Error ? diagErr.message : String(diagErr)}`;
+          }
+          setSaveErrorDiag(diagDetail);
+          onNotify(`رفضت قاعدة البيانات الحفظ — ${diagDetail}`, 'error');
         } else if (errCode === 'unavailable' || errCode === 'deadline-exceeded') {
           onNotify('انقطع الاتصال بقاعدة البيانات أثناء حفظ الفاتورة، أعد المحاولة.', 'error');
         } else {
@@ -1909,6 +1989,24 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       dir="rtl"
       className="h-[calc(100dvh-38px)] lg:h-[calc(100vh-134px)] lg:min-h-[600px] w-full overflow-hidden flex flex-col rounded-none lg:rounded-xl border-0 lg:border lg:border-emerald-200/90 border-t-2 lg:border-t-4 border-t-emerald-600 bg-slate-100 text-slate-900 lg:shadow-sm"
     >
+      {saveErrorDiag && (
+        <div className="shrink-0 flex items-start justify-between gap-2 bg-rose-50 border-b border-rose-300 px-2.5 py-1.5 text-[11px] font-bold text-rose-900">
+          <div className="flex items-start gap-1.5 min-w-0">
+            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <span className="break-words leading-snug">
+              تشخيص رفض الحفظ: {saveErrorDiag}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSaveErrorDiag(null)}
+            className="rounded p-0.5 text-rose-700 hover:bg-rose-100 shrink-0"
+            aria-label="إغلاق"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       {/* MOBILE COMPACT HEADER (< lg): Essential Invoice Code + Live Total + Quick Search/New */}
       <div className="lg:hidden shrink-0 flex items-center justify-between gap-1.5 bg-white border-b border-emerald-200 px-2 py-1">
         <div className="flex items-center gap-1.5 min-w-0">

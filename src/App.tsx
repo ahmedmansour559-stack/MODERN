@@ -3771,7 +3771,7 @@ export default function App() {
         </div>
       )}
 
-      <main className={view === 'admin' ? 'flex-1 pb-16 lg:pb-1' : 'flex-1 pb-24 lg:pb-12'}>
+      <main className={view === 'admin' ? 'flex-1 pb-2 lg:pb-1' : 'flex-1 pb-24 lg:pb-12'}>
         {view === 'home' && (
           <div className="animate-fade-up">
             {/* Section 1: Vibrant Light-Tech Hero */}
@@ -4587,7 +4587,8 @@ export default function App() {
       </footer>
       )}
 
-      {/* Mobile / Tablet Bottom Tab Bar */}
+      {/* Mobile / Tablet Bottom Tab Bar (Hidden inside Admin Dashboard so bottom browser icons never cover admin screens) */}
+      {view !== 'admin' && (
       <nav
         aria-label="التنقل الرئيسي"
         className="app-mobile-bottom-nav no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 bg-white/92 backdrop-blur-md pb-safe"
@@ -4655,6 +4656,7 @@ export default function App() {
           )}
         </div>
       </nav>
+      )}
 
       {/* Modals & Drawers */}
       <AuthModal
@@ -4737,7 +4739,9 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className={`no-print fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 rounded-2xl px-4 py-3 text-xs font-bold shadow-xl max-w-[92vw] ${
+          className={`no-print fixed ${
+            view === 'admin' ? 'bottom-4 lg:bottom-6' : 'bottom-20 lg:bottom-6'
+          } left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 rounded-2xl px-4 py-3 text-xs font-bold shadow-xl max-w-[92vw] ${
             toastStyles[toast.tone].bg
           }`}
         >

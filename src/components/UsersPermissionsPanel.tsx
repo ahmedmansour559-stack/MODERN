@@ -536,7 +536,7 @@ const PermCheckbox: React.FC<PermCheckboxProps> = ({
   className = '',
 }) => (
   <label
-    className={`inline-flex items-center gap-1.5 select-none text-[13px] leading-tight ${
+    className={`inline-flex items-start sm:items-center gap-1.5 min-w-0 select-none text-xs sm:text-[13px] leading-snug ${
       disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer hover:opacity-85'
     } ${danger ? 'text-red-600 font-semibold' : 'text-slate-800 font-medium'} ${className}`}
   >
@@ -545,9 +545,9 @@ const PermCheckbox: React.FC<PermCheckboxProps> = ({
       checked={checked}
       disabled={disabled}
       onChange={(e) => onChange(e.target.checked)}
-      className="h-3.5 w-3.5 rounded-[3px] border-slate-400 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed shrink-0"
+      className="mt-0.5 sm:mt-0 h-3.5 w-3.5 rounded-[3px] border-slate-400 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed shrink-0"
     />
-    <span className="whitespace-nowrap">{label}</span>
+    <span className="min-w-0 break-words sm:whitespace-nowrap">{label}</span>
   </label>
 );
 
@@ -1671,7 +1671,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
         </div>
 
         {/* FOLDER-STYLE HORIZONTAL TABS (Exact Sahl Rounded-Top Folder Tabs) */}
-        <div className="px-3 pt-1 bg-[#f4f7fa] border-t border-slate-200 flex items-end gap-1 overflow-x-auto">
+        <div className="px-2 sm:px-3 pt-1 bg-[#f4f7fa] border-t border-slate-200 flex items-end gap-1 overflow-x-auto no-scrollbar">
           {PERM_TABS.map((tab) => {
             const isActive = activePermTab === tab.key;
             return (
@@ -1679,7 +1679,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                 key={tab.key}
                 type="button"
                 onClick={() => setActivePermTab(tab.key)}
-                className={`px-5 py-2 text-xs sm:text-[13px] rounded-t-xl border transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-3 sm:px-5 py-1.5 sm:py-2 text-xs sm:text-[13px] rounded-t-xl border transition-colors whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'bg-white text-slate-900 font-extrabold border-slate-300 border-b-white -mb-px relative z-10'
                     : 'bg-[#d7e2ea] hover:bg-[#cad7e1] text-slate-600 font-bold border-slate-300/90 border-b-slate-300'
@@ -1712,15 +1712,15 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
         </div>
 
         {/* TAB BODY SHEET */}
-        <div className="flex-1 overflow-y-auto border-t border-slate-300 bg-white px-5 py-4">
+        <div className="flex-1 overflow-y-auto border-t border-slate-300 bg-white px-2.5 py-3 sm:px-5 sm:py-4">
           {/* TAB 1: صلاحيات عامة (كافة شاشات القائمة + الصلاحيات الأساسية) */}
           {activePermTab === 'general' && (
-            <div className="space-y-5 max-w-5xl">
+            <div className="space-y-4 sm:space-y-5 max-w-5xl">
               <div className="space-y-2.5 pb-4 border-b border-slate-100">
                 <p className="text-xs font-extrabold text-emerald-800">
                   شاشات القائمة الرئيسية المسموح للمستخدم بفتحها:
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-y-3 gap-x-5">
+                <div className="grid grid-cols-2 lg:grid-cols-3 gap-x-2.5 gap-y-2 sm:gap-y-3 sm:gap-x-5">
                   {GENERAL_MENU_PERMISSIONS.map((menuItem) => {
                     const isDanger =
                       menuItem.key === 'menu_users' || menuItem.key === 'menu_backup';
@@ -2464,7 +2464,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
           {/* TAB 5: الخزينة */}
           {activePermTab === 'treasury' && (
             <div className="space-y-3 max-w-3xl">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="grid grid-cols-2 gap-x-2.5 gap-y-2.5 sm:gap-3.5">
                 <PermCheckbox
                   label="عرض أرصدة الخزينة والبنوك"
                   checked={Boolean(gp.treasury_view_balances)}
@@ -2498,7 +2498,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
           {/* TAB 6: تقارير متقدمة */}
           {activePermTab === 'reports' && (
             <div className="space-y-3 max-w-3xl">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="grid grid-cols-2 gap-x-2.5 gap-y-2.5 sm:gap-3.5">
                 <PermCheckbox
                   label="عرض التقرير اليومي الشامل"
                   checked={Boolean(gp.reports_daily)}

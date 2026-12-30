@@ -1182,6 +1182,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const activeNavItem =
     allNavItems.find((i) => i.id === activeTab) || allNavItems[0];
 
+  // Auto-collapse heavy top navigation bars on phones while writing invoices, quotations, or vouchers
+  const isDocumentEntryTab =
+    activeTab === 'sales' ||
+    activeTab === 'purchases' ||
+    activeTab === 'quotations' ||
+    activeTab === 'receipt_voucher' ||
+    activeTab === 'payment_voucher';
+  const [mobileChromeExpanded, setMobileChromeExpanded] = useState(false);
+
+  useEffect(() => {
+    setMobileChromeExpanded(false);
+  }, [activeTab]);
+
+  const isMobileDocFocus = isDocumentEntryTab && !mobileChromeExpanded;
+
+  useEffect(() => {
+    document.body.classList.toggle('mobile-doc-focus', isMobileDocFocus);
+    return () => {
+      document.body.classList.remove('mobile-doc-focus');
+    };
+  }, [isMobileDocFocus]);
+
   const MAX_OPEN_TABS = 10;
 
   const handleCloseAllTabs = () => {
@@ -2322,9 +2344,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   );
 
   return (
-    <section className="w-full max-w-none mx-auto px-2 py-1">
+    <section className="w-full max-w-none mx-auto px-1.5 sm:px-2 py-1">
+      {/* MOBILE ULTRA-SLIM FOCUS BAR (< lg): Shown during Invoice / Quotation / Voucher writing to maximize screen space */}
+      {isDocumentEntryTab && (
+        <div className="no-print lg:hidden mb-1.5 flex items-center justify-between gap-2 rounded-xl bg-white border border-slate-200/90 px-2 py-1 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(true)}
+            className="inline-flex items-center gap-2 min-w-0 rounded-lg px-1.5 py-1 hover:bg-slate-50 min-h-[36px]"
+          >
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-600 text-white shrink-0">
+              <Menu className="h-3.5 w-3.5" />
+            </span>
+            <span className="text-xs font-extrabold text-slate-900 truncate">
+              {activeNavItem?.label}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileChromeExpanded((p) => !p)}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 min-h-[32px] text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${
+              mobileChromeExpanded
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-200 bg-slate-50 text-slate-700'
+            }`}
+          >
+            <span>{mobileChromeExpanded ? t('إخفاء الأزرار', 'Hide Bars') : t('الأزرار العلوية', 'Top Bars')}</span>
+            {mobileChromeExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      )}
+
       {/* MOBILE & TABLET (< lg): Compact Single-Direction Grouped Bar + Side Drawer Trigger */}
-      <div className="no-print lg:hidden mb-3 rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden">
+      <div
+        className={`no-print lg:hidden mb-3 rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden ${
+          isMobileDocFocus ? 'hidden' : 'block'
+        }`}
+      >
         <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-100">
           <button
             type="button"
@@ -2676,7 +2733,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="min-w-0 space-y-1.5">
           {/* HORIZONTAL QUICK TOP BAR: متابعة الصيانة + متابعة المتجر + تقرير اليومية + الفنيين */}
           {visibleTopBarItems.length > 0 && (
-            <div className="no-print flex items-center gap-1.5 overflow-x-auto no-scrollbar rounded-xl bg-white border border-slate-200/90 px-2 py-1 shadow-xs">
+            <div
+              className={`no-print ${
+                isMobileDocFocus ? 'hidden lg:flex' : 'flex'
+              } items-center gap-1.5 overflow-x-auto no-scrollbar rounded-xl bg-white border border-slate-200/90 px-2 py-1 shadow-xs`}
+            >
               {visibleTopBarItems.map((item) => {
                 const isActive =
                   activeTab === item.id ||
@@ -2748,7 +2809,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           )}
 
           {/* STICKY FULL-WIDTH OPEN TABS BAR + PER-SCREEN NAVIGATION / REFRESH / CLOSE CONTROLS */}
-          <div className="no-print sticky top-[46px] z-30 flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-white/95 backdrop-blur-xs border border-slate-200/90 px-2 py-1 shadow-xs">
+          <div
+            className={`no-print ${
+              isMobileDocFocus ? 'hidden lg:flex' : 'flex'
+            } sticky top-[46px] z-30 flex-wrap items-center justify-between gap-1.5 rounded-xl bg-white/95 backdrop-blur-xs border border-slate-200/90 px-2 py-1 shadow-xs`}
+          >
             {/* Open Tabs Strip (Side-by-side without closing previous tabs) */}
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar flex-1 min-w-0">
               {effectiveOpenTabs.map((tId) => {

@@ -14,6 +14,7 @@ import {
 import { SHOP_INFO } from '../data/catalog';
 import { exportSalesInvoiceToExcel } from '../lib/invoiceExcelExport';
 import { sharePdfToWhatsApp } from '../lib/pdfShare';
+import { printDocumentReliably } from '../lib/printDocument';
 import {
   formatOMR,
   formatShortDate,
@@ -25,6 +26,7 @@ import {
   type InvoiceTemplateId,
   type MaintenanceTicket,
 } from '../types';
+import { A4PreviewViewport } from './A4PreviewViewport';
 import { CompanyStamp } from './CompanyStamp';
 import {
   amountToArabicOMR,
@@ -172,6 +174,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   const [customerSignerName, setCustomerSignerName] = useState('');
   const [savingCustomerSign, setSavingCustomerSign] = useState(false);
   const [sharingPdf, setSharingPdf] = useState(false);
+  const [printingDoc, setPrintingDoc] = useState(false);
   const [templateId, setTemplateId] = useState<InvoiceTemplateId>('classic_blue');
   const [showStamp, setShowStamp] = useState(true);
   const [showElectronicSignature, setShowElectronicSignature] = useState(true);
@@ -286,11 +289,21 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
       );
       return;
     }
-    if (viewerRole === 'admin' && onRecordPrint) {
-      const ok = await onRecordPrint(invoice);
-      if (!ok) return;
+    setPrintingDoc(true);
+    try {
+      if (viewerRole === 'admin' && onRecordPrint) {
+        const ok = await onRecordPrint(invoice);
+        if (!ok) return;
+      }
+      await printDocumentReliably({
+        elementId: 'printable-invoice',
+        fileName: `${invoice.invoiceCode}.pdf`,
+        title: `${isPurchaseDoc ? 'فاتورة مشتريات' : 'فاتورة بيع'} ${invoice.invoiceCode}`,
+        onStatus: (msg, tone) => onToast?.(msg, tone),
+      });
+    } finally {
+      setPrintingDoc(false);
     }
-    window.print();
   };
 
   const handleSharePdfWhatsApp = async () => {
@@ -1139,13 +1152,27 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={printLimitReached}
+                disabled={printLimitReached || printingDoc}
                 onClick={handlePrint}
                 className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50 min-h-[38px] sm:min-h-[40px] whitespace-nowrap"
               >
-                {printLimitReached ? <FileDown className="h-4 w-4" /> : <Printer className="h-4 w-4" />}
-                <span className="sm:hidden">{printLimitReached ? 'الحد مكتمل' : 'طباعة'}</span>
-                <span className="hidden sm:inline">{printLimitReached ? 'تجاوزت حد الطباعة' : 'طباعة / PDF'}</span>
+                {printingDoc ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : printLimitReached ? (
+                  <FileDown className="h-4 w-4" />
+                ) : (
+                  <Printer className="h-4 w-4" />
+                )}
+                <span className="sm:hidden">
+                  {printingDoc ? 'جاري التجهيز...' : printLimitReached ? 'الحد مكتمل' : 'طباعة'}
+                </span>
+                <span className="hidden sm:inline">
+                  {printingDoc
+                    ? 'جاري تجهيز الطباعة...'
+                    : printLimitReached
+                      ? 'تجاوزت حد الطباعة'
+                      : 'طباعة / PDF'}
+                </span>
               </button>
               <button
                 type="button"
@@ -1233,8 +1260,10 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
           </div>
         )}
 
-        {/* Actual Printable A4 Invoice Surface (210mm × 297mm) */}
-        <div className="print-paper-tray bg-slate-200/80 p-2 sm:p-5 overflow-x-auto">
+        {/* Actual Printable A4 Invoice Surface (210mm × 297mm) with Mobile Fit/Zoom Preview */}
+        <A4PreviewViewport
+          titleHint={`معاينة الفاتورة (${invoice.customerName}) · ${invoice.items.length} صنف`}
+        >
           <div
             id="printable-invoice"
             className="a4-sheet bg-white text-slate-900 rounded-sm border border-slate-300 shadow-lg p-6 sm:p-[11mm]"
@@ -1525,7 +1554,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
               </div>
             )}
           </div>
-        </div>
+        </A4PreviewViewport>
       </div>
     </div>,
     document.body,

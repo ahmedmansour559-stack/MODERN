@@ -3384,7 +3384,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#f4f8fd] text-slate-900 flex flex-col">
       {/* Top Bar — Slim edge-to-edge in Admin ERP mode to maximize workspace */}
-      <header className="no-print sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md pt-safe">
+      <header className="app-global-header no-print sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md pt-safe">
         <div
           className={`mx-auto flex items-center justify-between gap-3 ${
             view === 'admin'
@@ -4408,7 +4408,7 @@ export default function App() {
       {/* Mobile / Tablet Bottom Tab Bar */}
       <nav
         aria-label="التنقل الرئيسي"
-        className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 bg-white/92 backdrop-blur-md pb-safe"
+        className="app-mobile-bottom-nav no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 bg-white/92 backdrop-blur-md pb-safe"
       >
         <div
           className={`grid h-16 items-center ${

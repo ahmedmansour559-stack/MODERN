@@ -29,6 +29,15 @@ export async function generatePdfFileFromElement(
     ignoreElements: (node) => node.classList?.contains('no-print'),
     onclone: (clonedDoc) => {
       clonedDoc.documentElement.style.fontSize = '13px';
+      // Strip any mobile preview zoom transforms so PDF renders crisp 100% A4
+      clonedDoc
+        .querySelectorAll<HTMLElement>('[data-a4-preview-outer], [data-a4-preview-inner]')
+        .forEach((wrapper) => {
+          wrapper.style.transform = 'none';
+          wrapper.style.width = '794px';
+          wrapper.style.height = 'auto';
+          wrapper.style.overflow = 'visible';
+        });
       const target = clonedDoc.getElementById(elementId);
       if (target) {
         target.style.width = '794px';
@@ -40,6 +49,8 @@ export async function generatePdfFileFromElement(
         target.style.borderRadius = '0';
         target.style.boxShadow = 'none';
         target.style.border = 'none';
+        target.style.transform = 'none';
+        target.style.overflow = 'visible';
         target.style.display = 'flex';
         target.style.flexDirection = 'column';
         target.style.justifyContent = 'space-between';

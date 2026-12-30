@@ -24,6 +24,8 @@ import {
 import { SHOP_INFO } from '../data/catalog';
 import { exportTableToExcel } from '../lib/excelUtils';
 import { sharePdfToWhatsApp } from '../lib/pdfShare';
+import { printDocumentReliably } from '../lib/printDocument';
+import { A4PreviewViewport } from './A4PreviewViewport';
 import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
 import {
   formatOMR,
@@ -703,7 +705,12 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       const ok = await onRecordQuotationPrint(q);
       if (!ok) return;
     }
-    window.print();
+    await printDocumentReliably({
+      elementId: 'printable-quotation',
+      fileName: `${q.quotationCode}.pdf`,
+      title: `عرض سعر ${q.quotationCode}`,
+      onStatus: (msg, tone) => onToast(msg, tone),
+    });
   };
 
   const handleSharePdf = async (q: Quotation) => {
@@ -1518,7 +1525,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                 }}
                 className="h-10 px-3 rounded-lg border border-sky-300 bg-sky-50 text-xs font-extrabold text-sky-900"
               >
-                طباعة
+                معاينة وطباعة
               </button>
             </div>
           </section>
@@ -1901,7 +1908,9 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                 </div>
               )}
 
-              <div className="print-paper-tray bg-slate-200/80 p-2 sm:p-5 overflow-x-auto">
+              <A4PreviewViewport
+                titleHint={`معاينة عرض السعر (${previewQuotation.customerName}) · ${previewQuotation.items.length} صنف`}
+              >
                 <div
                   id="printable-quotation"
                   className="a4-sheet rounded-sm border border-slate-300 shadow-lg p-6 sm:p-[11mm] bg-white text-slate-900"
@@ -2125,7 +2134,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                     <StationeryFooterBar />
                   </div>
                 </div>
-              </div>
+              </A4PreviewViewport>
             </div>
           </div>,
           document.body,

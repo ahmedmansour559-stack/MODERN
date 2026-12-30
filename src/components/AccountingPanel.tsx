@@ -2130,11 +2130,44 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   <button
                     type="button"
                     disabled={busy}
+                    onClick={() => {
+                      const amt = Number(expAmount) || 0;
+                      const chosenSup = expIsSupplierPayment
+                        ? suppliers.find((s) => s.id === expSupplierId)
+                        : undefined;
+                      setPrintableVoucher({
+                        kind: 'payment',
+                        record: {
+                          id: 'draft-pay',
+                          voucherCode: 'معاينة قبل الحفظ',
+                          title:
+                            (expTitle.trim() ||
+                              (chosenSup ? `سداد للمورد ${chosenSup.name}` : 'سند صرف')) as string,
+                          category: expCategory || 'مصروفات عامة',
+                          amount: amt,
+                          paymentAccount: expAccount,
+                          isSupplierPayment: expIsSupplierPayment,
+                          supplierId: chosenSup?.id || '',
+                          supplierName: chosenSup?.name || '',
+                          notes: expNotes.trim(),
+                          createdBy: actorUid,
+                          createdByName: actorName,
+                          createdAt: new Date(),
+                        },
+                      });
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 min-h-[42px] text-sm font-bold text-rose-900 hover:bg-rose-100 disabled:opacity-60"
+                  >
+                    معاينة
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
                     onClick={() => void handleSubmitExpense(true)}
                     className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 min-h-[42px] text-sm font-bold text-white hover:bg-slate-800 shadow-xs disabled:opacity-60"
                   >
                     <Printer className="h-4 w-4" />
-                    حفظ وطباعة
+                    حفظ ومعاينة
                   </button>
                 </div>
               </form>
@@ -2480,23 +2513,51 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       إضافة الختم عند الطباعة
                     </label>
                   )}
-                  <div className="grid grid-cols-2 sm:flex gap-2">
+                  <div className="grid grid-cols-3 sm:flex gap-1.5 sm:gap-2">
                     <button
                       type="submit"
                       disabled={busy}
-                      className="rounded-xl bg-emerald-600 px-4 sm:px-5 py-2.5 min-h-[44px] text-xs sm:text-sm font-bold text-white hover:bg-emerald-700 shadow-xs disabled:opacity-60 whitespace-nowrap"
+                      className="rounded-xl bg-emerald-600 px-3 sm:px-5 py-2.5 min-h-[44px] text-xs sm:text-sm font-bold text-white hover:bg-emerald-700 shadow-xs disabled:opacity-60 whitespace-nowrap"
                     >
-                      <span className="sm:hidden">حفظ السند</span>
+                      <span className="sm:hidden">حفظ</span>
                       <span className="hidden sm:inline">حفظ سند القبض</span>
                     </button>
                     <button
                       type="button"
                       disabled={busy}
+                      onClick={() => {
+                        setPrintableVoucher({
+                          kind: 'receipt',
+                          initialShowStamp: recShowStamp,
+                          record: {
+                            id: 'draft-rec',
+                            receiptCode: 'معاينة قبل الحفظ',
+                            customerId: recCustomerId,
+                            customerName: recCustomerName.trim() || 'اسم العميل',
+                            customerPhone: recCustomerPhone.trim(),
+                            amount: Number(recAmount) || 0,
+                            paymentAccount: recAccount,
+                            referenceInvoiceCode: recRefInvoice.trim(),
+                            notes: recNotes.trim(),
+                            createdBy: actorUid,
+                            createdByName: actorName,
+                            createdAt: new Date(),
+                          },
+                        });
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2.5 min-h-[44px] text-xs sm:text-sm font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60 whitespace-nowrap"
+                    >
+                      معاينة
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
                       onClick={() => void handleSubmitReceipt(true)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 sm:px-4 py-2.5 min-h-[44px] text-xs sm:text-sm font-bold text-white hover:bg-slate-800 shadow-xs disabled:opacity-60 whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 px-3 sm:px-4 py-2.5 min-h-[44px] text-xs sm:text-sm font-bold text-white hover:bg-slate-800 shadow-xs disabled:opacity-60 whitespace-nowrap"
                     >
                       <Printer className="h-4 w-4" />
-                      حفظ وطباعة
+                      <span className="sm:hidden">حفظ وطباعة</span>
+                      <span className="hidden sm:inline">حفظ ومعاينة للطباعة</span>
                     </button>
                   </div>
                 </div>

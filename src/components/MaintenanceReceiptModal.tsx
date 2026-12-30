@@ -12,12 +12,14 @@ import {
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
 import { sharePdfToWhatsApp } from '../lib/pdfShare';
+import { printDocumentReliably } from '../lib/printDocument';
 import {
   formatOMR,
   formatShortDate,
   TICKET_STATUS_LABELS,
   type MaintenanceTicket,
 } from '../types';
+import { A4PreviewViewport } from './A4PreviewViewport';
 import { CompanyStamp } from './CompanyStamp';
 import { SignatureImage } from './SignatureImage';
 import { SignaturePadBox, type SignaturePayload } from './SignaturePadBox';
@@ -390,7 +392,14 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() =>
+                void printDocumentReliably({
+                  elementId: 'printable-receipt',
+                  fileName: `Receipt-${ticket.ticketCode}.pdf`,
+                  title: `إيصال صيانة ${ticket.ticketCode}`,
+                  onStatus: (msg, tone) => onToast?.(msg, tone),
+                })
+              }
               className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 min-h-[38px]"
             >
               <Printer className="h-4 w-4" />
@@ -568,8 +577,8 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
           </div>
         )}
 
-        {/* Printable A4 Receipt Body (210mm × 297mm) */}
-        <div className="print-paper-tray bg-slate-200/70 p-2 sm:p-5 overflow-x-auto">
+        {/* Printable A4 Receipt Body (210mm × 297mm) with Mobile Fit/Zoom Preview */}
+        <A4PreviewViewport titleHint={`معاينة إيصال الصيانة (${ticket.customerName})`}>
           <div
             id="printable-receipt"
             className="a4-sheet rounded-lg border border-slate-200 shadow-md p-6 sm:p-[12mm] bg-white text-slate-900"
@@ -775,7 +784,7 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
               </div>
             </div>
           </div>
-        </div>
+        </A4PreviewViewport>
       </div>
     </div>,
     document.body,

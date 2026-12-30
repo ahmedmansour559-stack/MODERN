@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Palette, Printer, X } from 'lucide-react';
+import { Loader2, MessageCircle, Palette, Printer, X } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
+import { sharePdfToWhatsApp } from '../lib/pdfShare';
+import { printDocumentReliably } from '../lib/printDocument';
 import {
   formatOMR,
   formatShortDate,
@@ -9,6 +11,7 @@ import {
   type CustomerReceiptRecord,
   type ExpenseRecord,
 } from '../types';
+import { A4PreviewViewport } from './A4PreviewViewport';
 import { CompanyStamp } from './CompanyStamp';
 import { ElectronicSignatureGraphic } from './SignatureImage';
 import {
@@ -57,6 +60,8 @@ export const VoucherPrintModal: React.FC<VoucherPrintModalProps> = ({
 
   const [showStamp, setShowStamp] = useState<boolean>(true);
   const [showElectronicSignature, setShowElectronicSignature] = useState<boolean>(true);
+  const [printingDoc, setPrintingDoc] = useState<boolean>(false);
+  const [sharingPdf, setSharingPdf] = useState<boolean>(false);
 
   useEffect(() => {
     if (!voucher) return;
@@ -88,8 +93,41 @@ export const VoucherPrintModal: React.FC<VoucherPrintModalProps> = ({
     }
   };
 
-  const handlePrint = () => {
-    window.print();
+  const voucherCode =
+    voucher.kind === 'payment'
+      ? voucher.record.voucherCode || `PAY-${voucher.record.id.slice(0, 6).toUpperCase()}`
+      : voucher.record.receiptCode;
+
+  const handlePrint = async () => {
+    setPrintingDoc(true);
+    try {
+      await printDocumentReliably({
+        elementId: 'printable-receipt',
+        fileName: `${voucherCode}.pdf`,
+        title: voucher.kind === 'payment' ? `سند صرف ${voucherCode}` : `سند قبض ${voucherCode}`,
+      });
+    } finally {
+      setPrintingDoc(false);
+    }
+  };
+
+  const handleSharePdf = async () => {
+    setSharingPdf(true);
+    try {
+      const phone = voucher.kind === 'receipt' ? voucher.record.customerPhone : '';
+      const caption =
+        voucher.kind === 'receipt'
+          ? `سند قبض رقم ${voucherCode} للعميل ${voucher.record.customerName} بقيمة ${formatOMR(voucher.record.amount)} — ${SHOP_INFO.fullTitle}`
+          : `سند صرف رقم ${voucherCode} بقيمة ${formatOMR(voucher.record.amount)} — ${SHOP_INFO.fullTitle}`;
+      await sharePdfToWhatsApp({
+        elementId: 'printable-receipt',
+        fileName: `${voucherCode}.pdf`,
+        phone,
+        caption,
+      });
+    } finally {
+      setSharingPdf(false);
+    }
   };
 
   // =========================================================================
@@ -624,16 +662,28 @@ export const VoucherPrintModal: React.FC<VoucherPrintModalProps> = ({
 
               <button
                 type="button"
+                disabled={sharingPdf}
+                onClick={handleSharePdf}
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 min-h-[36px] text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
+              >
+                {sharingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
+                <span className="sm:hidden">واتساب</span>
+                <span className="hidden sm:inline">واتساب PDF</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={printingDoc}
                 onClick={handlePrint}
-                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 min-h-[36px] text-xs font-bold text-white shadow-xs ${
+                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 min-h-[36px] text-xs font-bold text-white shadow-xs disabled:opacity-60 whitespace-nowrap ${
                   voucher.kind === 'payment'
                     ? 'bg-rose-700 hover:bg-rose-800'
-                    : 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-sky-600 hover:bg-sky-700'
                 }`}
               >
-                <Printer className="h-4 w-4" />
-                <span className="sm:hidden">طباعة</span>
-                <span className="hidden sm:inline">طباعة / PDF</span>
+                {printingDoc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
+                <span className="sm:hidden">{printingDoc ? 'جاري التجهيز...' : 'طباعة'}</span>
+                <span className="hidden sm:inline">{printingDoc ? 'جاري التجهيز...' : 'طباعة / PDF'}</span>
               </button>
 
               <button
@@ -673,14 +723,21 @@ export const VoucherPrintModal: React.FC<VoucherPrintModalProps> = ({
           )}
         </div>
 
-        {/* Printable Sheet Container */}
-        <div className="print-paper-tray bg-slate-200/80 p-3 sm:p-6">
+        {/* Printable Sheet Container with Mobile Fit/Zoom Preview */}
+        <A4PreviewViewport
+          sheetWidthPx={760}
+          titleHint={
+            voucher.kind === 'receipt'
+              ? `معاينة سند القبض (${voucher.record.customerName})`
+              : `معاينة سند الصرف (${voucherCode})`
+          }
+        >
           <div id="printable-receipt" className="mx-auto max-w-[210mm] bg-white rounded-lg shadow-md p-4 sm:p-6">
             {voucher.kind === 'payment'
               ? renderPaymentVoucher(voucher.record)
               : renderCompactReceiptVoucher(voucher.record)}
           </div>
-        </div>
+        </A4PreviewViewport>
       </div>
     </div>,
     document.body,

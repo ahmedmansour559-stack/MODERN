@@ -286,6 +286,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
   const [importTab, setImportTab] = useState<'maintenance' | 'order' | 'quotation'>('maintenance');
   const [moreRowModalOpen, setMoreRowModalOpen] = useState(false);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [lastSavedInvoice, setLastSavedInvoice] = useState<Invoice | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // Refs for keyboard focus
@@ -903,7 +904,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
 
   // Save current sales invoice to Firestore (F12)
   const handleSaveInvoice = useCallback(
-    async (startNewAfter = false) => {
+    async (startNewAfter = false, openPreviewAfter = false) => {
       if (rows.length === 0) {
         onNotify('أضف صنفاً واحداً على الأقل قبل حفظ فاتورة البيع.', 'warning');
         searchInputRef.current?.focus();
@@ -1138,7 +1139,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             createPayload.staffSignedName = cleanStaffName;
             createPayload.staffSignedAt = serverTimestamp();
           }
-          await addDoc(collection(db, 'invoices'), createPayload);
+          const createdRef = await addDoc(collection(db, 'invoices'), createPayload);
           await onLogDailyActivity?.({
             actionType: 'invoice',
             documentCode: safeInvoiceCode,
@@ -1146,11 +1147,69 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             amount: computed.grandTotal,
             summary: `إصدار فاتورة بيع (${safeInvoiceCode}) للعميل ${cleanCustomer}`,
           });
+          setLastSavedInvoice({
+            id: createdRef.id,
+            invoiceCode: safeInvoiceCode,
+            linkedType: linkedId ? linkedType : 'none',
+            linkedId: linkedId.slice(0, 128),
+            linkedCode: linkedCode.slice(0, 24),
+            customerName: cleanCustomer,
+            customerPhone: cleanPhone,
+            customerTaxNumber: cleanTaxNumber,
+            items: cleanItems,
+            subtotal: computed.totalNet,
+            discount: computed.totalDiscount,
+            taxPercent: computed.globalVatPct,
+            taxAmount: computed.totalVat,
+            totalAmount: computed.grandTotal,
+            costTotal: computed.costTotal,
+            paymentMethod: resolvedPaymentMethod,
+            paymentAccount: resolvedAccount,
+            templateId,
+            status: resolvedStatus,
+            warrantyPeriod: warrantyPeriod.trim().slice(0, 100),
+            notes: finalNotes,
+            printCount: 0,
+            lastPrintedBy: '',
+            staffSignature: hasValidSig ? effectiveSig : undefined,
+            staffSignedName: cleanStaffName,
+            createdBy: actorId,
+            createdByName: cleanStaffName,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          });
           onNotify(`تم حفظ فاتورة البيع ${safeInvoiceCode} بنجاح.`, 'success');
+        }
+
+        if (existingInv) {
+          setLastSavedInvoice({
+            ...existingInv,
+            invoiceCode: safeInvoiceCode,
+            customerName: cleanCustomer,
+            customerPhone: cleanPhone,
+            customerTaxNumber: cleanTaxNumber,
+            items: cleanItems,
+            subtotal: computed.totalNet,
+            discount: computed.totalDiscount,
+            taxPercent: computed.globalVatPct,
+            taxAmount: computed.totalVat,
+            totalAmount: computed.grandTotal,
+            costTotal: computed.costTotal,
+            paymentMethod: resolvedPaymentMethod,
+            paymentAccount: resolvedAccount,
+            templateId,
+            status: resolvedStatus,
+            warrantyPeriod: warrantyPeriod.trim().slice(0, 100),
+            notes: finalNotes,
+            updatedAt: new Date(),
+          });
         }
 
         if (startNewAfter) {
           handleNewInvoice();
+        }
+        if (openPreviewAfter) {
+          setPrintPreviewOpen(true);
         }
       } catch (error) {
         onNotify('تعذّر حفظ فاتورة البيع، تحقق من الصلاحيات والبيانات.', 'error');
@@ -1312,9 +1371,21 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     onNotify,
   ]);
 
+  const handleOpenSalesPreview = useCallback(() => {
+    if (rows.length === 0 && !lastSavedInvoice) {
+      onNotify('أضف صنفاً واحداً على الأقل لمعاينة الفاتورة قبل الطباعة.', 'warning');
+      searchInputRef.current?.focus();
+      return;
+    }
+    setPrintPreviewOpen(true);
+  }, [rows.length, lastSavedInvoice, onNotify]);
+
   // Build printable Sales Invoice for official 10-template InvoicePreviewModal
   const printableSalesInvoice = useMemo<Invoice | null>(() => {
     if (!printPreviewOpen) return null;
+    if (rows.length === 0 && lastSavedInvoice) {
+      return invoices.find((inv) => inv.id === lastSavedInvoice.id) || lastSavedInvoice;
+    }
     const saved = activeInvoiceId ? invoices.find((inv) => inv.id === activeInvoiceId) : undefined;
     const printItems: InvoiceItem[] =
       rows.length > 0
@@ -1328,7 +1399,8 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
                 : r.price,
             unitCost: r.costPrice,
           }))
-        : [{ description: 'بنود فاتورة مبيعات', qty: 1, unitPrice: 0 }];
+        : [];
+    if (printItems.length === 0) return null;
 
     const isCredit = paymentChoice === 'credit';
     const resolvedAccount: TreasuryAccount =
@@ -1393,6 +1465,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     approvedStaffSignature,
     actorName,
     actorId,
+    lastSavedInvoice,
   ]);
 
   // Print / Sign / Template handlers for saved sales invoices
@@ -1755,14 +1828,14 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
               <span className="mt-0.5 block text-[10px] font-mono text-emerald-100">(F12)</span>
             </button>
 
-            {/* Clean Print (F4) */}
+            {/* Clean Print Preview (F4) */}
             <button
               type="button"
-              onClick={() => setPrintPreviewOpen(true)}
+              onClick={handleOpenSalesPreview}
               className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50/70 px-2 py-1 text-[11.5px] font-extrabold text-emerald-900 hover:bg-emerald-100 transition-colors"
             >
               <Printer className="h-3.5 w-3.5 text-emerald-700" />
-              طباعة <span className="font-mono text-[10px] text-emerald-700">(F4)</span>
+              معاينة وطباعة <span className="font-mono text-[10px] text-emerald-700">(F4)</span>
             </button>
 
             {/* Optional Import from Ticket / Order / Quotation */}
@@ -2616,22 +2689,30 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           </div>
         )}
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             disabled={saving}
-            onClick={() => handleSaveInvoice(true)}
-            className="flex-1 min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-extrabold text-white hover:bg-emerald-700 active:scale-[0.99] shadow-xs disabled:opacity-50"
+            onClick={() => handleSaveInvoice(true, true)}
+            className="flex-1 min-h-[44px] rounded-xl bg-emerald-600 px-3 py-2 text-xs sm:text-sm font-extrabold text-white hover:bg-emerald-700 active:scale-[0.99] shadow-xs disabled:opacity-50 whitespace-nowrap"
           >
-            {saving ? 'جاري الحفظ...' : `حفظ الفاتورة · ${formatOMR(computed.grandTotal)}`}
+            {saving ? 'جاري الحفظ...' : `حفظ ومعاينة · ${formatOMR(computed.grandTotal)}`}
           </button>
           <button
             type="button"
-            onClick={() => setPrintPreviewOpen(true)}
-            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-extrabold text-emerald-900"
+            disabled={saving}
+            onClick={() => handleSaveInvoice(true, false)}
+            className="min-h-[44px] inline-flex items-center justify-center rounded-xl border border-slate-300 bg-slate-100 px-2.5 text-xs font-extrabold text-slate-800 whitespace-nowrap disabled:opacity-50"
+          >
+            حفظ
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenSalesPreview}
+            className="min-h-[44px] inline-flex items-center justify-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-extrabold text-emerald-900 whitespace-nowrap"
           >
             <Printer className="h-4 w-4 text-emerald-700" />
-            طباعة
+            معاينة
           </button>
           {activeInvoiceId && canDelete && (
             <button

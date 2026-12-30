@@ -186,6 +186,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
   const [searchInvoiceQuery, setSearchInvoiceQuery] = useState('');
   const [moreRowModalOpen, setMoreRowModalOpen] = useState(false);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [lastSavedPurchaseInvoice, setLastSavedPurchaseInvoice] = useState<Invoice | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // Refs for keyboard focus
@@ -563,7 +564,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
 
   // Save current purchase invoice to Firestore (F12)
   const handleSaveInvoice = useCallback(
-    async (startNewAfter = false) => {
+    async (startNewAfter = false, openPreviewAfter = false) => {
       if (rows.length === 0) {
         onNotify('أضف صنفاً واحداً على الأقل قبل حفظ فاتورة الشراء.', 'warning');
         searchInputRef.current?.focus();
@@ -655,8 +656,46 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
           });
         }
 
+        setLastSavedPurchaseInvoice({
+          id: existingPurchase?.id || `pur-saved-${Date.now()}`,
+          invoiceCode: safePurchaseCode,
+          linkedType: 'none',
+          linkedId: '',
+          linkedCode: '',
+          customerName: supObj?.name || cleanSupplier,
+          customerPhone: supObj?.phone || existingPurchase?.supplierPhone || '',
+          items: purchaseItems.map((it) => ({
+            ...(it.productId ? { productId: it.productId } : {}),
+            description: `${it.name}${it.unit && it.unit !== 'قطعة' ? ` (${it.unit})` : ''}`,
+            qty: it.qty,
+            unitPrice: it.unitCost,
+            unitCost: it.unitCost,
+          })),
+          subtotal: computed.totalNet,
+          discount: round3(computed.sumRowDisc + computed.invDiscAmt),
+          taxPercent: computed.globalVatPct,
+          taxAmount: computed.totalVat,
+          totalAmount: computed.grandTotal,
+          paymentMethod:
+            paymentChoice === 'credit' ? 'cod' : resolvedTreasury === 'cash' ? 'cash' : 'transfer',
+          paymentAccount: resolvedTreasury,
+          templateId: 'classic_blue',
+          status: paymentChoice === 'credit' ? 'issued' : 'paid',
+          warrantyPeriod: '',
+          notes: finalNotes,
+          staffSignature: approvedStaffSignature || undefined,
+          staffSignedName: actorName || 'إدارة المشتريات',
+          createdBy: actorId,
+          createdByName: actorName || 'إدارة المشتريات',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+
         if (startNewAfter) {
           handleNewInvoice();
+        }
+        if (openPreviewAfter) {
+          setPrintPreviewOpen(true);
         }
       } catch (err) {
         console.error('Sahl purchase save error:', err);
@@ -791,9 +830,21 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     onNotify,
   ]);
 
+  const handleOpenPurchasePreview = useCallback(() => {
+    if (rows.length === 0 && !lastSavedPurchaseInvoice) {
+      onNotify('أضف صنفاً واحداً على الأقل لمعاينة فاتورة الشراء قبل الطباعة.', 'warning');
+      searchInputRef.current?.focus();
+      return;
+    }
+    setPrintPreviewOpen(true);
+  }, [rows.length, lastSavedPurchaseInvoice, onNotify]);
+
   // Build printable Invoice payload so Purchase uses ALL 10 official designs identically to Sales
   const printablePurchaseAsInvoice = useMemo<Invoice | null>(() => {
     if (!printPreviewOpen) return null;
+    if (rows.length === 0 && lastSavedPurchaseInvoice) {
+      return lastSavedPurchaseInvoice;
+    }
     const supObj =
       suppliers.find((s) => s.id === supplierId) ||
       suppliers.find((s) => s.name.trim() === supplierName.trim());
@@ -810,7 +861,8 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
                 : r.price,
             unitCost: r.price,
           }))
-        : [{ description: 'بنود فاتورة مشتريات', qty: 1, unitPrice: 0 }];
+        : [];
+    if (printItems.length === 0) return null;
 
     return {
       id: activePurchaseId || `pur-preview-${Date.now()}`,
@@ -857,6 +909,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     approvedStaffSignature,
     actorName,
     actorId,
+    lastSavedPurchaseInvoice,
   ]);
 
   const dateStr = `${nowClock.getFullYear()}/${pad2(nowClock.getMonth() + 1)}/${pad2(nowClock.getDate())}`;
@@ -1089,12 +1142,51 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
   return (
     <div
       dir="rtl"
-      className="h-[calc(100vh-134px)] min-h-[600px] w-full overflow-hidden flex flex-col rounded-xl border border-rose-200/90 border-t-4 border-t-rose-700 bg-slate-100 text-slate-900 shadow-sm"
+      className="lg:h-[calc(100vh-134px)] lg:min-h-[600px] w-full overflow-hidden flex flex-col rounded-xl border border-rose-200/90 border-t-4 border-t-rose-700 bg-slate-100 text-slate-900 shadow-sm"
     >
+      {/* MOBILE COMPACT HEADER (< lg) */}
+      <div className="lg:hidden flex items-center justify-between gap-2 bg-white border-b border-rose-200 px-3 py-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-extrabold text-rose-800 shrink-0">
+            {activePurchaseId ? 'تعديل' : 'شراء'}
+          </span>
+          <span className="text-slate-300">·</span>
+          <input
+            type="text"
+            dir="ltr"
+            value={purchaseCode}
+            onChange={(e) => setPurchaseCode(e.target.value)}
+            aria-label="رقم فاتورة المشتريات"
+            className="w-24 bg-transparent font-mono text-xs font-extrabold text-slate-900 border-b border-dashed border-rose-300 focus:border-rose-700 focus:outline-none"
+          />
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-sm font-black text-rose-900 tabular-nums ml-1">
+            {formatOMR(computed.grandTotal)}
+          </span>
+          <button
+            type="button"
+            title="بحث فواتير الشراء"
+            onClick={() => setSearchInvoiceModalOpen(true)}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700"
+          >
+            <Search className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            title="فاتورة شراء جديدة"
+            onClick={handleNewInvoice}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700"
+          >
+            <FilePlus2 className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
       {/* MAIN 3-COLUMN WORKSPACE */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* 1. RIGHT NARROW COLUMN: Main Purchase Invoice Actions */}
-        <aside className="w-[158px] shrink-0 bg-white border-l border-slate-300 flex flex-col justify-between p-2 gap-2 overflow-y-auto">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row lg:overflow-hidden">
+        {/* 1. RIGHT NARROW COLUMN: Main Purchase Invoice Actions (Desktop lg+ only) */}
+        <aside className="hidden lg:flex w-[158px] shrink-0 bg-white border-l border-slate-300 flex-col justify-between p-2 gap-2 overflow-y-auto">
           <div className="space-y-1.5">
             {/* Clean Invoice Type Header */}
             <div className="rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1.5 text-center">
@@ -1116,14 +1208,14 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
               <span className="mt-0.5 block text-[10px] font-mono text-rose-100">(F12)</span>
             </button>
 
-            {/* Clean Print (F4) */}
+            {/* Clean Print Preview (F4) */}
             <button
               type="button"
-              onClick={() => setPrintPreviewOpen(true)}
+              onClick={handleOpenPurchasePreview}
               className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg border border-rose-300 bg-rose-50/70 px-2 py-1 text-[11.5px] font-extrabold text-rose-900 hover:bg-rose-100 transition-colors"
             >
               <Printer className="h-3.5 w-3.5 text-rose-700" />
-              طباعة <span className="font-mono text-[10px] text-rose-600">(F4)</span>
+              معاينة وطباعة <span className="font-mono text-[10px] text-rose-600">(F4)</span>
             </button>
 
             {/* Delete Saved Invoice */}
@@ -1584,8 +1676,8 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
           </div>
         </main>
 
-        {/* 3. LEFT NARROW COLUMN: Selected Row Actions + Up/Down Arrows */}
-        <aside className="w-[98px] shrink-0 bg-white border-r border-slate-300 flex flex-col justify-between p-1.5 gap-1.5">
+        {/* 3. LEFT NARROW COLUMN: Selected Row Actions + Up/Down Arrows (Desktop lg+ only) */}
+        <aside className="hidden lg:flex w-[98px] shrink-0 bg-white border-r border-slate-300 flex-col justify-between p-1.5 gap-1.5">
           <div className="space-y-1.5">
             <p className="text-[11px] font-extrabold text-slate-600 text-center pb-1 border-b border-slate-200">
               الصنف المحدد
@@ -1673,8 +1765,38 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
         </aside>
       </div>
 
-      {/* SINGLE CLEAN BOTTOM BAR: Final Calculations */}
-      <section className="shrink-0 bg-white border-t border-slate-300 px-2.5 py-1.5 flex flex-wrap items-center gap-2 text-xs">
+      {/* MOBILE PRIMARY ACTION BAR (< lg) */}
+      <section className="lg:hidden bg-white border-t border-slate-200 p-2.5">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={saving || (!activePurchaseId && !allowPurNew) || (Boolean(activePurchaseId) && !allowPurEdit)}
+            onClick={() => handleSaveInvoice(true, true)}
+            className="flex-1 min-h-[44px] rounded-xl bg-rose-700 px-3 py-2 text-xs sm:text-sm font-extrabold text-white hover:bg-rose-800 active:scale-[0.99] shadow-xs disabled:opacity-50 whitespace-nowrap"
+          >
+            {saving ? 'جاري الحفظ...' : `حفظ ومعاينة · ${formatOMR(computed.grandTotal)}`}
+          </button>
+          <button
+            type="button"
+            disabled={saving || (!activePurchaseId && !allowPurNew) || (Boolean(activePurchaseId) && !allowPurEdit)}
+            onClick={() => handleSaveInvoice(true, false)}
+            className="min-h-[44px] inline-flex items-center justify-center rounded-xl border border-slate-300 bg-slate-100 px-2.5 text-xs font-extrabold text-slate-800 whitespace-nowrap disabled:opacity-50"
+          >
+            حفظ
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenPurchasePreview}
+            className="min-h-[44px] inline-flex items-center justify-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 text-xs font-extrabold text-rose-900 whitespace-nowrap"
+          >
+            <Printer className="h-4 w-4 text-rose-700" />
+            معاينة
+          </button>
+        </div>
+      </section>
+
+      {/* SINGLE CLEAN BOTTOM BAR: Final Calculations (Desktop lg+ only) */}
+      <section className="hidden lg:flex shrink-0 bg-white border-t border-slate-300 px-2.5 py-1.5 flex-wrap items-center gap-2 text-xs">
 
         <div className="flex items-center gap-1">
           <label className="font-bold text-slate-600">إضافة:</label>

@@ -134,6 +134,18 @@ input[role="combobox"] {
   }
 }
 
+/* Mobile Focus Mode: hide outer app top header & bottom tab bar during invoice / quotation / voucher entry */
+@media (max-width: 1023px) {
+  body.mobile-doc-focus .app-global-header,
+  body.mobile-doc-focus .app-mobile-bottom-nav {
+    display: none !important;
+  }
+
+  body.mobile-doc-focus main {
+    padding-bottom: 0.5rem !important;
+  }
+}
+
 /* Standardized A4 Sheet Preview & Print Geometry (210mm × 297mm) */
 .a4-sheet {
   width: 100%;
@@ -161,8 +173,10 @@ input[role="combobox"] {
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
+    color: #0f172a !important;
     font-size: 12px !important;
     overflow: visible !important;
+    overflow-x: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -190,7 +204,9 @@ input[role="combobox"] {
 
   .print-modal-backdrop,
   .print-modal-card,
-  .print-paper-tray {
+  .print-paper-tray,
+  .a4-preview-scale-outer,
+  .a4-preview-scale-inner {
     position: static !important;
     inset: auto !important;
     display: block !important;
@@ -203,6 +219,8 @@ input[role="combobox"] {
     padding: 0 !important;
     overflow: visible !important;
     background: #ffffff !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
@@ -227,25 +245,55 @@ input[role="combobox"] {
     padding: 4mm 5mm !important;
     box-sizing: border-box !important;
     background: #ffffff !important;
+    color: #0f172a !important;
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
     display: block !important;
+    overflow: visible !important;
+    transform: none !important;
+  }
+
+  /* Critical iOS Safari WebKit print fix:
+     Prevent outer flex-col wrappers and overflow-hidden table wrappers from collapsing/dropping
+     customer metadata or line-item tables during AirPrint / PDF rendering. */
+  #printable-invoice > div,
+  #printable-quotation > div,
+  #printable-receipt > div {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  #printable-invoice .overflow-hidden,
+  #printable-quotation .overflow-hidden,
+  #printable-receipt .overflow-hidden,
+  #printable-invoice .overflow-x-auto,
+  #printable-quotation .overflow-x-auto,
+  #printable-receipt .overflow-x-auto {
     overflow: visible !important;
   }
 
   #printable-invoice table,
   #printable-quotation table,
   #printable-receipt table {
+    display: table !important;
     width: 100% !important;
     max-width: 100% !important;
     table-layout: auto !important;
+    border-collapse: collapse !important;
   }
 
   #printable-invoice thead,
   #printable-quotation thead,
   #printable-receipt thead {
-    display: table-header-group;
+    display: table-header-group !important;
+  }
+
+  #printable-invoice tbody,
+  #printable-quotation tbody,
+  #printable-receipt tbody {
+    display: table-row-group !important;
   }
 
   #printable-invoice tr,
@@ -254,5 +302,21 @@ input[role="combobox"] {
   .print-avoid-break {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
+  }
+
+  #printable-invoice tr,
+  #printable-quotation tr,
+  #printable-receipt tr {
+    display: table-row !important;
+  }
+
+  #printable-invoice th,
+  #printable-invoice td,
+  #printable-quotation th,
+  #printable-quotation td,
+  #printable-receipt th,
+  #printable-receipt td {
+    display: table-cell !important;
+    visibility: visible !important;
   }
 }

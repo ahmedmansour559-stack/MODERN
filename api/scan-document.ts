@@ -63,7 +63,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey });
+    const isVertexExpressKey = apiKey.startsWith('AQ.');
+    const ai = new GoogleGenAI(isVertexExpressKey ? { vertexai: true, apiKey } : { apiKey });
 
     if (mode === 'purchase') {
       const prompt = [

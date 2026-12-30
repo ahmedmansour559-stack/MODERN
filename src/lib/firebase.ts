@@ -1,16 +1,18 @@
 import { deleteApp, initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  browserPopupRedirectResolver,
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
   inMemoryPersistence,
   linkWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
-  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -85,14 +87,21 @@ function createDb() {
   }
 }
 export const db = createDb();
-export const auth = getAuth(app);
 
-// Ensure iPhone Safari & private-browsing environments never hang on auth storage
-setPersistence(auth, browserLocalPersistence).catch(() => {
-  setPersistence(auth, inMemoryPersistence).catch(() => {
-    // ignore
-  });
-});
+// Use initializeAuth with deterministic persistence order so iPhone Safari, iOS PWA,
+// and Android Chrome never hit the getAuth() vs setPersistence() race condition that
+// drops sessions to inMemoryPersistence or wipes login state on page refresh.
+function createAuth() {
+  try {
+    return initializeAuth(app, {
+      persistence: [browserLocalPersistence, indexedDBLocalPersistence, inMemoryPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    return getAuth(app);
+  }
+}
+export const auth = createAuth();
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });

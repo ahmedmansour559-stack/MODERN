@@ -34,6 +34,7 @@ import {
   Info,
   KeyRound,
   Laptop,
+  Loader2,
   LogIn,
   LogOut,
   Mail,
@@ -149,14 +150,75 @@ function isInternalStaffEmail(email?: string | null): boolean {
   return Boolean(email && email.trim().toLowerCase().endsWith('@mtc-salalah.com'));
 }
 
+const SESSION_LAST_VIEW_KEY = 'mtc_last_view_v1';
+const SESSION_DASHBOARD_UID_KEY = 'mtc_dashboard_uid_v1';
+const SESSION_CACHED_PROFILE_KEY = 'mtc_cached_profile_v1';
+
+interface CachedSessionProfile {
+  uid: string;
+  profile: UserProfile | null;
+  permissions: UserPermissions;
+  accountActive: boolean;
+}
+
+function readCachedSessionProfile(uid: string): CachedSessionProfile | null {
+  try {
+    const raw = localStorage.getItem(SESSION_CACHED_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedSessionProfile;
+    if (parsed && parsed.uid === uid) return parsed;
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedSessionProfile(entry: CachedSessionProfile | null) {
+  try {
+    if (!entry) {
+      localStorage.removeItem(SESSION_CACHED_PROFILE_KEY);
+    } else {
+      localStorage.setItem(SESSION_CACHED_PROFILE_KEY, JSON.stringify(entry));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearPersistedSessionState() {
+  try {
+    localStorage.removeItem(SESSION_LAST_VIEW_KEY);
+    localStorage.removeItem(SESSION_DASHBOARD_UID_KEY);
+    localStorage.removeItem(SESSION_CACHED_PROFILE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function App() {
   const { lang, toggleLang, t } = useLang();
-  const [view, setView] = useState<AppView>('home');
+  const [view, setView] = useState<AppView>(() => {
+    try {
+      const saved = localStorage.getItem(SESSION_LAST_VIEW_KEY) as AppView | null;
+      if (saved === 'home' || saved === 'store' || saved === 'maintenance' || saved === 'tracking' || saved === 'admin') {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'home';
+  });
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalPurpose, setAuthModalPurpose] = useState<AuthPortalPurpose>('customer');
-  const [dashboardUnlocked, setDashboardUnlocked] = useState(false);
+  const [dashboardUnlocked, setDashboardUnlocked] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem(SESSION_DASHBOARD_UID_KEY));
+    } catch {
+      return false;
+    }
+  });
   const [profileSyncedUid, setProfileSyncedUid] = useState<string | null>(null);
   const [pendingDashboardAuth, setPendingDashboardAuth] = useState<{
     uid: string;
@@ -253,6 +315,29 @@ export default function App() {
     }
   }, [cart]);
 
+  // Persist current view across page refreshes (especially on mobile Safari / Android Chrome / PWA)
+  useEffect(() => {
+    try {
+      localStorage.setItem(SESSION_LAST_VIEW_KEY, view);
+    } catch {
+      // ignore storage errors
+    }
+  }, [view]);
+
+  // Persist unlocked dashboard session for the signed-in user so refreshing never boots them out
+  useEffect(() => {
+    if (!authReady) return;
+    try {
+      if (dashboardUnlocked && user) {
+        localStorage.setItem(SESSION_DASHBOARD_UID_KEY, user.uid);
+      } else if (!user) {
+        localStorage.removeItem(SESSION_DASHBOARD_UID_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [dashboardUnlocked, user, authReady]);
+
   // Boot connectivity check + redirect auth result + Auth state + /users profile sync
   useEffect(() => {
     testConnection();
@@ -279,6 +364,8 @@ export default function App() {
         setProfileSyncedUid(null);
         setDashboardUnlocked(false);
         setPendingDashboardAuth(null);
+        clearPersistedSessionState();
+        setView((prev) => (prev === 'admin' ? 'home' : prev));
         setAuthReady(true);
         return;
       }
@@ -286,11 +373,38 @@ export default function App() {
       const isOwner = currentUser.emailVerified && isOwnerEmail(currentUser.email);
       const isTrustedForStaff =
         currentUser.emailVerified || isInternalStaffEmail(currentUser.email);
+      const cachedSession = readCachedSessionProfile(currentUser.uid);
+      let persistedAdminUid: string | null = null;
+      try {
+        persistedAdminUid = localStorage.getItem(SESSION_DASHBOARD_UID_KEY);
+      } catch {
+        persistedAdminUid = null;
+      }
 
       if (isOwner) {
         setPermissions(ROLE_PRESET_PERMISSIONS.admin);
         setAccountActive(true);
+        if (cachedSession?.profile) {
+          setCurrentUserProfile(cachedSession.profile);
+        }
+        if (persistedAdminUid === currentUser.uid) {
+          setDashboardUnlocked(true);
+        }
         setProfileSyncedUid(currentUser.uid);
+        setAuthReady(true);
+      } else if (cachedSession) {
+        // Restore cached profile & permissions immediately on refresh so mobile users
+        // stay seamlessly inside the Dashboard while Firestore re-verifies in background.
+        setCurrentUserProfile(cachedSession.profile);
+        setAccountActive(cachedSession.accountActive);
+        setPermissions(cachedSession.permissions);
+        if (
+          persistedAdminUid === currentUser.uid &&
+          cachedSession.accountActive &&
+          hasAnyStaffPermission(cachedSession.permissions)
+        ) {
+          setDashboardUnlocked(true);
+        }
         setAuthReady(true);
       } else {
         // Clear previous user's permissions immediately so admin listeners never fire with stale state on account switch
@@ -379,7 +493,8 @@ export default function App() {
             }
           } else {
             const data = snap.data() as Omit<UserProfile, 'id'>;
-            setCurrentUserProfile({ id: snap.id, ...data });
+            const resolvedProfile: UserProfile = { id: snap.id, ...data };
+            setCurrentUserProfile(resolvedProfile);
 
             if (!isOwner) {
               const isDefaultCustomer =
@@ -412,40 +527,74 @@ export default function App() {
                   mergeUpdates.maxPrintCount = inviteData.maxPrintCount;
                 }
                 await updateDoc(userRef, mergeUpdates);
-                setCurrentUserProfile({
+                const mergedProfile = {
                   id: snap.id,
                   ...data,
                   ...(mergeUpdates as Partial<UserProfile>),
-                });
-                setAccountActive(inviteData.active !== false);
-                setPermissions(
-                  inviteData.active !== false
+                };
+                const nextActive = inviteData.active !== false;
+                const nextPerms =
+                  nextActive
                     ? inviteData.role === 'admin'
                       ? ROLE_PRESET_PERMISSIONS.admin
                       : { ...EMPTY_PERMISSIONS, ...(inviteData.permissions || {}) }
-                    : EMPTY_PERMISSIONS,
-                );
+                    : EMPTY_PERMISSIONS;
+                setCurrentUserProfile(mergedProfile);
+                setAccountActive(nextActive);
+                setPermissions(nextPerms);
+                writeCachedSessionProfile({
+                  uid: currentUser.uid,
+                  profile: mergedProfile,
+                  permissions: nextPerms,
+                  accountActive: nextActive,
+                });
+                if (
+                  persistedAdminUid === currentUser.uid &&
+                  nextActive &&
+                  hasAnyStaffPermission(nextPerms)
+                ) {
+                  setDashboardUnlocked(true);
+                }
               } else {
                 const isProvisionedStaff =
                   data.active !== false &&
                   (data.role !== 'customer' ||
                     hasAnyStaffPermission(data.permissions || EMPTY_PERMISSIONS));
-                setAccountActive(data.active !== false);
-                if ((isTrustedForStaff || isProvisionedStaff) && data.active !== false) {
-                  setPermissions(
-                    data.role === 'admin'
+                const nextActive = data.active !== false;
+                const nextPerms =
+                  (isTrustedForStaff || isProvisionedStaff) && nextActive
+                    ? data.role === 'admin'
                       ? ROLE_PRESET_PERMISSIONS.admin
-                      : { ...EMPTY_PERMISSIONS, ...(data.permissions || {}) },
-                  );
-                } else {
-                  setPermissions(EMPTY_PERMISSIONS);
+                      : { ...EMPTY_PERMISSIONS, ...(data.permissions || {}) }
+                    : EMPTY_PERMISSIONS;
+                setAccountActive(nextActive);
+                setPermissions(nextPerms);
+                writeCachedSessionProfile({
+                  uid: currentUser.uid,
+                  profile: resolvedProfile,
+                  permissions: nextPerms,
+                  accountActive: nextActive,
+                });
+                if (
+                  persistedAdminUid === currentUser.uid &&
+                  nextActive &&
+                  hasAnyStaffPermission(nextPerms)
+                ) {
+                  setDashboardUnlocked(true);
                 }
               }
+            } else {
+              writeCachedSessionProfile({
+                uid: currentUser.uid,
+                profile: resolvedProfile,
+                permissions: ROLE_PRESET_PERMISSIONS.admin,
+                accountActive: true,
+              });
             }
           }
         } catch (err) {
           if (isOfflineError(err)) {
-            if (attempt < 1) {
+            if (attempt < 2) {
               await new Promise((res) => window.setTimeout(res, 1500));
               if (auth.currentUser?.uid === currentUser.uid) {
                 return syncProfile(attempt + 1);
@@ -454,7 +603,8 @@ export default function App() {
           } else {
             console.error('Profile sync error:', err);
           }
-          if (!isOwner) {
+          // Preserve cached permissions on transient mobile refresh errors instead of logging staff out
+          if (!isOwner && !cachedSession) {
             setPermissions(EMPTY_PERMISSIONS);
           }
         } finally {
@@ -560,6 +710,28 @@ export default function App() {
     );
     return () => unsubProfile();
   }, [authReady, user]);
+
+  // Keep dashboard unlocked seamlessly on refresh for already-authenticated owner/staff
+  useEffect(() => {
+    if (!authReady || pendingDashboardAuth) return;
+    if (view !== 'admin') return;
+    if (!user) {
+      setView('home');
+      return;
+    }
+    if (canAccessAdmin && !dashboardUnlocked) {
+      setDashboardUnlocked(true);
+      return;
+    }
+    if (
+      !canAccessAdmin &&
+      profileSyncedUid === user.uid &&
+      !isOwnerEmail(user.email)
+    ) {
+      setDashboardUnlocked(false);
+      setView('home');
+    }
+  }, [authReady, pendingDashboardAuth, view, user, canAccessAdmin, dashboardUnlocked, profileSyncedUid]);
 
   // Complete role-gated Dashboard unlock after Firestore profile & permissions finish syncing
   useEffect(() => {
@@ -1462,6 +1634,7 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    clearPersistedSessionState();
     await signOutUser();
     setPermissions(EMPTY_PERMISSIONS);
     setCurrentUserProfile(null);
@@ -4169,7 +4342,16 @@ export default function App() {
           </div>
         )}
 
-        {view === 'admin' && user && !user.emailVerified && isOwnerEmail(user.email) && (
+        {view === 'admin' && !authReady && (
+          <div className="flex min-h-[55vh] flex-col items-center justify-center gap-3 text-slate-500">
+            <Loader2 className="h-7 w-7 animate-spin text-sky-600" />
+            <p className="text-sm font-semibold">
+              {t('جاري استعادة جلستك...', 'Restoring your session...')}
+            </p>
+          </div>
+        )}
+
+        {view === 'admin' && authReady && user && !user.emailVerified && isOwnerEmail(user.email) && (
           <section className="mx-auto max-w-lg px-4 sm:px-6 py-16 text-center">
             <div className="rounded-3xl bg-white border border-amber-200 p-8 shadow-sm space-y-4">
               <MailCheck className="mx-auto h-10 w-10 text-amber-600" />

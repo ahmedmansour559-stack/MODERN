@@ -1131,8 +1131,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     ? 'sales'
     : allowedTabIds[0] || 'tickets';
 
-  const [tab, setTab] = useState<AdminTab>(defaultTab);
-  const [openTabs, setOpenTabs] = useState<AdminTab[]>([defaultTab]);
+  const [tab, setTab] = useState<AdminTab>(() => {
+    try {
+      const saved = localStorage.getItem('mtc_admin_last_tab_v1') as AdminTab | null;
+      if (saved && allowedTabIds.includes(saved)) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return defaultTab;
+  });
+  const [openTabs, setOpenTabs] = useState<AdminTab[]>(() => {
+    try {
+      const saved = localStorage.getItem('mtc_admin_last_tab_v1') as AdminTab | null;
+      if (saved && allowedTabIds.includes(saved)) return [saved];
+    } catch {
+      // ignore storage errors
+    }
+    return [defaultTab];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('mtc_admin_last_tab_v1', tab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [tab]);
   const [tabRefreshKeys, setTabRefreshKeys] = useState<Record<string, number>>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [receiptTicket, setReceiptTicket] = useState<MaintenanceTicket | null>(null);

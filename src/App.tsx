@@ -60,6 +60,10 @@ import {
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })),
 );
+const PublicSignPage = lazy(() =>
+  import('./components/PublicSignPage').then((m) => ({ default: m.PublicSignPage })),
+);
+import { parseRemoteSignFromLocation, type RemoteSignPayload } from './lib/remoteSignLink';
 import { AuthModal, type AuthPortalPurpose } from './components/AuthModal';
 import { CartDrawer, type CheckoutPaymentMethod } from './components/CartDrawer';
 import { FeedbackSection } from './components/FeedbackSection';
@@ -3708,6 +3712,34 @@ export default function App() {
       icon: <CheckCircle2 className="h-4 w-4 text-teal-200 shrink-0" />,
     },
   };
+
+  const [remoteSignPayload, setRemoteSignPayload] = useState<RemoteSignPayload | null>(() =>
+    parseRemoteSignFromLocation(),
+  );
+
+  if (remoteSignPayload) {
+    return (
+      <Suspense
+        fallback={
+          <div dir="rtl" className="min-h-screen flex items-center justify-center bg-slate-100 text-sm font-bold text-slate-600">
+            جارٍ فتح صفحة التوقيع الإلكتروني...
+          </div>
+        }
+      >
+        <PublicSignPage
+          data={remoteSignPayload}
+          onExitToStore={() => {
+            setRemoteSignPayload(null);
+            try {
+              window.history.replaceState({}, '', '/');
+            } catch {
+              // ignore
+            }
+          }}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#f4f8fd] text-slate-900 flex flex-col">

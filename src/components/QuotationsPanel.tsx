@@ -25,8 +25,9 @@ import { doc, getDoc } from 'firebase/firestore';
 import { SHOP_INFO } from '../data/catalog';
 import { exportTableToExcel } from '../lib/excelUtils';
 import { auth, db } from '../lib/firebase';
-import { sharePdfToWhatsApp } from '../lib/pdfShare';
+import { normalizeWaPhone, sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
+import { buildQuotationSignUrl } from '../lib/remoteSignLink';
 import { A4PreviewViewport } from './A4PreviewViewport';
 import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
 import {
@@ -794,9 +795,26 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     });
   };
 
+  const handleSendWhatsAppSignLink = (q: Quotation) => {
+    const signUrl = buildQuotationSignUrl(q);
+    const waPhone = normalizeWaPhone(q.customerPhone) || '96899500475';
+    const msg = [
+      `مرحباً ${q.customerName}،`,
+      `عرض سعر رقم ${q.quotationCode} من ${SHOP_INFO.fullTitle}`,
+      `الإجمالي: ${formatOMR(q.totalAmount)}`,
+      ``,
+      `لمراجعة العرض والتوقيع الإلكتروني بالموافقة اضغط الرابط:`,
+      signUrl,
+    ].join('\n');
+    const waUrl = `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+    onToast('تم فتح واتساب برابط التوقيع الإلكتروني لعرض السعر.', 'success');
+  };
+
   const handleSharePdf = async (q: Quotation) => {
     setSharingPdf(true);
     try {
+      const signUrl = buildQuotationSignUrl(q);
       const itemsSummary = (q.items || [])
         .slice(0, 12)
         .map((it) => `• ${it.description} (${it.qty} × ${formatOMR(it.unitPrice)})`)
@@ -806,6 +824,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
         `عرض سعر رقم ${q.quotationCode} من ${SHOP_INFO.fullTitle}`,
         itemsSummary,
         `الإجمالي: ${formatOMR(q.totalAmount)}`,
+        `للتوقيع الإلكتروني والموافقة على العرض:\n${signUrl}`,
       ]
         .filter(Boolean)
         .join('\n');
@@ -1974,6 +1993,15 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                         توقيع العميل
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => handleSendWhatsAppSignLink(previewQuotation)}
+                      title="إرسال رابط التوقيع الإلكتروني للعميل عبر واتساب"
+                      className="inline-flex items-center justify-center gap-1 rounded-xl border border-emerald-400 bg-emerald-50 px-2.5 py-1.5 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100 min-h-[36px]"
+                    >
+                      <PenLine className="h-3.5 w-3.5 text-emerald-700" />
+                      رابط توقيع واتساب
+                    </button>
                     <button
                       type="button"
                       disabled={sharingPdf}

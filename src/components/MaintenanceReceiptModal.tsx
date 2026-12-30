@@ -11,8 +11,9 @@ import {
   X,
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
-import { sharePdfToWhatsApp } from '../lib/pdfShare';
+import { normalizeWaPhone, sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
+import { buildTicketSignUrl } from '../lib/remoteSignLink';
 import {
   formatOMR,
   formatShortDate,
@@ -151,13 +152,32 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
 
   const allowStaffSigning = viewerRole === 'admin' && canStaffSign && Boolean(onStaffSign);
 
+  const handleSendWhatsAppSignLink = () => {
+    const signUrl = buildTicketSignUrl(ticket);
+    const waPhone = normalizeWaPhone(ticket.customerPhone) || '96899500475';
+    const msg = [
+      `مرحباً ${ticket.customerName}،`,
+      `مرفق رابط المراجعة والتوقيع الإلكتروني على إيصال الصيانة رقم ${ticket.ticketCode} (${ticket.deviceType} ${ticket.deviceBrand}) من ${SHOP_INFO.fullTitle}:`,
+      ticket.quoteAmount > 0 ? `التكلفة المقدّرة: ${formatOMR(ticket.quoteAmount)}` : '',
+      ``,
+      `اضغط الرابط للتوقيع الإلكتروني وإرساله للمركز مباشرة:`,
+      signUrl,
+    ]
+      .filter((line) => line !== undefined && line !== null)
+      .join('\n');
+    const waUrl = `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+    onToast?.('تم فتح واتساب برابط التوقيع الإلكتروني للعميل.', 'success');
+  };
+
   const handleSharePdfWhatsApp = async () => {
     setSharingPdf(true);
     try {
+      const signUrl = buildTicketSignUrl(ticket);
       const caption =
         viewerRole === 'customer'
           ? `إيصال صيانة رقم ${ticket.ticketCode} — ${SHOP_INFO.fullTitle}`
-          : `إيصال استلام وعرض سعر صيانة رقم ${ticket.ticketCode} للعميل ${ticket.customerName} — ${SHOP_INFO.fullTitle}`;
+          : `إيصال استلام وعرض سعر صيانة رقم ${ticket.ticketCode} للعميل ${ticket.customerName} — ${SHOP_INFO.fullTitle}\nللتوقيع الإلكتروني على الإيصال اضغط الرابط:\n${signUrl}`;
       await sharePdfToWhatsApp({
         elementId: 'printable-receipt',
         fileName: `Receipt-${ticket.ticketCode}.pdf`,
@@ -376,6 +396,17 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
               >
                 <PenLine className="h-4 w-4" />
                 {effectiveStaffSignature ? 'تحديث توقيع الفني' : 'توقيع الفني'}
+              </button>
+            )}
+            {viewerRole === 'admin' && (
+              <button
+                type="button"
+                onClick={handleSendWhatsAppSignLink}
+                title="إرسال رسالة واتساب للعميل تحتوي على رابط مباشر للتوقيع الإلكتروني"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400 bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100 min-h-[38px]"
+              >
+                <PenLine className="h-3.5 w-3.5 text-emerald-700" />
+                رابط توقيع واتساب
               </button>
             )}
             <button

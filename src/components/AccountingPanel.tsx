@@ -39,6 +39,8 @@ import {
 } from './ExcelImportModal';
 import { SearchableEntitySelect, type EntityOption } from './SearchableEntitySelect';
 import { VoucherPrintModal, type PrintableVoucher } from './VoucherPrintModal';
+import { CameraScanButton } from './CameraScanButton';
+import type { ScannedExpenseResult } from '../lib/documentScanner';
 import {
   formatOMR,
   formatShortDate,
@@ -1915,7 +1917,41 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     <Coins className="h-4 w-4 text-rose-700" />
                     تسجيل سند صرف / مصروف أو سداد دين مورد (يُخصم تلقائياً من الرصيد المحدد)
                   </h4>
-                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900 cursor-pointer select-none">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CameraScanButton
+                      mode="expense"
+                      compact
+                      label="تصوير فاتورة مصروف"
+                      onScannedExpense={(data: ScannedExpenseResult) => {
+                        if (data.title) setExpTitle(data.title.trim().slice(0, 140));
+                        if (typeof data.amount === 'number' && data.amount > 0) {
+                          setExpAmount(String(Number(data.amount.toFixed(3))));
+                        }
+                        if (data.category) {
+                          const matchedCat = allExpenseCategories.find(
+                            (c) => c.trim() === data.category.trim(),
+                          );
+                          if (matchedCat) setExpCategory(matchedCat);
+                        }
+                        if (data.supplierName) {
+                          const matchedSup = suppliers.find((s) =>
+                            smartMatch(data.supplierName || '', s.name, s.company, s.phone),
+                          );
+                          if (matchedSup) {
+                            setExpIsSupplierPayment(true);
+                            setExpSupplierId(matchedSup.id);
+                            setExpSupplierName(matchedSup.name);
+                          }
+                        }
+                        if (data.notes) setExpNotes(data.notes.trim().slice(0, 280));
+                        onToast(
+                          `تم قراءة إيصال المصروف بالكاميرا (${data.title || 'مصروف'} — ${formatOMR(data.amount || 0)}) — راجع البيانات ثم اضغط حفظ.`,
+                          'success',
+                        );
+                      }}
+                      onNotify={onToast}
+                    />
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900 cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={expIsSupplierPayment}
@@ -1931,6 +1967,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     />
                     تفعيل سداد دين مورد
                   </label>
+                  </div>
                 </div>
 
                 {/* Row 1: Expense Category (+ inline Add New Category below it) BESIDE Supplier Debt Payment selector */}

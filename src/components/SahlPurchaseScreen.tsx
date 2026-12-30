@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { buildSearchIndex, filterSearchIndex, generateSmartProductCode, smartMatch } from '../lib/smartSearch';
+import type { ScannedPurchaseResult } from '../lib/documentScanner';
+import { CameraScanButton } from './CameraScanButton';
 import {
   formatOMR,
   generateCode,
@@ -739,6 +741,93 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     ],
   );
 
+  const handleApplyScannedPurchase = useCallback(
+    (data: ScannedPurchaseResult) => {
+      const scannedSup = (data.supplierName || '').trim();
+      if (scannedSup) {
+        const matchedSup =
+          suppliers.find((s) => s.name.trim().toLowerCase() === scannedSup.toLowerCase()) ||
+          suppliers.find((s) => smartMatch(scannedSup, s.name, s.company, s.phone));
+        if (matchedSup) {
+          setSupplierId(matchedSup.id);
+          setSupplierName(matchedSup.name);
+        } else {
+          setSupplierId('');
+          setSupplierName(scannedSup.slice(0, 100));
+        }
+      }
+      if (data.invoiceNumber && data.invoiceNumber.trim().length >= 3) {
+        setPurchaseCode(data.invoiceNumber.trim().slice(0, 24));
+      }
+      if (typeof data.taxPercent === 'number' && data.taxPercent > 0) {
+        setVatEnabled(true);
+        setVatPercent(String(Math.min(30, data.taxPercent)));
+      } else if (data.taxPercent === 0) {
+        setVatEnabled(false);
+      }
+      if (typeof data.taxInclusive === 'boolean') {
+        setTaxInclusive(data.taxInclusive);
+      }
+      if (typeof data.discount === 'number' && data.discount > 0) {
+        setInvoiceDiscountAmount(String(round3(data.discount)));
+      }
+      if (data.paymentType === 'credit' && allowPurCredit) {
+        setPaymentChoice('credit');
+      } else if (data.paymentType === 'bank' && allowPurCash) {
+        setPaymentChoice('bank_muscat');
+      } else if (allowPurCash) {
+        setPaymentChoice('cash');
+      }
+      if (data.notes) {
+        setNotes(data.notes.trim().slice(0, 300));
+      }
+
+      const rowVat =
+        typeof data.taxPercent === 'number' && data.taxPercent > 0
+          ? Math.min(30, data.taxPercent)
+          : vatEnabled
+            ? Number(vatPercent) || 0
+            : 0;
+
+      const scannedRows: SahlLineRow[] = (data.items || [])
+        .filter((it) => it && String(it.name || '').trim().length > 0)
+        .slice(0, 40)
+        .map((it) => {
+          const cleanName = String(it.name).trim().slice(0, 140);
+          const matchedProd =
+            products.find((p) => p.name.trim().toLowerCase() === cleanName.toLowerCase()) ||
+            products.find((p) => smartMatch(cleanName, p.name, p.brand));
+          const unitRaw = String(it.unit || '').trim();
+          const matchedUnit = UNIT_PRESETS.includes(unitRaw) ? unitRaw : 'قطعة';
+          return {
+            uid: makeUid(),
+            productId: matchedProd?.id || '',
+            sku: matchedProd
+              ? generateSmartProductCode(matchedProd.name, matchedProd.brand)
+              : generateSmartProductCode(cleanName),
+            name: matchedProd ? matchedProd.name : cleanName,
+            unit: matchedUnit,
+            available: matchedProd ? matchedProd.stockQty : 0,
+            qty: Math.max(1, Number(it.qty) || 1),
+            price: Math.max(0, round3(Number(it.unitCost) || 0)),
+            discount: Math.max(0, round3(Number(it.discount) || 0)),
+            taxPercent: rowVat,
+          };
+        });
+
+      if (scannedRows.length > 0) {
+        setRows(scannedRows);
+        setSelectedRowIdx(0);
+      }
+
+      onNotify(
+        `تم قراءة الفاتورة بالكاميرا بنجاح (${scannedRows.length} صنف${scannedSup ? ` — ${scannedSup}` : ''}) — راجع البيانات ثم اضغط حفظ.`,
+        'success',
+      );
+    },
+    [suppliers, products, vatEnabled, vatPercent, allowPurCash, allowPurCredit, onNotify],
+  );
+
   // Invoice Navigation (First, Prev, Next, Last)
   const currentPurchaseIdx = useMemo(
     () => (activePurchaseId ? purchases.findIndex((p) => p.id === activePurchaseId) : -1),
@@ -1177,9 +1266,16 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <span className="text-sm font-black text-rose-900 tabular-nums ml-1">
+          <span className="text-sm font-black text-rose-900 tabular-nums ml-0.5">
             {formatOMR(computed.grandTotal)}
           </span>
+          <CameraScanButton
+            mode="purchase"
+            compact
+            label="كاميرا"
+            onScannedPurchase={handleApplyScannedPurchase}
+            onNotify={onNotify}
+          />
           <button
             type="button"
             title="بحث فواتير الشراء"
@@ -1233,6 +1329,16 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
               <Printer className="h-3.5 w-3.5 text-rose-700" />
               معاينة وطباعة <span className="font-mono text-[10px] text-rose-600">(F4)</span>
             </button>
+
+            {/* AI Camera Invoice Scanner */}
+            <div className="w-full flex justify-center">
+              <CameraScanButton
+                mode="purchase"
+                label="تصوير فاتورة بالكاميرا"
+                onScannedPurchase={handleApplyScannedPurchase}
+                onNotify={onNotify}
+              />
+            </div>
 
             {/* Delete Saved Invoice */}
             {activePurchaseId && allowPurDelete && onDeletePurchase && (

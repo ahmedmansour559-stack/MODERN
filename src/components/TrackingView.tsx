@@ -234,31 +234,34 @@ export const TrackingView: React.FC<TrackingViewProps> = ({
                     <div className="border-t border-amber-200 bg-amber-50/90 px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <p className="text-xs font-semibold text-amber-950">
                         {canSignTicket
-                          ? 'عرض السعر جاهز — راجع الإيصال ووقّع إلكترونياً للموافقة وبدء الإصلاح.'
-                          : 'عرض السعر جاهز — بانتظار توقيع العميل صاحب التذكرة من حسابه.'}
+                          ? 'عرض السعر جاهز — يمكنك الموافقة مباشرة لبدء الإصلاح فوراً (التوقيع اختياري).'
+                          : 'عرض السعر جاهز — بانتظار موافقة العميل لبدء الإصلاح.'}
                       </p>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReceiptModal({
-                            ticketId: ticket.id,
-                            mode: canSignTicket ? 'sign' : 'view',
-                          })
-                        }
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-bold text-white hover:bg-amber-700 min-h-[38px] whitespace-nowrap"
-                      >
-                        {canSignTicket ? (
-                          <>
-                            <PenLine className="h-3.5 w-3.5" />
-                            عرض الإيصال والتوقيع
-                          </>
-                        ) : (
-                          <>
-                            <FileText className="h-3.5 w-3.5" />
-                            معاينة الإيصال وإرساله
-                          </>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canSignTicket && (
+                          <button
+                            type="button"
+                            onClick={() => onApproveQuote(ticket.id)}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 min-h-[38px] whitespace-nowrap"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            موافقة وبدء الإصلاح
+                          </button>
                         )}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReceiptModal({
+                              ticketId: ticket.id,
+                              mode: 'view',
+                            })
+                          }
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 min-h-[38px] whitespace-nowrap"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          معاينة الإيصال
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -357,19 +360,29 @@ export const TrackingView: React.FC<TrackingViewProps> = ({
                             )}
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
+                            {ticket.status === 'quoted' && canSignTicket && (
+                              <button
+                                type="button"
+                                onClick={() => onApproveQuote(ticket.id)}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 min-h-[44px] whitespace-nowrap"
+                              >
+                                <CheckCircle2 className="h-4 w-4" />
+                                موافقة على التسعيرة وبدء الإصلاح
+                              </button>
+                            )}
                             {ticket.status !== 'cancelled' && canSignTicket && (
                               <button
                                 type="button"
                                 onClick={() => setReceiptModal({ ticketId: ticket.id, mode: 'sign' })}
-                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-700 min-h-[44px] whitespace-nowrap"
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-sky-700 hover:bg-sky-50 min-h-[44px] whitespace-nowrap"
                               >
                                 <PenLine className="h-4 w-4" />
-                                {ticket.customerSignature ? 'تحديث توقيع العميل' : 'مراجعة الإيصال والتوقيع'}
+                                {ticket.customerSignature ? 'تحديث التوقيع (اختياري)' : 'إضافة توقيع (اختياري)'}
                               </button>
                             )}
                             {ticket.status === 'quoted' && !canSignTicket && (
                               <span className="text-[11px] font-semibold text-amber-800 px-1">
-                                بانتظار توقيع العميل من حسابه
+                                بانتظار موافقة العميل
                               </span>
                             )}
                             {ticket.status === 'ready' || ticket.status === 'delivered' ? (
@@ -445,7 +458,7 @@ export const TrackingView: React.FC<TrackingViewProps> = ({
                         />
                       </div>
 
-                      {isMine && ['received', 'quoted'].includes(ticket.status) && (
+                      {isMine && ['received', 'diagnosing', 'quoted'].includes(ticket.status) && (
                         <div className="flex justify-end">
                           <button
                             type="button"

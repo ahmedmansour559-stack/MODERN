@@ -1,9 +1,9 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", "Cairo", "IBM Plex Sans Arabic", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-formal: "Inter", "Cairo", "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Atkinson Hyperlegible", "Inter", "Cairo", "IBM Plex Sans Arabic", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-formal: "Atkinson Hyperlegible", "Inter", "Cairo", "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
+  --font-mono: "IBM Plex Mono", "Atkinson Hyperlegible", ui-monospace, SFMono-Regular, monospace;
   --color-canvas: #f4f8fd;
   --color-surface: #ffffff;
   --color-surface-subtle: #eaf2fb;
@@ -17,17 +17,42 @@
 @layer base {
   html {
     font-family: var(--font-sans);
+    font-variant-numeric: lining-nums slashed-zero;
+    font-feature-settings: "zero" 1, "lnum" 1;
     background-color: var(--color-canvas);
     color: var(--color-ink);
     scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
-    font-size: 14px;
+    -webkit-text-size-adjust: 100%;
+    touch-action: manipulation;
+    font-size: 13px;
+  }
+
+  /* Compact high-density scaling on phones so more fields & table rows fit */
+  @media (max-width: 767px) {
+    html {
+      font-size: 12px;
+    }
+
+    input,
+    select,
+    textarea {
+      font-size: 12px !important;
+      padding-top: 0.28rem;
+      padding-bottom: 0.28rem;
+    }
+
+    table td,
+    table th {
+      padding-top: 0.28rem;
+      padding-bottom: 0.28rem;
+    }
   }
 
   /* Tablet & desktop compact high-density scaling */
   @media (min-width: 768px) {
     html {
-      font-size: 14.5px;
+      font-size: 14px;
     }
   }
 
@@ -41,12 +66,12 @@
   }
 }
 
-/* Uniform ~15% reduced height for all dropdown menus (native select & searchable comboboxes) */
+/* Uniform compact height for all dropdown menus (native select & searchable comboboxes) */
 select,
 input[role="combobox"] {
-  min-height: 32px !important;
-  padding-top: 0.3rem !important;
-  padding-bottom: 0.3rem !important;
+  min-height: 29px !important;
+  padding-top: 0.24rem !important;
+  padding-bottom: 0.24rem !important;
   line-height: 1.25;
 }
 
@@ -80,15 +105,15 @@ input[role="combobox"] {
 }
 
 .tabular-nums {
-  font-family: "Inter", "Cairo", "IBM Plex Sans Arabic", sans-serif;
-  font-variant-numeric: tabular-nums lining-nums;
-  font-feature-settings: "tnum" 1, "lnum" 1;
+  font-family: "Atkinson Hyperlegible", "Inter", "Cairo", "IBM Plex Sans Arabic", sans-serif;
+  font-variant-numeric: tabular-nums lining-nums slashed-zero;
+  font-feature-settings: "zero" 1, "tnum" 1, "lnum" 1;
 }
 
 .font-formal {
   font-family: var(--font-formal);
-  font-variant-numeric: tabular-nums lining-nums;
-  font-feature-settings: "tnum" 1, "lnum" 1;
+  font-variant-numeric: tabular-nums lining-nums slashed-zero;
+  font-feature-settings: "zero" 1, "tnum" 1, "lnum" 1;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -124,25 +149,40 @@ input[role="combobox"] {
 @media print {
   @page {
     size: A4 portrait;
-    margin: 0;
+    margin: 5mm;
   }
 
   html,
   body {
     width: 100% !important;
-    max-width: 210mm !important;
+    max-width: 100% !important;
     height: auto !important;
     min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
-    font-size: 13px !important;
+    font-size: 12px !important;
     overflow: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
 
-  /* Completely remove the underlying app from print layout so no extra blank pages are generated */
+  /* Always strip ALL web-app chrome, top navbars, bottom mobile bars, sidebars, gears & icons */
+  header,
+  nav,
+  aside,
+  footer,
+  .no-print,
+  [role="navigation"] {
+    display: none !important;
+    visibility: hidden !important;
+    height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Completely remove the underlying app root when a print modal is open so zero web icons or blank pages appear */
+  body.has-print-modal > #root,
   body.has-print-modal > *:not(.print-modal-backdrop),
   body:has(> .print-modal-backdrop) > *:not(.print-modal-backdrop) {
     display: none !important;
@@ -155,7 +195,8 @@ input[role="combobox"] {
     inset: auto !important;
     display: block !important;
     width: 100% !important;
-    max-width: none !important;
+    max-width: 100% !important;
+    max-height: none !important;
     height: auto !important;
     min-height: 0 !important;
     margin: 0 !important;
@@ -165,19 +206,25 @@ input[role="combobox"] {
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
+    transform: none !important;
+  }
+
+  .print-modal-backdrop * {
+    max-height: none !important;
   }
 
   #printable-invoice,
   #printable-quotation,
-  #printable-receipt {
+  #printable-receipt,
+  .a4-sheet {
     position: static !important;
     width: 100% !important;
-    max-width: 210mm !important;
+    max-width: 100% !important;
     min-width: 0 !important;
     min-height: 0 !important;
     height: auto !important;
     margin: 0 auto !important;
-    padding: 9mm 10mm !important;
+    padding: 4mm 5mm !important;
     box-sizing: border-box !important;
     background: #ffffff !important;
     box-shadow: none !important;
@@ -185,6 +232,14 @@ input[role="combobox"] {
     border-radius: 0 !important;
     display: block !important;
     overflow: visible !important;
+  }
+
+  #printable-invoice table,
+  #printable-quotation table,
+  #printable-receipt table {
+    width: 100% !important;
+    max-width: 100% !important;
+    table-layout: auto !important;
   }
 
   #printable-invoice thead,
@@ -199,9 +254,5 @@ input[role="combobox"] {
   .print-avoid-break {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
-  }
-
-  .no-print {
-    display: none !important;
   }
 }

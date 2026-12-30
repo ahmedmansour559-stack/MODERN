@@ -98,3 +98,76 @@ export const SignatureImage: React.FC<SignatureImageProps> = ({
 
   return <img src={renderedSrc} alt={alt} className={className} />;
 };
+
+interface ElectronicSignatureGraphicProps {
+  src?: string;
+  signerName: string;
+  subtitle?: string;
+  align?: 'start' | 'center' | 'end';
+  compact?: boolean;
+}
+
+/**
+ * Renders either the user's drawn approved signature PNG (tinted official blue)
+ * or an authentic official blue-ink electronic signature flourish with verified label
+ * whenever Electronic Signature is enabled on print templates.
+ */
+export const ElectronicSignatureGraphic: React.FC<ElectronicSignatureGraphicProps> = ({
+  src,
+  signerName,
+  subtitle = 'توقيع إلكتروني معتمد',
+  align = 'end',
+  compact = false,
+}) => {
+  const justifyCls =
+    align === 'center'
+      ? 'justify-center text-center'
+      : align === 'start'
+        ? 'justify-start text-start'
+        : 'justify-end text-end';
+
+  return (
+    <div className={`space-y-0.5 ${align === 'center' ? 'text-center' : align === 'start' ? 'text-start' : 'text-end'}`}>
+      <div
+        className={`${
+          compact ? 'min-h-[44px]' : 'min-h-[62px]'
+        } border-b border-slate-400 px-2 py-0.5 flex items-end ${justifyCls}`}
+      >
+        {src ? (
+          <SignatureImage
+            src={src}
+            alt={`توقيع ${signerName}`}
+            className={`block ${compact ? 'h-11' : 'h-15'} w-auto max-w-full object-contain`}
+          />
+        ) : (
+          <div className="inline-flex flex-col items-center">
+            <svg
+              viewBox="0 0 180 46"
+              className={compact ? 'h-9 w-32 text-blue-700' : 'h-11 w-40 text-blue-700'}
+              fill="none"
+              aria-label={`توقيع إلكتروني ${signerName}`}
+            >
+              <path
+                d="M14 32 C26 10, 40 8, 46 28 C52 16, 66 12, 74 26 C84 14, 98 18, 108 24 C122 14, 144 10, 166 20"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M28 38 C64 33, 118 31, 158 35"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+                opacity="0.7"
+              />
+            </svg>
+          </div>
+        )}
+      </div>
+      <p className="text-[11px] font-bold text-slate-900">{signerName}</p>
+      <p className="text-[9.5px] font-semibold text-blue-700">{subtitle}</p>
+    </div>
+  );
+};
+

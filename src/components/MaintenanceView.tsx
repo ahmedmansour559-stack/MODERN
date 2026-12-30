@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   Building2,
@@ -15,6 +15,7 @@ import { SearchableEntitySelect, type EntityOption } from './SearchableEntitySel
 
 interface MaintenanceViewProps {
   user: User | null;
+  defaultPhone?: string;
   submitting: boolean;
   customersLedger?: CustomerLedger[];
   onSignIn: () => void;
@@ -34,6 +35,7 @@ interface MaintenanceViewProps {
 
 export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
   user,
+  defaultPhone = '',
   submitting,
   customersLedger = [],
   onSignIn,
@@ -52,8 +54,8 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
   );
 
   const [serviceMode, setServiceMode] = useState<ServiceMode>('in_shop');
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerName, setCustomerName] = useState(user?.displayName || '');
+  const [customerPhone, setCustomerPhone] = useState(defaultPhone);
   const [deviceType, setDeviceType] = useState(DEVICE_TYPES[0]);
   const [deviceBrand, setDeviceBrand] = useState('');
   const [issueSummary, setIssueSummary] = useState('');
@@ -62,6 +64,15 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
   const [preferredSlot, setPreferredSlot] = useState('اليوم — الفترة المسائية (5:00 - 9:00)');
   const [error, setError] = useState('');
   const [createdCode, setCreatedCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (user?.displayName && !customerName) {
+      setCustomerName(user.displayName);
+    }
+    if (defaultPhone && !customerPhone) {
+      setCustomerPhone(defaultPhone);
+    }
+  }, [user?.displayName, defaultPhone]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

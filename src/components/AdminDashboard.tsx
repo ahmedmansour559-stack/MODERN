@@ -1,7 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { addDoc, collection, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
+  AlertCircle,
   ArrowUpDown,
   BarChart3,
   Bell,
@@ -13,15 +14,19 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ClipboardCheck,
+  Coins,
+  Columns2,
   Database,
   Download,
+  Edit3,
   Eye,
-  EyeOff,
   FileSpreadsheet,
   FileText,
+  Globe,
   HardDrive,
+  Keyboard,
   KeyRound,
-  Landmark,
   LayoutPanelTop,
   Menu,
   MessageCircle,
@@ -32,15 +37,21 @@ import {
   PanelRight,
   Plus,
   Printer,
+  Receipt,
+  RefreshCw,
   Search,
+  Share2,
   Shield,
   ShoppingBag,
   Sparkles,
   Star,
   Tag,
   Trash2,
+  Truck,
   Upload,
+  Users,
   Volume2,
+  Wallet,
   Wrench,
   X,
 } from 'lucide-react';
@@ -49,18 +60,22 @@ import {
   getCategoryDefaultImage,
   getCategoryLabel,
   IMAGES,
-  MODEL_IMAGE_OPTIONS,
   resolveProductCategory,
-  resolveProductImage,
 } from '../data/catalog';
 import {
+  WEB_IMAGE_SIZE_PRESETS,
+  type WebImageSizePreset,
+} from '../lib/webProductImages';
+import {
   downloadExcelTemplate,
+  exportTableToExcel,
   loadExcelWorkbook,
   type ImportedProductRow,
   type LoadedExcelWorkbook,
 } from '../lib/excelUtils';
 import { db, isOwnerEmail } from '../lib/firebase';
 import { useLang } from '../lib/i18n';
+import { hasGranularPerm, hasMenuPerm } from '../lib/permissions';
 import {
   ALERT_SOUND_LABELS,
   getAlertSoundTheme,
@@ -68,16 +83,19 @@ import {
   setAlertSoundTheme,
   type AlertSoundTheme,
 } from '../lib/soundAlerts';
-import { smartMatch } from '../lib/smartSearch';
 import {
-  BUILT_IN_CATEGORY_KEYS,
+  buildSearchIndex,
+  filterSearchIndex,
+  generateSmartProductCode,
+  smartMatch,
+} from '../lib/smartSearch';
+import {
   buildWhatsAppUrl,
-  CATEGORY_LABELS,
   formatOMR,
   formatShortDate,
   generateCode,
+  isServiceProduct,
   ORDER_STATUS_LABELS,
-  PRODUCT_STATUS_LABELS,
   ROLE_LABELS,
   TICKET_STATUS_LABELS,
   type CustomerLedger,
@@ -86,18 +104,21 @@ import {
   type ExpenseRecord,
   type FeedbackItem,
   type Invoice,
+  type InvoiceItem,
+  type InvoicePaymentMethod,
   type InvoiceTemplateId,
   type MaintenanceTicket,
   type OrderRecord,
   type OrderStatus,
   type Product,
-  type ProductCategory,
-  type ProductStatus,
   type PurchaseRecord,
   type Quotation,
   type ReturnRecord,
+  type ServiceMode,
+  type ShortageItem,
   type StaffInvite,
   type StoreCategory,
+  type TreasuryAccount,
   type Supplier,
   type Technician,
   type TicketPartUsed,
@@ -116,6 +137,7 @@ import {
   type BulkImportProgressCb,
   type BulkSaveResult,
 } from './ExcelImportModal';
+import { InventoryAuditPanel } from './InventoryAuditPanel';
 import { buildInvoiceFromTicket, InvoicePreviewModal } from './InvoicePreviewModal';
 import { InvoicesPanel } from './InvoicesPanel';
 import { MaintenanceReceiptModal } from './MaintenanceReceiptModal';
@@ -124,9 +146,12 @@ import {
   OperationalAlertsPanel,
 } from './OperationalAlertsPanel';
 import { OwnerReportsPanel } from './OwnerReportsPanel';
+import { ProductQuickModal } from './ProductQuickModal';
 import { QuotationsPanel } from './QuotationsPanel';
+import { ShortagesPanel } from './ShortagesPanel';
 import { SignatureImage } from './SignatureImage';
 import { type SignaturePayload } from './SignaturePadBox';
+import { SmartPartCombobox } from './SmartPartCombobox';
 import { TechniciansPanel } from './TechniciansPanel';
 import { UsersPermissionsPanel } from './UsersPermissionsPanel';
 import { type SignaturePayload as QuoteSigPayload } from './SignaturePadBox';
@@ -156,19 +181,50 @@ interface AdminDashboardProps {
   dailyLogs: DailyActivityLog[];
   usersList: UserProfile[];
   staffInvites: StaffInvite[];
+  shortages?: ShortageItem[];
+  initialTab?: string | null;
+  onClearInitialTab?: () => void;
   hasRemoteProducts: boolean;
   onNotify: (msg: string, tone?: ToastTone) => void;
   onSeedCatalog: () => Promise<void>;
+  onSeedSampleOperations?: () => Promise<number>;
+  onRefreshStoreImages?: (options?: {
+    silent?: boolean;
+    sizePreset?: WebImageSizePreset;
+    liveWebSearch?: boolean;
+  }) => Promise<number>;
   onClearRecords?: (collections: string[]) => Promise<number>;
   onSaveProduct: (
     data: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
     editId?: string,
+  ) => Promise<Product | void | null>;
+  onUpdateProductStock?: (productId: string, newStockQty: number) => Promise<void>;
+  onBulkUpdateProductStocks?: (
+    updates: { productId: string; newStockQty: number }[],
   ) => Promise<void>;
   onBulkImportProducts?: (
     items: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>[],
     onProgress?: (savedSoFar: number, total: number) => void,
   ) => Promise<{ saved: number; failed: number; firstError?: string }>;
   onDeleteProduct: (id: string) => Promise<void>;
+  onAddShortage?: (data: Omit<ShortageItem, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onUpdateShortage?: (id: string, patch: Partial<ShortageItem>) => Promise<void>;
+  onDeleteShortage?: (id: string) => Promise<void>;
+  onAdminCreateTicket?: (payload: {
+    customerName: string;
+    customerPhone: string;
+    serviceMode: ServiceMode;
+    deviceType: string;
+    deviceBrand: string;
+    issueSummary: string;
+    area: string;
+    address: string;
+    preferredSlot: string;
+    quoteAmount?: number;
+    quoteNote?: string;
+    assignedTechId?: string;
+    assignedTechName?: string;
+  }) => Promise<string | null>;
   onUpdateTicket: (
     id: string,
     updates: {
@@ -217,6 +273,11 @@ interface AdminDashboardProps {
   ) => Promise<{ saved: number; failed: number; firstError?: string }>;
   onDeleteCustomerLedger: (id: string) => Promise<void>;
   onRecordPurchase: (data: Omit<PurchaseRecord, 'id' | 'createdAt'>) => Promise<void>;
+  onUpdatePurchase?: (
+    id: string,
+    data: Omit<PurchaseRecord, 'id' | 'createdAt' | 'createdBy' | 'createdByName' | 'purchaseCode'>,
+    previousPurchase?: PurchaseRecord,
+  ) => Promise<void>;
   onDeletePurchase?: (id: string) => Promise<void>;
   onRecordExpense: (data: Omit<ExpenseRecord, 'id' | 'createdAt'>) => Promise<void>;
   onDeleteExpense: (id: string) => Promise<void>;
@@ -241,14 +302,21 @@ interface AdminDashboardProps {
 }
 
 type AdminTab =
-  | 'reports'
-  | 'daily_report'
-  | 'accounting'
-  | 'invoices'
-  | 'quotations'
   | 'tickets'
   | 'orders'
+  | 'sales'
+  | 'purchases'
+  | 'quotations'
+  | 'receipt_voucher'
+  | 'payment_voucher'
   | 'products'
+  | 'stocktake'
+  | 'shortages'
+  | 'customers_dir'
+  | 'suppliers_dir'
+  | 'treasury'
+  | 'reports'
+  | 'daily_report'
   | 'technicians'
   | 'alerts'
   | 'feedback'
@@ -279,13 +347,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   dailyLogs,
   usersList,
   staffInvites,
+  shortages = [],
+  initialTab = null,
+  onClearInitialTab,
   hasRemoteProducts,
   onNotify,
   onSeedCatalog,
+  onSeedSampleOperations,
+  onRefreshStoreImages,
   onClearRecords,
   onSaveProduct,
+  onUpdateProductStock,
+  onBulkUpdateProductStocks,
   onBulkImportProducts,
   onDeleteProduct,
+  onAddShortage,
+  onUpdateShortage,
+  onDeleteShortage,
+  onAdminCreateTicket,
   onUpdateTicket,
   onDeleteTicket,
   onStaffSignTicket,
@@ -302,6 +381,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onBulkImportParties,
   onDeleteCustomerLedger,
   onRecordPurchase,
+  onUpdatePurchase,
   onDeletePurchase,
   onRecordExpense,
   onDeleteExpense,
@@ -322,26 +402,71 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const isOwner = Boolean(user.emailVerified && isOwnerEmail(user.email));
   const canDeleteRecords = isOwner || Boolean(permissions.deleteRecords);
   const canViewTotals = isOwner || Boolean(permissions.viewFinancialTotals);
-  const [showSummaries, setShowSummaries] = useState<boolean>(() => {
-    try {
-      const saved = window.localStorage.getItem('mtc_show_summaries_v1');
-      return saved === null ? true : saved === 'true';
-    } catch {
-      return true;
-    }
-  });
-  const toggleSummaries = () => {
-    setShowSummaries((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem('mtc_show_summaries_v1', String(next));
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  };
+  const canViewProductCost = hasGranularPerm(
+    currentUserProfile,
+    isOwner,
+    'products_view_cost',
+    canViewTotals,
+  );
+  const canAddProductPerm = hasGranularPerm(
+    currentUserProfile,
+    isOwner,
+    'products_new',
+    permissions.manageProducts,
+  );
+  const canEditProductPerm = hasGranularPerm(
+    currentUserProfile,
+    isOwner,
+    'products_edit',
+    permissions.manageProducts,
+  );
+  const canDeleteProductPerm = hasGranularPerm(
+    currentUserProfile,
+    isOwner,
+    'products_delete',
+    canDeleteRecords,
+  );
+  const canEditStockPerm = hasGranularPerm(
+    currentUserProfile,
+    isOwner,
+    'stocktake_edit',
+    permissions.manageProducts,
+  );
+  const showSummaries = false;
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(() => new Set());
+  const [confirmBulkDeleteProducts, setConfirmBulkDeleteProducts] = useState(false);
+  const [newTicketModalOpen, setNewTicketModalOpen] = useState(false);
+  const [savingNewTicket, setSavingNewTicket] = useState(false);
+  const [newTicketForm, setNewTicketForm] = useState<{
+    customerName: string;
+    customerPhone: string;
+    serviceMode: ServiceMode;
+    deviceType: string;
+    deviceBrand: string;
+    issueSummary: string;
+    area: string;
+    address: string;
+    preferredSlot: string;
+    quoteAmount: string;
+    quoteNote: string;
+    assignedTechId: string;
+  }>({
+    customerName: '',
+    customerPhone: '',
+    serviceMode: 'in_shop',
+    deviceType: 'لابتوب',
+    deviceBrand: '',
+    issueSummary: '',
+    area: 'صلالة',
+    address: 'داخل المحل',
+    preferredSlot: 'فوري — داخل المحل',
+    quoteAmount: '0',
+    quoteNote: '',
+    assignedTechId: '',
+  });
+  const [ticketSearch, setTicketSearch] = useState('');
+  const [orderSearch, setOrderSearch] = useState('');
   const resolvedRoleLabel = isOwner
     ? t('مدير النظام', 'System Owner')
     : currentUserProfile?.role
@@ -350,24 +475,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const currentStaffName =
     currentUserProfile?.displayName || user.displayName || user.email || t('مستخدم', 'User');
   const [soundTheme, setSoundTheme] = useState<AlertSoundTheme>(() => getAlertSoundTheme());
-  const [navLayout, setNavLayout] = useState<'sidebar' | 'top'>(() => {
-    try {
-      const saved = window.localStorage.getItem('mtc_admin_nav_layout');
-      return saved === 'top' ? 'top' : 'sidebar';
-    } catch {
-      return 'sidebar';
-    }
-  });
+  const [navLayout, setNavLayout] = useState<'sidebar' | 'top'>('sidebar');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
+    system: true,
+  });
 
   const toggleNavLayout = (next: 'sidebar' | 'top') => {
     setNavLayout(next);
-    try {
-      window.localStorage.setItem('mtc_admin_nav_layout', next);
-    } catch {
-      // ignore storage errors
-    }
   };
 
   const toggleGroupCollapse = (groupId: string) => {
@@ -480,22 +595,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setProdPage(1);
   };
 
+  const deferredProdSearch = useDeferredValue(prodSearch);
+  const deferredTicketSearch = useDeferredValue(ticketSearch);
+  const deferredOrderSearch = useDeferredValue(orderSearch);
+
+  const productSearchIndex = useMemo(
+    () =>
+      buildSearchIndex(products, (p) => {
+        const effCat = resolveProductCategory(p, customCategories);
+        return [
+          p.name,
+          p.brand,
+          p.specs,
+          getCategoryLabel(effCat, customCategories),
+          generateSmartProductCode(p.name, p.brand),
+          p.warranty,
+          p.price,
+        ];
+      }),
+    [products, customCategories],
+  );
+
   const sortedProducts = useMemo(() => {
-    const filtered = products.filter((p) => {
-      if (prodStatusFilter === 'out' && p.stockQty > 0) return false;
-      if (prodStatusFilter === 'low' && !(p.stockQty > 0 && p.stockQty <= 3)) return false;
-      if (prodStatusFilter === 'in_stock' && p.stockQty <= 3) return false;
-      const effCat = resolveProductCategory(p, customCategories);
-      return smartMatch(
-        prodSearch,
-        p.name,
-        p.brand,
-        p.specs,
-        getCategoryLabel(effCat, customCategories),
-        p.warranty,
-        p.price,
-      );
-    });
+    const matched = deferredProdSearch.trim()
+      ? filterSearchIndex(productSearchIndex, deferredProdSearch)
+      : products;
+    const filtered =
+      prodStatusFilter === 'all'
+        ? matched
+        : matched.filter((p) => {
+            if (prodStatusFilter === 'out') return p.stockQty <= 0;
+            if (prodStatusFilter === 'low') return p.stockQty > 0 && p.stockQty <= 3;
+            if (prodStatusFilter === 'in_stock') return p.stockQty > 3;
+            return true;
+          });
     const dir = prodSortDir === 'asc' ? 1 : -1;
     return [...filtered].sort((a, b) => {
       if (prodSortBy === 'name') {
@@ -510,43 +643,188 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (rankA !== rankB) return (rankA - rankB) * dir;
       return (a.stockQty - b.stockQty) * dir;
     });
-  }, [products, prodSearch, prodStatusFilter, prodSortBy, prodSortDir, customCategories]);
+  }, [products, productSearchIndex, deferredProdSearch, prodStatusFilter, prodSortBy, prodSortDir]);
 
-  // Inventory Totals Summary (total & currently filtered)
-  const productsSummary = useMemo(() => {
-    const calc = (arr: Product[]) => {
-      let totalQty = 0;
-      let totalSaleValue = 0;
-      let totalCostValue = 0;
-      let inStockCount = 0;
-      let lowCount = 0;
-      let outCount = 0;
-      arr.forEach((p) => {
-        const qty = Math.max(0, Number(p.stockQty) || 0);
-        const price = Math.max(0, Number(p.price) || 0);
-        const cost = Math.max(0, Number(p.costPrice) || 0);
-        totalQty += qty;
-        totalSaleValue += qty * price;
-        totalCostValue += qty * cost;
-        if (qty <= 0) outCount += 1;
-        else if (qty <= 3) lowCount += 1;
-        else inStockCount += 1;
+  const filteredTickets = useMemo(() => {
+    if (!deferredTicketSearch.trim()) return tickets;
+    return tickets.filter((t) =>
+      smartMatch(
+        deferredTicketSearch,
+        t.ticketCode,
+        t.customerName,
+        t.customerPhone,
+        t.deviceType,
+        t.deviceBrand,
+        t.issueSummary,
+        t.assignedTechName,
+        TICKET_STATUS_LABELS[t.status],
+      ),
+    );
+  }, [tickets, deferredTicketSearch]);
+
+  const filteredOrders = useMemo(() => {
+    if (!deferredOrderSearch.trim()) return orders;
+    return orders.filter((o) =>
+      smartMatch(
+        deferredOrderSearch,
+        o.orderCode,
+        o.customerName,
+        o.customerPhone,
+        o.deliveryArea,
+        o.address,
+        ORDER_STATUS_LABELS[o.status],
+        o.items.map((it) => it.name).join(' '),
+      ),
+    );
+  }, [orders, deferredOrderSearch]);
+
+  const selectedProductsList = useMemo(
+    () => products.filter((p) => selectedProductIds.has(p.id)),
+    [products, selectedProductIds],
+  );
+  const singleSelectedProduct =
+    selectedProductsList.length === 1 && !selectedProductsList[0].isDemo
+      ? selectedProductsList[0]
+      : null;
+
+  const toggleSelectProduct = (id: string) => {
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setConfirmBulkDeleteProducts(false);
+  };
+
+  const handleExportSelectedProductsExcel = () => {
+    const rowsSource = selectedProductsList.length > 0 ? selectedProductsList : sortedProducts;
+    if (rowsSource.length === 0) {
+      onNotify('لا توجد أصناف للتصدير.', 'warning');
+      return;
+    }
+    const headers = canViewProductCost
+      ? ['الكود', 'اسم الصنف', 'الفئة', 'النوع', 'سعر البيع', 'سعر الشراء', 'الكمية', 'الضمان']
+      : ['الكود', 'اسم الصنف', 'الفئة', 'النوع', 'سعر البيع', 'الكمية', 'الضمان'];
+    const rows = rowsSource.map((p) => {
+      const cat = getCategoryLabel(resolveProductCategory(p, customCategories), customCategories);
+      const isSrv = isServiceProduct(p);
+      const code = generateSmartProductCode(p.name, p.brand);
+      return canViewProductCost
+        ? [
+            code,
+            p.name,
+            cat,
+            isSrv ? 'خدمة' : 'صنف',
+            Number(p.price || 0),
+            Number(p.costPrice || 0),
+            isSrv ? 0 : Number(p.stockQty || 0),
+            p.warranty || '',
+          ]
+        : [
+            code,
+            p.name,
+            cat,
+            isSrv ? 'خدمة' : 'صنف',
+            Number(p.price || 0),
+            isSrv ? 0 : Number(p.stockQty || 0),
+            p.warranty || '',
+          ];
+    });
+    exportTableToExcel({
+      fileName: `قائمة_البضاعة_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      sheetName: 'البضاعة',
+      headers,
+      rows,
+    });
+    onNotify(`تم تصدير ${rowsSource.length} صنف إلى ملف Excel بنجاح.`, 'success');
+  };
+
+  const handleShareSelectedProducts = async () => {
+    const rowsSource = selectedProductsList.length > 0 ? selectedProductsList : sortedProducts.slice(0, 30);
+    if (rowsSource.length === 0) {
+      onNotify('لا توجد أصناف للمشاركة.', 'warning');
+      return;
+    }
+    const lines = rowsSource.map((p, idx) => {
+      const code = generateSmartProductCode(p.name, p.brand);
+      return `${idx + 1}. [${code}] ${p.name} — ${formatOMR(p.price)}${isServiceProduct(p) ? ' (خدمة)' : ` (المتوفر: ${p.stockQty})`}`;
+    });
+    const text = `قائمة أصناف مركز التقنية الحديثة - صلالة:\n${lines.join('\n')}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify(`تم نسخ تفاصيل ${rowsSource.length} صنف للمشاركة عبر واتساب أو أي تطبيق.`, 'success');
+    } catch {
+      onNotify('تعذّر النسخ التلقائي — يرجى المحاولة مرة أخرى.', 'warning');
+    }
+  };
+
+  const handleBulkDeleteSelectedProducts = async () => {
+    const deletable = selectedProductsList.filter((p) => !p.isDemo);
+    if (deletable.length === 0) return;
+    let deleted = 0;
+    for (const p of deletable) {
+      try {
+        await onDeleteProduct(p.id);
+        deleted += 1;
+      } catch {
+        // continue remaining
+      }
+    }
+    setSelectedProductIds(new Set());
+    setConfirmBulkDeleteProducts(false);
+    setQuickPriceId(null);
+    if (deleted > 0) {
+      onNotify(`تم حذف ${deleted} صنف بنجاح.`, 'info');
+    }
+  };
+
+  const handleSubmitAdminNewTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAdminCreateTicket) return;
+    if (!newTicketForm.customerName.trim() || !newTicketForm.customerPhone.trim() || !newTicketForm.issueSummary.trim()) {
+      onNotify('يرجى إدخال اسم العميل ورقم الهاتف ووصف العطل.', 'warning');
+      return;
+    }
+    setSavingNewTicket(true);
+    try {
+      const tech = technicians.find((tc) => tc.id === newTicketForm.assignedTechId);
+      const code = await onAdminCreateTicket({
+        customerName: newTicketForm.customerName.trim(),
+        customerPhone: newTicketForm.customerPhone.trim(),
+        serviceMode: newTicketForm.serviceMode,
+        deviceType: newTicketForm.deviceType.trim() || 'جهاز إلكتروني',
+        deviceBrand: newTicketForm.deviceBrand.trim(),
+        issueSummary: newTicketForm.issueSummary.trim(),
+        area: newTicketForm.area.trim() || 'صلالة',
+        address: newTicketForm.address.trim() || 'داخل المحل',
+        preferredSlot: newTicketForm.preferredSlot.trim() || 'فوري — داخل المحل',
+        quoteAmount: Math.max(0, Number(newTicketForm.quoteAmount) || 0),
+        quoteNote: newTicketForm.quoteNote.trim(),
+        assignedTechId: tech ? tech.id : '',
+        assignedTechName: tech ? tech.name : '',
       });
-      return {
-        count: arr.length,
-        totalQty,
-        totalSaleValue,
-        totalCostValue,
-        inStockCount,
-        lowCount,
-        outCount,
-      };
-    };
-    return {
-      all: calc(products),
-      filtered: calc(sortedProducts),
-    };
-  }, [products, sortedProducts]);
+      if (code) {
+        setNewTicketModalOpen(false);
+        setNewTicketForm({
+          customerName: '',
+          customerPhone: '',
+          serviceMode: 'in_shop',
+          deviceType: 'لابتوب',
+          deviceBrand: '',
+          issueSummary: '',
+          area: 'صلالة',
+          address: 'داخل المحل',
+          preferredSlot: 'فوري — داخل المحل',
+          quoteAmount: '0',
+          quoteNote: '',
+          assignedTechId: '',
+        });
+      }
+    } finally {
+      setSavingNewTicket(false);
+    }
+  };
 
   const prodTotalPages = Math.max(1, Math.ceil(sortedProducts.length / PRODUCTS_PAGE_SIZE));
   const safeProdPage = Math.min(prodPage, prodTotalPages);
@@ -583,138 +861,260 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return currentUserProfile?.approvedSignature || '';
   };
 
-  // Related Navigation Groups (one clean direction: Right sidebar in AR / Left sidebar in EN, or Top grouped bar)
+  // Horizontal Top Bar Navigation Items (Moved up from sidebar as requested)
+  type NavItemDef = {
+    id: AdminTab;
+    label: string;
+    badge?: number;
+    urgentTone?: 'rose' | 'amber';
+    accentTone?: 'emerald' | 'rose';
+    allowed: boolean;
+    icon: React.ReactNode;
+  };
+
+  const activeTicketsCount = tickets.filter(
+    (tk) => !['delivered', 'cancelled'].includes(tk.status),
+  ).length;
+  const activeOrdersCount = orders.filter(
+    (o) => !['completed', 'cancelled'].includes(o.status),
+  ).length;
+  const openShortagesCount = shortages.filter((s) => s.status === 'open').length;
+
+  const topBarItems: NavItemDef[] = [
+    {
+      id: 'tickets',
+      label: t('متابعة الصيانة', 'Maintenance'),
+      badge: activeTicketsCount,
+      allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_tickets', permissions.manageMaintenance),
+      icon: <Wrench className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: 'orders',
+      label: t('متابعة المتجر', 'Store Orders'),
+      badge: activeOrdersCount,
+      allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_orders', permissions.manageOrders),
+      icon: <ShoppingBag className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: 'daily_report',
+      label: t('تقرير اليومية', 'Daily Report'),
+      allowed: hasMenuPerm(
+        currentUserProfile,
+        isOwner,
+        'menu_daily_report',
+        Boolean(permissions.viewDailyReport),
+      ),
+      icon: <BookOpenCheck className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: 'technicians',
+      label: t('الفنيين', 'Technicians'),
+      badge: technicians.length,
+      allowed: hasMenuPerm(
+        currentUserProfile,
+        isOwner,
+        'menu_technicians',
+        permissions.manageTechnicians,
+      ),
+      icon: <Navigation className="h-3.5 w-3.5 shrink-0" />,
+    },
+  ];
+  const visibleTopBarItems = topBarItems.filter((i) => i.allowed);
+
+  // Ordered ERP Navigation Groups — Fixed Right Sidebar (AR RTL)
   const navGroups: {
     id: string;
     groupTitle: string;
     shortTitle: string;
-    items: {
-      id: AdminTab;
-      label: string;
-      badge?: number;
-      urgentTone?: 'rose' | 'amber';
-      allowed: boolean;
-      icon: React.ReactNode;
-    }[];
+    items: NavItemDef[];
   }[] = [
     {
       id: 'operations',
-      groupTitle: t('العمليات اليومية', 'Daily Operations'),
-      shortTitle: t('العمليات', 'Operations'),
+      groupTitle: t('الفواتير والسندات', 'Invoices & Vouchers'),
+      shortTitle: t('الفواتير', 'Invoices'),
       items: [
         {
-          id: 'tickets',
-          label: t('الصيانة', 'Maintenance'),
-          badge: tickets.filter((tk) => !['delivered', 'cancelled'].includes(tk.status)).length,
-          allowed: permissions.manageMaintenance,
-          icon: <Wrench className="h-4 w-4 shrink-0" />,
-        },
-        {
-          id: 'orders',
-          label: t('طلبات المتجر', 'Store Orders'),
-          badge: orders.filter((o) => !['completed', 'cancelled'].includes(o.status)).length,
-          allowed: permissions.manageOrders,
-          icon: <ShoppingBag className="h-4 w-4 shrink-0" />,
-        },
-        {
-          id: 'products',
-          label: t('البضائع والمخزون', 'Products & Stock'),
-          badge: products.length,
-          allowed: permissions.manageProducts,
-          icon: <Package className="h-4 w-4 shrink-0" />,
-        },
-        {
-          id: 'technicians',
-          label: t('الفنيين', 'Technicians'),
-          badge: technicians.length,
-          allowed: permissions.manageTechnicians,
-          icon: <Navigation className="h-4 w-4 shrink-0" />,
-        },
-      ],
-    },
-    {
-      id: 'sales',
-      groupTitle: t('المبيعات والمستندات', 'Sales & Documents'),
-      shortTitle: t('المبيعات', 'Sales'),
-      items: [
-        {
-          id: 'invoices',
-          label: t('الفواتير والمشتريات', 'Invoices & Purchases'),
-          badge: invoices.length + purchases.length,
-          allowed: Boolean(
-            isOwner ||
-              permissions.manageInvoices ||
-              permissions.manageSuppliers ||
-              permissions.manageAccounting,
-          ),
+          id: 'sales',
+          label: t('بيع', 'Sales'),
+          badge: invoices.length,
+          accentTone: 'emerald',
+          allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_sales', Boolean(permissions.manageInvoices)),
           icon: <FileText className="h-4 w-4 shrink-0" />,
         },
         {
+          id: 'purchases',
+          label: t('شراء', 'Purchase'),
+          badge: purchases.length,
+          accentTone: 'rose',
+          allowed: hasMenuPerm(
+            currentUserProfile,
+            isOwner,
+            'menu_purchases',
+            Boolean(
+              permissions.manageInvoices ||
+                permissions.manageSuppliers ||
+                permissions.manageAccounting,
+            ),
+          ),
+          icon: <Truck className="h-4 w-4 shrink-0" />,
+        },
+        {
           id: 'quotations',
-          label: t('عروض الأسعار', 'Quotations'),
+          label: t('عرض أسعار', 'Quotations'),
           badge: quotations.length,
-          allowed: Boolean(permissions.manageQuotations || permissions.manageInvoices),
+          allowed: hasMenuPerm(
+            currentUserProfile,
+            isOwner,
+            'menu_quotations',
+            Boolean(permissions.manageQuotations || permissions.manageInvoices),
+          ),
           icon: <FileSpreadsheet className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'receipt_voucher',
+          label: t('سند قبض', 'Receipt Voucher'),
+          badge: receipts.length,
+          accentTone: 'emerald',
+          allowed: hasMenuPerm(
+            currentUserProfile,
+            isOwner,
+            'menu_receipts',
+            Boolean(permissions.manageAccounting),
+          ),
+          icon: <Receipt className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'payment_voucher',
+          label: t('سند صرف', 'Payment Voucher'),
+          badge: expenses.length,
+          accentTone: 'rose',
+          allowed: hasMenuPerm(
+            currentUserProfile,
+            isOwner,
+            'menu_expenses',
+            Boolean(permissions.manageAccounting),
+          ),
+          icon: <Coins className="h-4 w-4 shrink-0" />,
         },
       ],
     },
     {
-      id: 'finance',
-      groupTitle: t('المالية والمحاسبة', 'Finance & Accounting'),
-      shortTitle: t('المالية', 'Finance'),
+      id: 'management',
+      groupTitle: t('المخزون والحسابات', 'Inventory & Accounts'),
+      shortTitle: t('المخزون', 'Inventory'),
       items: [
         {
+          id: 'products',
+          label: t('البضاعة', 'Inventory'),
+          badge: products.length,
+          allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_products', permissions.manageProducts),
+          icon: <Package className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'stocktake',
+          label: t('الجرد', 'Stocktake'),
+          allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_stocktake', permissions.manageProducts),
+          icon: <ClipboardCheck className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'shortages',
+          label: t('النواقص', 'Shortages'),
+          badge: openShortagesCount,
+          urgentTone: openShortagesCount > 0 ? 'amber' : undefined,
+          allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_shortages', permissions.manageProducts),
+          icon: <AlertCircle className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'customers_dir',
+          label: t('العملاء', 'Customers'),
+          badge: customersLedger.length,
+          allowed: hasMenuPerm(
+            currentUserProfile,
+            isOwner,
+            'menu_customers',
+            Boolean(
+              permissions.manageAccounting ||
+                currentUserProfile?.granularPermissions?.menu_parties,
+            ),
+          ),
+          icon: <Users className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'suppliers_dir',
+          label: t('الموردون', 'Suppliers'),
+          badge: suppliers.length,
+          allowed: hasMenuPerm(
+            currentUserProfile,
+            isOwner,
+            'menu_suppliers',
+            Boolean(
+              permissions.manageSuppliers ||
+                currentUserProfile?.granularPermissions?.menu_parties,
+            ),
+          ),
+          icon: <Truck className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'treasury',
+          label: t('الخزينة', 'Treasury'),
+          allowed: hasMenuPerm(
+            currentUserProfile,
+            isOwner,
+            'menu_treasury',
+            Boolean(permissions.manageAccounting),
+          ),
+          icon: <Wallet className="h-4 w-4 shrink-0" />,
+        },
+        {
           id: 'reports',
-          label: t('التقارير والأرباح', 'Reports & Profit'),
-          allowed: canViewTotals,
+          label: t('التقارير', 'Reports'),
+          allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_reports', canViewTotals),
           icon: <BarChart3 className="h-4 w-4 shrink-0" />,
-        },
-        {
-          id: 'daily_report',
-          label: t('تقرير اليومية', 'Daily Report'),
-          allowed: Boolean(isOwner || permissions.viewDailyReport),
-          icon: <BookOpenCheck className="h-4 w-4 shrink-0" />,
-        },
-        {
-          id: 'accounting',
-          label: t('الخزينة والموردون', 'Treasury & Suppliers'),
-          allowed: Boolean(isOwner || permissions.manageAccounting || permissions.manageSuppliers),
-          icon: <Landmark className="h-4 w-4 shrink-0" />,
         },
       ],
     },
     {
       id: 'system',
-      groupTitle: t('الإدارة والنظام', 'System & Admin'),
+      groupTitle: t('النظام والصلاحيات', 'System & Access'),
       shortTitle: t('النظام', 'System'),
       items: [
         {
           id: 'alerts',
-          label: t('التنبيهات والسجل', 'Alerts & Log'),
+          label: t('التنبيهات', 'Alerts'),
           badge: alertsSummary.totalAlerts,
           urgentTone: alertsSummary.totalAlerts > 0 ? 'rose' : undefined,
-          allowed: Boolean(isOwner || permissions.manageMaintenance || permissions.manageProducts),
+          allowed: hasMenuPerm(
+            currentUserProfile,
+            isOwner,
+            'menu_alerts',
+            Boolean(permissions.manageMaintenance || permissions.manageProducts),
+          ),
           icon: <Bell className="h-4 w-4 shrink-0" />,
         },
         {
           id: 'feedback',
-          label: t('آراء وشكاوى العملاء', 'Customer Feedback'),
+          label: t('آراء العملاء', 'Feedback'),
           badge: unreadFeedbackCount,
           urgentTone: unreadFeedbackCount > 0 ? 'amber' : undefined,
-          allowed: Boolean(isOwner || permissions.manageUsers),
+          allowed: hasMenuPerm(
+            currentUserProfile,
+            isOwner,
+            'menu_feedback',
+            Boolean(permissions.manageUsers),
+          ),
           icon: <MessageSquareHeart className="h-4 w-4 shrink-0" />,
         },
         {
           id: 'users',
-          label: t('الصلاحيات والتواقيع', 'Users & Signatures'),
+          label: t('الصلاحيات', 'Permissions'),
           badge: usersList.length + staffInvites.length,
-          allowed: permissions.manageUsers,
+          allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_users', permissions.manageUsers),
           icon: <Shield className="h-4 w-4 shrink-0" />,
         },
         {
           id: 'backup',
-          label: t('النسخ الاحتياطي', 'Database Backup'),
-          allowed: isOwner,
+          label: t('النسخ الاحتياطي', 'Backup'),
+          allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_backup', isOwner),
           icon: <HardDrive className="h-4 w-4 shrink-0" />,
         },
       ],
@@ -725,63 +1125,130 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     .map((g) => ({ ...g, items: g.items.filter((i) => i.allowed) }))
     .filter((g) => g.items.length > 0);
 
-  const allowedTabIds = visibleNavGroups.flatMap((g) => g.items.map((i) => i.id));
-  const defaultTab: AdminTab = allowedTabIds[0] || 'tickets';
+  const allNavItems = [...visibleTopBarItems, ...visibleNavGroups.flatMap((g) => g.items)];
+  const allowedTabIds = allNavItems.map((i) => i.id);
+  const defaultTab: AdminTab = allowedTabIds.includes('sales')
+    ? 'sales'
+    : allowedTabIds[0] || 'tickets';
 
   const [tab, setTab] = useState<AdminTab>(defaultTab);
+  const [openTabs, setOpenTabs] = useState<AdminTab[]>([defaultTab]);
+  const [tabRefreshKeys, setTabRefreshKeys] = useState<Record<string, number>>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [receiptTicket, setReceiptTicket] = useState<MaintenanceTicket | null>(null);
   const [ticketInvoiceModal, setTicketInvoiceModal] = useState<{
     ticket: MaintenanceTicket;
     invoice: Invoice;
   } | null>(null);
+  const [orderInvoiceModal, setOrderInvoiceModal] = useState<Invoice | null>(null);
+  const [convertingOrderId, setConvertingOrderId] = useState<string | null>(null);
   const [initialEditInvoiceId, setInitialEditInvoiceId] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
+  const [seedingSampleOps, setSeedingSampleOps] = useState(false);
+  const [refreshingImages, setRefreshingImages] = useState(false);
+  const [storeImageSizePreset, setStoreImageSizePreset] = useState<WebImageSizePreset>('balanced');
+  const [activeProductRowIdx, setActiveProductRowIdx] = useState<number>(-1);
+  const [splitOpsMode, setSplitOpsMode] = useState<'split' | 'tickets' | 'orders'>('split');
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
 
+  useEffect(() => {
+    if (!initialTab) return;
+    const requested = initialTab as AdminTab;
+    if (allowedTabIds.includes(requested)) {
+      setOpenTabs((prev) => {
+        const valid = prev.filter((id) => allowedTabIds.includes(id));
+        if (valid.includes(requested)) return valid;
+        if (valid.length >= 10) return [...valid.slice(1), requested];
+        return [...valid, requested];
+      });
+      setTab(requested);
+      setExpandedId(null);
+    }
+    onClearInitialTab?.();
+  }, [initialTab]);
+
   const activeTab = allowedTabIds.includes(tab) ? tab : defaultTab;
+  const effectiveOpenTabs = useMemo(() => {
+    const valid = openTabs.filter((id) => allowedTabIds.includes(id));
+    if (!valid.includes(activeTab)) {
+      return [...valid, activeTab];
+    }
+    return valid.length > 0 ? valid : [defaultTab];
+  }, [openTabs, allowedTabIds, activeTab, defaultTab]);
+
   const activeGroup =
     visibleNavGroups.find((g) => g.items.some((i) => i.id === activeTab)) || visibleNavGroups[0];
   const activeNavItem =
-    activeGroup?.items.find((i) => i.id === activeTab) || visibleNavGroups[0]?.items[0];
+    allNavItems.find((i) => i.id === activeTab) || allNavItems[0];
+
+  const MAX_OPEN_TABS = 10;
+
+  const handleCloseAllTabs = () => {
+    setOpenTabs([activeTab]);
+    onNotify('تم إغلاق التبويبات الأخرى بنجاح.', 'info');
+  };
 
   const handleSelectTab = (nextTab: AdminTab) => {
+    const valid = openTabs.filter((id) => allowedTabIds.includes(id));
+    if (!valid.includes(nextTab) && valid.length >= MAX_OPEN_TABS) {
+      onNotify(
+        `لا يُسمح بفتح أكثر من ${MAX_OPEN_TABS} تبويبات في نفس الوقت — أغلق أحد التبويبات المفتوحة أولاً.`,
+        'warning',
+      );
+      setMobileDrawerOpen(false);
+      return;
+    }
+    setOpenTabs(valid.includes(nextTab) ? valid : [...valid, nextTab]);
     setTab(nextTab);
     setExpandedId(null);
     setMobileDrawerOpen(false);
+  };
+
+  const handleCloseTab = (tabToClose: AdminTab) => {
+    const remaining = effectiveOpenTabs.filter((id) => id !== tabToClose);
+    if (remaining.length === 0) {
+      setOpenTabs([defaultTab]);
+      setTab(defaultTab);
+      return;
+    }
+    setOpenTabs(remaining);
+    if (activeTab === tabToClose) {
+      const closedIdx = effectiveOpenTabs.indexOf(tabToClose);
+      const nextActive = remaining[Math.max(0, closedIdx - 1)] || remaining[0];
+      setTab(nextActive);
+    }
+  };
+
+  const handleRefreshActiveTab = () => {
+    setTabRefreshKeys((prev) => ({
+      ...prev,
+      [activeTab]: (prev[activeTab] || 0) + 1,
+    }));
+    onNotify(`تم تحديث شاشة "${activeNavItem?.label || ''}" بنجاح.`, 'info');
+  };
+
+  const handleStepOpenTab = (delta: -1 | 1) => {
+    if (effectiveOpenTabs.length <= 1) return;
+    const idx = effectiveOpenTabs.indexOf(activeTab);
+    const nextIdx = (idx + delta + effectiveOpenTabs.length) % effectiveOpenTabs.length;
+    setTab(effectiveOpenTabs[nextIdx]);
   };
 
   const handleSelectGroup = (groupId: string) => {
     const grp = visibleNavGroups.find((g) => g.id === groupId);
     if (!grp || grp.items.length === 0) return;
     if (!grp.items.some((i) => i.id === activeTab)) {
-      setTab(grp.items[0].id);
-      setExpandedId(null);
+      handleSelectTab(grp.items[0].id);
     }
   };
 
-  // Product editor state
+  // Product editor state (compact vibrant ProductQuickModal)
   const [productFormOpen, setProductFormOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [brand, setBrand] = useState('');
-  const [category, setCategory] = useState<ProductCategory>('laptops');
-  const [price, setPrice] = useState('');
-  const [costPrice, setCostPrice] = useState('');
-  const [stockQty, setStockQty] = useState('5');
-  const [status, setStatus] = useState<ProductStatus>('in_stock');
-  const [warranty, setWarranty] = useState('ضمان سنة كاملة');
-  const [specs, setSpecs] = useState('');
-  const [imageUrl, setImageUrl] = useState(IMAGES.laptopPro);
-  const [featured, setFeatured] = useState(true);
-  const [savingProduct, setSavingProduct] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [importingExcel, setImportingExcel] = useState(false);
   const [productWorkbook, setProductWorkbook] = useState<LoadedExcelWorkbook | null>(null);
   const [autoClassifying, setAutoClassifying] = useState(false);
-  const [quickCatOpen, setQuickCatOpen] = useState(false);
-  const [quickCatLabel, setQuickCatLabel] = useState('');
-  const [savingQuickCat, setSavingQuickCat] = useState(false);
   const excelInputRef = useRef<HTMLInputElement | null>(null);
 
   // Inline quote, tech assignment, and spare parts drafts per ticket
@@ -802,88 +1269,197 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [selectedPartQtyByTicket, setSelectedPartQtyByTicket] = useState<Record<string, string>>({});
 
   const resetForm = () => {
-    setEditingId(null);
-    setName('');
-    setBrand('');
-    setCategory('laptops');
-    setPrice('');
-    setCostPrice('');
-    setStockQty('5');
-    setStatus('in_stock');
-    setWarranty('ضمان سنة كاملة');
-    setSpecs('');
-    setImageUrl(IMAGES.laptopPro);
-    setFeatured(true);
+    setEditingProduct(null);
   };
 
   const handleEditProduct = (p: Product) => {
-    setEditingId(p.id);
-    setName(p.name);
-    setBrand(p.brand);
-    setCategory(p.category);
-    setPrice(String(p.price));
-    setCostPrice(p.costPrice !== undefined ? String(p.costPrice) : '');
-    setStockQty(String(p.stockQty));
-    setStatus(p.status);
-    setWarranty(p.warranty);
-    setSpecs(p.specs);
-    setImageUrl(p.imageUrl);
-    setFeatured(p.featured);
+    setEditingProduct(p);
     setProductFormOpen(true);
   };
 
-  const handleProductSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = name.trim().slice(0, 120);
-    const cleanBrand = brand.trim().slice(0, 60) || 'متنوع';
-    const cleanWarranty = warranty.trim().slice(0, 80) || 'ضمان المركز';
-    const cleanSpecs = specs.trim().slice(0, 400);
-    const cleanImageUrl = (imageUrl || IMAGES.laptopPro).trim().slice(0, 300);
+  // Global keyboard-first ERP navigation & table controls
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      // Let ProductQuickModal manage its own Esc / Ctrl+S when open
+      if (productFormOpen) return;
 
-    if (cleanName.length < 2) {
-      onNotify('اسم المنتج يجب أن يكون حرفين على الأقل', 'warning');
-      return;
-    }
-    if (cleanSpecs.length < 2) {
-      onNotify('يرجى كتابة مواصفات مختصرة (حرفان على الأقل)', 'warning');
-      return;
-    }
+      // Escape: close active modals/panels cleanly
+      if (e.key === 'Escape') {
+        if (clearModalOpen) {
+          e.preventDefault();
+          setClearModalOpen(false);
+          return;
+        }
+        if (newTicketModalOpen && !savingNewTicket) {
+          e.preventDefault();
+          setNewTicketModalOpen(false);
+          return;
+        }
+        if (expandedId) {
+          e.preventDefault();
+          setExpandedId(null);
+          return;
+        }
+        if (quickPriceId) {
+          e.preventDefault();
+          setQuickPriceId(null);
+          setQuickPriceVal('');
+          return;
+        }
+        if (confirmBulkDeleteProducts) {
+          e.preventDefault();
+          setConfirmBulkDeleteProducts(false);
+          return;
+        }
+      }
 
-    const rawPrice = Number(price);
-    const rawCost = Number(costPrice);
-    const rawStock = Number(stockQty);
-    const numericPrice = Number.isFinite(rawPrice) ? Math.max(0, Math.min(50000, rawPrice)) : 0;
-    const numericCost = Number.isFinite(rawCost) ? Math.max(0, Math.min(50000, rawCost)) : 0;
-    const numericStock = Number.isFinite(rawStock)
-      ? Math.max(0, Math.min(9999, Math.trunc(rawStock)))
-      : 0;
+      // Alt+1..9: jump to open MDI tab directly
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
+        const idx = Number(e.key) - 1;
+        if (effectiveOpenTabs[idx]) {
+          e.preventDefault();
+          setTab(effectiveOpenTabs[idx]);
+          setExpandedId(null);
+        }
+        return;
+      }
 
-    setSavingProduct(true);
-    try {
-      await onSaveProduct(
-        {
-          name: cleanName,
-          brand: cleanBrand,
-          category,
-          price: numericPrice,
-          costPrice: numericCost,
-          stockQty: numericStock,
-          status: numericStock === 0 ? 'out_of_stock' : numericStock <= 3 ? 'low_stock' : status,
-          warranty: cleanWarranty,
-          specs: cleanSpecs,
-          imageUrl: cleanImageUrl,
-          featured,
-        },
-        editingId || undefined,
-      );
-      resetForm();
-      setProductFormOpen(false);
-    } catch {
-      onNotify('تعذّر حفظ المنتج، تأكد من الحقول والصلاحيات.', 'error');
-    } finally {
-      setSavingProduct(false);
-    }
-  };
+      // Alt+ArrowLeft / Alt+ArrowRight: cycle open MDI tabs
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        if (effectiveOpenTabs.length > 1) {
+          e.preventDefault();
+          handleStepOpenTab(e.key === 'ArrowLeft' ? 1 : -1);
+        }
+        return;
+      }
+
+      // Alt+W: close current active MDI tab
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'w') {
+        if (effectiveOpenTabs.length > 1) {
+          e.preventDefault();
+          handleCloseTab(activeTab);
+        }
+        return;
+      }
+
+      // Ctrl+K: focus primary search input on the current screen
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        const primary =
+          document.querySelector<HTMLInputElement>('[data-primary-search="true"]') ||
+          document.querySelector<HTMLInputElement>('input[type="search"]');
+        if (primary) {
+          e.preventDefault();
+          primary.focus();
+          primary.select();
+        }
+        return;
+      }
+
+      // F2: quick add new item on Products or Tickets tabs (Stocktake & Shortages handle F2 themselves)
+      if (e.key === 'F2' && activeTab !== 'stocktake' && activeTab !== 'shortages') {
+        if (activeTab === 'products' && canAddProductPerm) {
+          e.preventDefault();
+          resetForm();
+          setProductFormOpen(true);
+          return;
+        }
+        if (activeTab === 'tickets' && onAdminCreateTicket) {
+          e.preventDefault();
+          setNewTicketModalOpen(true);
+          return;
+        }
+      }
+
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (inEditable) return;
+
+      // "/" focuses active screen search box
+      if (e.key === '/') {
+        const primary =
+          document.querySelector<HTMLInputElement>('[data-primary-search="true"]') ||
+          document.querySelector<HTMLInputElement>('input[type="search"]');
+        if (primary) {
+          e.preventDefault();
+          primary.focus();
+          primary.select();
+        }
+        return;
+      }
+
+      // Products table keyboard navigation
+      if (activeTab === 'products' && pagedProducts.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setActiveProductRowIdx((prev) =>
+            prev < 0 ? 0 : Math.min(pagedProducts.length - 1, prev + 1),
+          );
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setActiveProductRowIdx((prev) => (prev <= 0 ? 0 : prev - 1));
+          return;
+        }
+        if (e.key === 'PageDown' && safeProdPage < prodTotalPages) {
+          e.preventDefault();
+          setProdPage((p) => Math.min(prodTotalPages, p + 1));
+          setActiveProductRowIdx(0);
+          return;
+        }
+        if (e.key === 'PageUp' && safeProdPage > 1) {
+          e.preventDefault();
+          setProdPage((p) => Math.max(1, p - 1));
+          setActiveProductRowIdx(0);
+          return;
+        }
+        const activeProd =
+          activeProductRowIdx >= 0 ? pagedProducts[activeProductRowIdx] : null;
+        if (activeProd) {
+          if (e.key === ' ') {
+            e.preventDefault();
+            toggleSelectProduct(activeProd.id);
+            return;
+          }
+          if (e.key === 'Enter' && canEditProductPerm && !activeProd.isDemo) {
+            e.preventDefault();
+            handleEditProduct(activeProd);
+            return;
+          }
+          if (e.key === 'F4' && canEditProductPerm && !activeProd.isDemo) {
+            e.preventDefault();
+            setQuickPriceId(activeProd.id);
+            setQuickPriceVal(String(activeProd.price));
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    productFormOpen,
+    clearModalOpen,
+    newTicketModalOpen,
+    savingNewTicket,
+    expandedId,
+    quickPriceId,
+    confirmBulkDeleteProducts,
+    effectiveOpenTabs,
+    activeTab,
+    canAddProductPerm,
+    canEditProductPerm,
+    onAdminCreateTicket,
+    pagedProducts,
+    activeProductRowIdx,
+    safeProdPage,
+    prodTotalPages,
+  ]);
 
   const handleImportProductsExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1226,20 +1802,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleCounterCustomerSignTicket = async (
     ticket: MaintenanceTicket,
-    payload: SignaturePayload,
+    payload?: SignaturePayload,
   ) => {
-    const cleanName = payload.signedName.trim().slice(0, 100);
     const updates: Record<string, unknown> = {
-      customerSignature: payload.signatureDataUrl,
-      customerSignedName: cleanName,
       customerApprovedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (payload) {
+      updates.customerSignature = payload.signatureDataUrl;
+      updates.customerSignedName = payload.signedName.trim().slice(0, 100);
+    }
     if (ticket.status === 'quoted') {
       updates.status = 'in_progress';
     }
     await updateDoc(doc(db, 'maintenance', ticket.id), updates);
-    onNotify(`تم حفظ توقيع العميل بالموافقة على التذكرة ${ticket.ticketCode}`, 'success');
+    onNotify(
+      payload
+        ? `تم حفظ توقيع العميل بالموافقة على التذكرة ${ticket.ticketCode}`
+        : `تم اعتماد موافقة العميل على التذكرة ${ticket.ticketCode}`,
+      'success',
+    );
   };
 
   const handleCustomerSignTicketInvoice = async (inv: Invoice, payload: SignaturePayload) => {
@@ -1369,12 +1951,219 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const createOrOpenInvoiceForOrder = async (
+    order: OrderRecord,
+    autoFromConfirm = false,
+  ): Promise<Invoice | null> => {
+    const existing = invoices.find(
+      (inv) => inv.linkedType === 'order' && inv.linkedId === order.id,
+    );
+    if (existing) {
+      if (!autoFromConfirm) {
+        setOrderInvoiceModal(existing);
+      } else {
+        onNotify(
+          `تم تأكيد الطلب ${order.orderCode} (مرتبط مسبقاً بالفاتورة ${existing.invoiceCode})`,
+          'success',
+        );
+      }
+      return existing;
+    }
+
+    if (!isOwner && !permissions.manageInvoices && !permissions.manageOrders) {
+      return null;
+    }
+
+    setConvertingOrderId(order.id);
+    try {
+      const invoiceCode = generateCode('INV');
+      const lineItems: InvoiceItem[] = order.items.map((item) => {
+        const matchedProd = products.find((p) => p.id === item.productId);
+        const unitCost =
+          typeof item.costPrice === 'number' && item.costPrice > 0
+            ? item.costPrice
+            : matchedProd?.costPrice || 0;
+        const unitPrice = Number(item.price || 0);
+        const qty = Math.max(1, Number(item.qty || 1));
+        return {
+          ...(item.productId ? { productId: item.productId } : {}),
+          description: (item.name || 'صنف من المتجر').slice(0, 160),
+          qty,
+          unitPrice,
+          unitCost,
+        };
+      });
+
+      const deliveryFee = Number(order.deliveryFee || 0);
+      if (order.deliveryMethod === 'delivery' && deliveryFee > 0) {
+        lineItems.push({
+          description: `رسوم التوصيل${order.deliveryArea ? ` — ${order.deliveryArea}` : ''}`.slice(0, 160),
+          qty: 1,
+          unitPrice: deliveryFee,
+          unitCost: 0,
+        });
+      }
+
+      if (lineItems.length === 0) {
+        lineItems.push({
+          description: `طلب متجر رقم ${order.orderCode}`,
+          qty: 1,
+          unitPrice: Number(order.totalAmount || 0),
+          unitCost: 0,
+        });
+      }
+
+      const subtotal = Number(
+        lineItems.reduce((sum, li) => sum + li.qty * li.unitPrice, 0).toFixed(3),
+      );
+      const costTotal = Number(
+        lineItems.reduce((sum, li) => sum + (li.unitCost || 0) * li.qty, 0).toFixed(3),
+      );
+
+      let paymentMethod: InvoicePaymentMethod = 'cod';
+      let paymentAccount: TreasuryAccount = 'cash';
+      let status: 'issued' | 'paid' = 'issued';
+
+      if (order.paymentMethod === 'online_card') {
+        paymentMethod = 'card';
+        paymentAccount = 'bank_muscat';
+        status = 'paid';
+      } else if (order.paymentMethod === 'bank_muscat') {
+        paymentMethod = 'transfer';
+        paymentAccount = 'bank_muscat';
+        status = 'paid';
+      } else if (order.paymentMethod === 'oman_arab_bank') {
+        paymentMethod = 'transfer';
+        paymentAccount = 'oman_arab_bank';
+        status = 'paid';
+      }
+
+      const fallbackName = (
+        currentUserProfile?.displayName ||
+        user.displayName ||
+        'إدارة المركز'
+      ).slice(0, 100);
+      const cleanCustomerName =
+        order.customerName.trim().length >= 2
+          ? order.customerName.trim().slice(0, 100)
+          : 'عميل المتجر';
+      const cleanCustomerPhone =
+        order.customerPhone.trim().length >= 5
+          ? order.customerPhone.trim().slice(0, 24)
+          : '99500475';
+
+      const notesParts = [
+        `فاتورة محوّلة تلقائياً من طلب المتجر ${order.orderCode}`,
+        order.deliveryMethod === 'delivery'
+          ? `توصيل: ${order.deliveryArea || ''} ${order.address || ''}`.trim()
+          : 'استلام من المحل',
+        order.paymentReference ? `مرجع الدفع: ${order.paymentReference}` : '',
+        order.notes ? `ملاحظات: ${order.notes}` : '',
+      ].filter(Boolean);
+      const cleanNotes = notesParts.join(' | ').slice(0, 500);
+
+      const approvedSig = currentUserProfile?.approvedSignature || '';
+      const createPayload: Record<string, unknown> = {
+        invoiceCode,
+        linkedType: 'order',
+        linkedId: order.id.slice(0, 128),
+        linkedCode: order.orderCode.slice(0, 24),
+        customerName: cleanCustomerName,
+        customerPhone: cleanCustomerPhone,
+        items: lineItems,
+        subtotal,
+        discount: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        totalAmount: subtotal,
+        costTotal,
+        paymentMethod,
+        paymentAccount,
+        status,
+        templateId: 'classic_blue',
+        warrantyPeriod: 'حسب ضمان الصنف',
+        notes: cleanNotes,
+        printCount: 0,
+        createdBy: user.uid,
+        createdByName: fallbackName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      if (approvedSig) {
+        createPayload.staffSignature = approvedSig;
+        createPayload.staffSignedName = fallbackName;
+        createPayload.staffSignedAt = serverTimestamp();
+      }
+
+      const ref = await addDoc(collection(db, 'invoices'), createPayload);
+      await onLogDailyActivity({
+        actionType: 'invoice',
+        documentCode: invoiceCode,
+        customerName: cleanCustomerName,
+        amount: subtotal,
+        summary: `تحويل طلب المتجر ${order.orderCode} إلى فاتورة مبيعات ${invoiceCode}`,
+      });
+
+      const createdInvoice: Invoice = {
+        id: ref.id,
+        invoiceCode,
+        linkedType: 'order',
+        linkedId: order.id,
+        linkedCode: order.orderCode,
+        customerName: cleanCustomerName,
+        customerPhone: cleanCustomerPhone,
+        items: lineItems,
+        subtotal,
+        discount: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        totalAmount: subtotal,
+        costTotal,
+        paymentMethod,
+        paymentAccount,
+        status,
+        templateId: 'classic_blue',
+        warrantyPeriod: 'حسب ضمان الصنف',
+        notes: cleanNotes,
+        printCount: 0,
+        ...(approvedSig
+          ? { staffSignature: approvedSig, staffSignedName: fallbackName }
+          : {}),
+        createdBy: user.uid,
+        createdByName: fallbackName,
+        createdAt: null,
+        updatedAt: null,
+      };
+
+      onNotify(
+        autoFromConfirm
+          ? `تم تأكيد الطلب ${order.orderCode} وتحويله تلقائياً إلى الفاتورة ${invoiceCode}`
+          : `تم تحويل الطلب ${order.orderCode} إلى الفاتورة ${invoiceCode} بنجاح`,
+        'success',
+      );
+      setOrderInvoiceModal(createdInvoice);
+      return createdInvoice;
+    } catch {
+      onNotify('تم تحديث الطلب لكن تعذّر إصدار الفاتورة التلقائية، تأكد من الصلاحيات.', 'warning');
+      return null;
+    } finally {
+      setConvertingOrderId(null);
+    }
+  };
+
   const handleSafeUpdateOrder = async (
     id: string,
     updates: { status: OrderStatus; notes: string },
   ) => {
     try {
       await onUpdateOrder(id, updates);
+      if (updates.status === 'confirmed') {
+        const targetOrder = orders.find((ord) => ord.id === id);
+        if (targetOrder) {
+          await createOrOpenInvoiceForOrder(targetOrder, true);
+        }
+      }
     } catch {
       onNotify('تعذّر تحديث حالة الطلب، تأكد من الصلاحيات.', 'error');
     }
@@ -1386,13 +2175,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     playTransactionAlert('test');
     onNotify(`تم تغيير نغمة التنبيه إلى: ${ALERT_SOUND_LABELS[nextTheme].ar}`, 'info');
   };
-
-  const activeTicketsCount = tickets.filter(
-    (tk) => !['delivered', 'cancelled'].includes(tk.status),
-  ).length;
-  const activeOrdersCount = orders.filter(
-    (o) => !['completed', 'cancelled'].includes(o.status),
-  ).length;
 
   const renderSidebarGroupList = () => (
     <div className="space-y-4">
@@ -1407,45 +2189,72 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <button
               type="button"
               onClick={() => toggleGroupCollapse(grp.id)}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-bold text-slate-500 hover:text-slate-800 transition-colors"
+              className="w-full flex items-center justify-between gap-1 px-2 py-1 text-[10.5px] font-bold text-slate-500 hover:text-slate-800 transition-colors"
             >
               <span className="truncate">{grp.groupTitle}</span>
-              <span className="inline-flex items-center gap-1.5 shrink-0">
+              <span className="inline-flex items-center gap-1 shrink-0">
                 {groupHasAlert && isCollapsed && (
                   <span className="text-[10px] font-bold text-rose-600 tabular-nums">!</span>
                 )}
                 {isCollapsed ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                  <ChevronDown className="h-3 w-3 text-slate-400" />
                 ) : (
-                  <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+                  <ChevronUp className="h-3 w-3 text-slate-400" />
                 )}
               </span>
             </button>
 
             {!isCollapsed && (
-              <div className="mt-1.5 space-y-1">
+              <div className="mt-0.5 space-y-0.5">
                 {grp.items.map((item) => {
                   const isActive = activeTab === item.id;
+                  const isOpened = effectiveOpenTabs.includes(item.id);
+                  const activeStyle =
+                    item.accentTone === 'emerald'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : item.accentTone === 'rose'
+                        ? 'bg-rose-700 text-white shadow-xs'
+                        : 'bg-sky-600 text-white shadow-xs';
+                  const idleStyle =
+                    item.accentTone === 'emerald'
+                      ? 'text-emerald-950 hover:bg-emerald-50 border-r-2 border-r-emerald-500'
+                      : item.accentTone === 'rose'
+                        ? 'text-rose-950 hover:bg-rose-50 border-r-2 border-r-rose-600'
+                        : 'text-slate-700 hover:bg-slate-100/90 hover:text-slate-900';
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => handleSelectTab(item.id)}
-                      className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors min-h-[42px] whitespace-nowrap ${
-                        isActive
-                          ? 'bg-sky-600 text-white shadow-xs'
-                          : 'text-slate-700 hover:bg-slate-100/90 hover:text-slate-900'
+                      className={`w-full flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-[13px] font-bold transition-colors min-h-[36px] whitespace-nowrap ${
+                        isActive ? activeStyle : idleStyle
                       }`}
                     >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <span className={isActive ? 'text-white' : 'text-slate-500'}>
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={
+                            isActive
+                              ? 'text-white shrink-0'
+                              : item.accentTone === 'emerald'
+                                ? 'text-emerald-600 shrink-0'
+                                : item.accentTone === 'rose'
+                                  ? 'text-rose-700 shrink-0'
+                                  : 'text-slate-500 shrink-0'
+                          }
+                        >
                           {item.icon}
                         </span>
                         <span className="truncate">{item.label}</span>
+                        {!isActive && isOpened && (
+                          <span
+                            title="مفتوحة في التبويبات"
+                            className="h-1.5 w-1.5 rounded-full bg-sky-500 shrink-0"
+                          />
+                        )}
                       </span>
                       {item.badge !== undefined && item.badge > 0 && (
                         <span
-                          className={`shrink-0 text-xs font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
+                          className={`shrink-0 text-[11px] font-bold tabular-nums px-1 py-0.5 rounded-md ${
                             item.urgentTone === 'rose'
                               ? isActive
                                 ? 'bg-white/25 text-white'
@@ -1474,14 +2283,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   );
 
   const renderSoundControls = (compact = false) => (
-    <div className={compact ? 'flex items-center gap-2' : 'space-y-2'}>
-      <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 min-h-[40px]">
-        <Volume2 className="h-4 w-4 text-sky-600 shrink-0" />
+    <div className={compact ? 'flex items-center gap-1.5' : 'space-y-1'}>
+      <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-1.5 py-1 min-h-[32px]">
+        <Volume2 className="h-3.5 w-3.5 text-sky-600 shrink-0" />
         <select
           value={soundTheme}
           onChange={(e) => handleSoundThemeChange(e.target.value as AlertSoundTheme)}
           aria-label={t('اختيار صوت التنبيه', 'Select alert tone')}
-          className="w-full bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"
+          className="w-full min-w-0 bg-transparent text-[11px] font-semibold text-slate-700 focus:outline-none cursor-pointer"
         >
           {(Object.keys(ALERT_SOUND_LABELS) as AlertSoundTheme[]).map((k) => (
             <option key={k} value={k} className="text-slate-900">
@@ -1494,7 +2303,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         type="button"
         onClick={onToggleSound}
         title={t('تشغيل أو كتم التنبيه الصوتي', 'Toggle sound notifications')}
-        className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors min-h-[40px] whitespace-nowrap shrink-0 ${
+        className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors min-h-[32px] whitespace-nowrap shrink-0 ${
           compact ? '' : 'w-full'
         } ${
           soundEnabled
@@ -1503,19 +2312,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }`}
       >
         {soundEnabled ? (
-          <BellRing className="h-4 w-4 text-emerald-600 shrink-0" />
+          <BellRing className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
         ) : (
-          <BellOff className="h-4 w-4 text-slate-400 shrink-0" />
+          <BellOff className="h-3.5 w-3.5 text-slate-400 shrink-0" />
         )}
-        <span>{soundEnabled ? t('التنبيه الصوتي مفعّل', 'Sound On') : t('التنبيه الصوتي مكتوم', 'Sound Muted')}</span>
+        <span className="truncate">{soundEnabled ? t('الصوت مفعّل', 'Sound On') : t('الصوت مكتوم', 'Muted')}</span>
       </button>
     </div>
   );
 
   return (
-    <section className="w-full max-w-[1280px] lg:max-w-[80%] mx-auto px-2.5 sm:px-4 xl:px-5 py-2.5 sm:py-3.5">
+    <section className="w-full max-w-none mx-auto px-2 py-1">
       {/* MOBILE & TABLET (< lg): Compact Single-Direction Grouped Bar + Side Drawer Trigger */}
-      <div className="lg:hidden mb-4 rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden">
+      <div className="no-print lg:hidden mb-3 rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden">
         <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-100">
           <button
             type="button"
@@ -1657,7 +2466,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* MOBILE & TABLET SLIDE-OVER SIDE DRAWER (Right in Arabic RTL / Left in English LTR) */}
       {mobileDrawerOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 flex">
+        <div className="no-print lg:hidden fixed inset-0 z-50 flex">
           <button
             type="button"
             aria-label={t('إغلاق القائمة', 'Close navigation')}
@@ -1711,7 +2520,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* DESKTOP TOP-BAR MODE (Optional 1-click toggle for users who prefer horizontal top navigation) */}
       {navLayout === 'top' && (
-        <div className="hidden lg:block mb-5 rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden">
+        <div className="no-print hidden lg:block mb-4 rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden">
           <div className="flex items-center justify-between gap-4 px-4 py-2.5 bg-slate-50/90 border-b border-slate-200/70">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               {visibleNavGroups.map((grp) => {
@@ -1808,81 +2617,237 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* MAIN WORKSPACE SHELL: Logical Start Sidebar (Right in AR / Left in EN) + Content Viewport */}
+      {/* MAIN WORKSPACE SHELL: Fixed Sticky Right Sidebar (AR RTL) + Full-Width Multi-Tab Viewport */}
       <div
         className={
           navLayout === 'sidebar'
-            ? 'lg:grid lg:grid-cols-[220px_minmax(0,1fr)] lg:items-start lg:gap-4'
+            ? 'lg:grid lg:grid-cols-[150px_minmax(0,1fr)] lg:items-start lg:gap-2'
             : 'block'
         }
       >
-        {/* DESKTOP SIDEBAR (Default: Automatically Right in Arabic RTL, Left in English LTR) */}
+        {/* FIXED / STICKY DESKTOP SIDEBAR (Compact width tailored tightly to labels) */}
         {navLayout === 'sidebar' && (
           <aside
             aria-label={t('قائمة أقسام الإدارة', 'Admin sidebar navigation')}
-            className="hidden lg:flex lg:flex-col sticky top-[68px] max-h-[calc(100vh-80px)] rounded-xl bg-white border border-slate-200/90 shadow-xs overflow-hidden"
+            className="no-print hidden lg:flex lg:flex-col sticky top-[46px] h-[calc(100vh-50px)] rounded-xl bg-white border border-slate-200/90 shadow-xs overflow-hidden"
           >
-            <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-100">
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-slate-900 truncate">
-                  {t('لوحة الإدارة', 'Admin Panel')}
-                </p>
-                <p className="text-[11px] text-slate-500 truncate">
-                  {currentStaffName} · <span className="font-semibold text-sky-700">{resolvedRoleLabel}</span>
-                </p>
-              </div>
+            <div className="flex items-center justify-between gap-1 px-1.5 py-1.5 border-b border-slate-100 bg-slate-50/70">
+              <button
+                type="button"
+                onClick={handleCloseAllTabs}
+                title={t('إغلاق جميع التبويبات الأخرى', 'Close other open tabs')}
+                className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-1.5 py-1 text-[11px] font-extrabold text-rose-700 hover:bg-rose-100 transition-colors whitespace-nowrap"
+              >
+                <X className="h-3 w-3 shrink-0" />
+                <span className="truncate">{t('إغلاق التبويبات', 'Close Tabs')}</span>
+                {effectiveOpenTabs.length > 1 && (
+                  <span className="rounded bg-rose-600 px-1 text-[9px] text-white tabular-nums">
+                    {effectiveOpenTabs.length}
+                  </span>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => toggleNavLayout('top')}
                 title={t('تحويل إلى شريط علوي', 'Switch to top bar')}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-sky-600 shrink-0 transition-colors"
+                className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-sky-600 shrink-0 transition-colors"
               >
                 <LayoutPanelTop className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            <nav className="flex-1 overflow-y-auto p-2">{renderSidebarGroupList()}</nav>
+            <nav className="flex-1 overflow-y-auto p-1">{renderSidebarGroupList()}</nav>
 
-            <div className="border-t border-slate-100 bg-slate-50/70 p-2 space-y-1.5">
+            <div className="border-t border-slate-100 bg-slate-50/80 p-1 space-y-1">
               {renderSoundControls(false)}
               <button
                 type="button"
                 onClick={onSwitchUser}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-white px-2.5 py-1.5 text-xs font-bold text-sky-700 hover:bg-sky-50 transition-colors"
+                className="w-full inline-flex items-center justify-center gap-1 rounded-lg border border-sky-200 bg-white px-1.5 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-50 transition-colors whitespace-nowrap"
               >
-                <KeyRound className="h-3.5 w-3.5" />
-                <span>{t('تبديل المستخدم', 'Switch User')}</span>
+                <KeyRound className="h-3 w-3 shrink-0" />
+                <span className="truncate">{t('تبديل المستخدم', 'Switch')}</span>
               </button>
             </div>
           </aside>
         )}
 
-        {/* MAIN CONTENT AREA */}
-        <div className="min-w-0 space-y-3">
-          {/* Contextual Workspace Header (Clean Breadcrumb + Section Title) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-slate-200/90 px-3.5 py-2 shadow-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <h1 className="text-base font-bold text-slate-900 truncate">
-                {activeNavItem?.label || t('مركز التقنية الحديثة - صلالة', 'Modern Technology Center')}
-              </h1>
-              <span className="hidden sm:inline text-xs text-slate-400">
-                / {activeGroup?.groupTitle}
-              </span>
+        {/* MAIN FULL-WIDTH MULTI-TAB WORKSPACE AREA */}
+        <div className="min-w-0 space-y-1.5">
+          {/* HORIZONTAL QUICK TOP BAR: متابعة الصيانة + متابعة المتجر + تقرير اليومية + الفنيين */}
+          {visibleTopBarItems.length > 0 && (
+            <div className="no-print flex items-center gap-1.5 overflow-x-auto no-scrollbar rounded-xl bg-white border border-slate-200/90 px-2 py-1 shadow-xs">
+              {visibleTopBarItems.map((item) => {
+                const isActive =
+                  activeTab === item.id ||
+                  ((activeTab === 'tickets' || activeTab === 'orders') &&
+                    splitOpsMode === 'split' &&
+                    (item.id === 'tickets' || item.id === 'orders'));
+                const isTicketsItem = item.id === 'tickets';
+                const isOrdersItem = item.id === 'orders';
+                const btnStyle = isTicketsItem
+                  ? isActive
+                    ? 'bg-gradient-to-l from-amber-600 to-orange-500 text-white shadow-xs'
+                    : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+                  : isOrdersItem
+                    ? isActive
+                      ? 'bg-gradient-to-l from-emerald-600 to-teal-600 text-white shadow-xs'
+                      : 'bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
+                    : isActive
+                      ? 'bg-sky-600 text-white shadow-xs'
+                      : 'bg-slate-50 text-slate-700 border border-slate-200/80 hover:bg-sky-50 hover:text-sky-800 hover:border-sky-200';
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      if (isTicketsItem || isOrdersItem) {
+                        setSplitOpsMode('split');
+                      }
+                      handleSelectTab(item.id);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${btnStyle}`}
+                  >
+                    <span
+                      className={
+                        isActive
+                          ? 'text-white'
+                          : isTicketsItem
+                            ? 'text-amber-600'
+                            : isOrdersItem
+                              ? 'text-emerald-600'
+                              : 'text-sky-600'
+                      }
+                    >
+                      {item.icon}
+                    </span>
+                    <span>{item.label}</span>
+                    {item.badge !== undefined && (
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                          item.badge > 0
+                            ? isActive
+                              ? 'bg-white/25 text-white'
+                              : isTicketsItem
+                                ? 'bg-amber-600 text-white'
+                                : isOrdersItem
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-sky-600 text-white'
+                            : isActive
+                              ? 'bg-white/15 text-white/90'
+                              : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
-            <div className="flex items-center gap-2 text-xs text-slate-500 shrink-0">
+          )}
+
+          {/* STICKY FULL-WIDTH OPEN TABS BAR + PER-SCREEN NAVIGATION / REFRESH / CLOSE CONTROLS */}
+          <div className="no-print sticky top-[46px] z-30 flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-white/95 backdrop-blur-xs border border-slate-200/90 px-2 py-1 shadow-xs">
+            {/* Open Tabs Strip (Side-by-side without closing previous tabs) */}
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar flex-1 min-w-0">
+              {effectiveOpenTabs.map((tId) => {
+                const navMeta = allNavItems.find((i) => i.id === tId);
+                if (!navMeta) return null;
+                const isActive = activeTab === tId;
+                const tabToneClass = isActive
+                  ? navMeta.accentTone === 'emerald'
+                    ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                    : navMeta.accentTone === 'rose'
+                      ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
+                      : 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                  : navMeta.accentTone === 'emerald'
+                    ? 'bg-emerald-50/70 text-emerald-950 border-emerald-200 hover:bg-emerald-100'
+                    : navMeta.accentTone === 'rose'
+                      ? 'bg-rose-50/70 text-rose-950 border-rose-200 hover:bg-rose-100'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100';
+
+                return (
+                  <div
+                    key={tId}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 min-h-[32px] text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${tabToneClass}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab(tId)}
+                      className="inline-flex items-center gap-1.5 focus:outline-none"
+                    >
+                      <span className={isActive ? 'text-white' : 'opacity-80'}>{navMeta.icon}</span>
+                      <span>{navMeta.label}</span>
+                    </button>
+                    {effectiveOpenTabs.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCloseTab(tId);
+                        }}
+                        title={`إغلاق تبويب ${navMeta.label}`}
+                        aria-label={`إغلاق تبويب ${navMeta.label}`}
+                        className={`rounded p-0.5 transition-colors ${
+                          isActive
+                            ? 'text-white/80 hover:bg-white/20 hover:text-white'
+                            : 'text-slate-400 hover:bg-black/10 hover:text-slate-900'
+                        }`}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Per-Screen Controls: Prev/Next Open Tab, Refresh, Close Active Screen */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {effectiveOpenTabs.length > 1 && (
+                <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleStepOpenTab(-1)}
+                    title="التبويب المفتوح السابق"
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-slate-700 hover:bg-white hover:text-slate-950"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStepOpenTab(1)}
+                    title="التبويب المفتوح التالي"
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-slate-700 hover:bg-white hover:text-slate-950"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
-                onClick={toggleSummaries}
-                title={showSummaries ? t('إخفاء الملخصات', 'Hide Summaries') : t('إظهار الملخصات', 'Show Summaries')}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap transition-colors ${
-                  showSummaries
-                    ? 'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                }`}
+                onClick={handleRefreshActiveTab}
+                title={t('تحديث الشاشة الحالية', 'Refresh current screen')}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 min-h-[32px] text-xs font-bold text-sky-800 hover:bg-sky-100 whitespace-nowrap transition-colors"
               >
-                {showSummaries ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                <span>{showSummaries ? t('إخفاء الملخصات', 'Hide Summaries') : t('إظهار الملخصات', 'Show Summaries')}</span>
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>{t('تحديث', 'Refresh')}</span>
               </button>
+
+              {effectiveOpenTabs.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => handleCloseTab(activeTab)}
+                  title={t('إغلاق الشاشة الحالية', 'Close current screen')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 min-h-[32px] text-xs font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap transition-colors"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>{t('إغلاق', 'Close')}</span>
+                </button>
+              )}
+
               {isOwner &&
                 onClearRecords &&
                 (products.length > 0 ||
@@ -1893,112 +2858,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => setClearModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap"
+                    title="حذف السجلات والطلبات"
+                    className="hidden 2xl:inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 min-h-[32px] text-xs font-bold text-rose-700 hover:bg-rose-50 whitespace-nowrap"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    <span>حذف السجلات والطلبات</span>
+                    <span>حذف السجلات</span>
                   </button>
                 )}
-              <span className="hidden sm:inline font-semibold text-slate-800">{currentStaffName}</span>
-              <span className="hidden sm:inline" aria-hidden="true">·</span>
-              <span className="hidden sm:inline font-bold text-sky-700">{resolvedRoleLabel}</span>
             </div>
           </div>
 
-          {/* Global Cross-Screen Strip: ONLY Store Orders & Maintenance (controlled by showSummaries) */}
-          {showSummaries && (isOwner || permissions.manageMaintenance || permissions.manageOrders) && (
-            <div className="grid grid-cols-2 gap-2">
-              {(isOwner || permissions.manageMaintenance) && (
-                <button
-                  type="button"
-                  onClick={() => allowedTabIds.includes('tickets') && handleSelectTab('tickets')}
-                  className={`rounded-xl bg-white border px-3 py-2 flex items-center justify-between gap-2 text-start transition-colors ${
-                    activeTab === 'tickets'
-                      ? 'border-sky-400 ring-1 ring-sky-100'
-                      : 'border-slate-200/90 hover:border-sky-300'
-                  }`}
-                >
-                  <span className="text-[11px] font-medium text-slate-500 truncate">
-                    {t('صيانة نشطة', 'Active Tickets')}
-                  </span>
-                  <span className="text-base font-extrabold text-slate-900 tabular-nums shrink-0">
-                    {activeTicketsCount}
-                  </span>
-                </button>
-              )}
-
-              {(isOwner || permissions.manageOrders) && (
-                <button
-                  type="button"
-                  onClick={() => allowedTabIds.includes('orders') && handleSelectTab('orders')}
-                  className={`rounded-xl bg-white border px-3 py-2 flex items-center justify-between gap-2 text-start transition-colors ${
-                    activeTab === 'orders'
-                      ? 'border-sky-400 ring-1 ring-sky-100'
-                      : 'border-slate-200/90 hover:border-sky-300'
-                  }`}
-                >
-                  <span className="text-[11px] font-medium text-slate-500 truncate">
-                    {t('مشتريات وطلبات المتجر النشطة', 'Active Store Orders')}
-                  </span>
-                  <span className="text-base font-extrabold text-slate-900 tabular-nums shrink-0">
-                    {activeOrdersCount}
-                  </span>
-                </button>
-              )}
-            </div>
-          )}
-
-      {/* REPORTS TAB (Owner & viewFinancialTotals permission) */}
-      {activeTab === 'reports' && canViewTotals && (
-        <OwnerReportsPanel
-          orders={orders}
-          tickets={tickets}
-          invoices={invoices}
-          quotations={quotations}
-          products={products}
-          suppliers={suppliers}
-          customersLedger={customersLedger}
-          purchases={purchases}
-          expenses={expenses}
-          receipts={receipts}
-          returnsLedger={returnsLedger}
-          transfers={transfers}
-          onNotify={onNotify}
-        />
-      )}
-
-      {/* DAILY JOURNAL REPORT TAB (Owner & viewDailyReport permission) */}
-      {activeTab === 'daily_report' && (isOwner || Boolean(permissions.viewDailyReport)) && (
-        <DailyJournalReportPanel
-          invoices={invoices}
-          orders={orders}
-          tickets={tickets}
-          quotations={quotations}
-          purchases={purchases}
-          expenses={expenses}
-          receipts={receipts}
-          returnsLedger={returnsLedger}
-          transfers={transfers}
-          dailyLogs={dailyLogs}
-          isOwner={isOwner}
-          onNotify={onNotify}
-        />
-      )}
-
-      {/* ACCOUNTING, SUPPLIERS, TREASURY, RECEIVABLES, EXPENSES, RETURNS */}
-      {activeTab === 'accounting' &&
-        (isOwner || permissions.manageAccounting || permissions.manageSuppliers) && (
-          <AccountingPanel
-            canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
-            canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
-            canDeleteRecords={canDeleteRecords}
-            canViewTotals={canViewTotals}
-            showSummaries={showSummaries}
-            isOwner={isOwner}
-            actorUid={user.uid}
-            actorName={user.displayName || 'إدارة المركز'}
-            products={products}
+      {/* REPORTS TAB (Kept mounted while open in MDI tabs) */}
+      {effectiveOpenTabs.includes('reports') && canViewTotals && (
+        <div
+          key={`reports-${tabRefreshKeys.reports || 0}`}
+          className={activeTab === 'reports' ? 'block' : 'hidden'}
+        >
+          <OwnerReportsPanel
+            orders={orders}
+            tickets={tickets}
             invoices={invoices}
+            quotations={quotations}
+            products={products}
             suppliers={suppliers}
             customersLedger={customersLedger}
             purchases={purchases}
@@ -2006,42 +2887,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             receipts={receipts}
             returnsLedger={returnsLedger}
             transfers={transfers}
-            onAddSupplier={onAddSupplier}
-            onDeleteSupplier={onDeleteSupplier}
-            onAddCustomerLedger={onAddCustomerLedger}
-            onBulkImportParties={onBulkImportParties}
-            onDeleteCustomerLedger={onDeleteCustomerLedger}
-            onRecordPurchase={onRecordPurchase}
-            onDeletePurchase={onDeletePurchase}
-            onRecordExpense={onRecordExpense}
-            onDeleteExpense={onDeleteExpense}
-            onRecordReceipt={onRecordReceipt}
-            onDeleteReceipt={onDeleteReceipt}
-            onRecordReturn={onRecordReturn}
-            onDeleteReturn={onDeleteReturn}
-            onRecordTransfer={onRecordTransfer}
-            onDeleteTransfer={onDeleteTransfer}
-            onToast={onNotify}
+            approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
+            onNotify={onNotify}
           />
-        )}
+        </div>
+      )}
 
-      {/* INVOICES & PURCHASES TAB */}
-      {activeTab === 'invoices' &&
-        Boolean(
-          isOwner ||
-            permissions.manageInvoices ||
-            permissions.manageSuppliers ||
-            permissions.manageAccounting,
-        ) && (
+      {/* DAILY JOURNAL REPORT TAB */}
+      {effectiveOpenTabs.includes('daily_report') && (isOwner || Boolean(permissions.viewDailyReport)) && (
+        <div
+          key={`daily_report-${tabRefreshKeys.daily_report || 0}`}
+          className={activeTab === 'daily_report' ? 'block' : 'hidden'}
+        >
+          <DailyJournalReportPanel
+            invoices={invoices}
+            orders={orders}
+            tickets={tickets}
+            quotations={quotations}
+            purchases={purchases}
+            expenses={expenses}
+            receipts={receipts}
+            returnsLedger={returnsLedger}
+            transfers={transfers}
+            dailyLogs={dailyLogs}
+            isOwner={isOwner}
+            onNotify={onNotify}
+          />
+        </div>
+      )}
+
+      {/* DEDICATED SALES INVOICES TAB (بيع — الأخضر الاحترافي، محفوظ مفتوحاً عند التنقل بين التبويبات) */}
+      {effectiveOpenTabs.includes('sales') && allowedTabIds.includes('sales') && (
+        <div
+          key={`sales-${tabRefreshKeys.sales || 0}`}
+          className={activeTab === 'sales' ? 'block' : 'hidden'}
+        >
           <InvoicesPanel
+            lockedMode="sales"
             invoices={invoices}
             orders={orders}
             tickets={tickets}
             quotations={quotations}
             products={products}
+            customCategories={customCategories}
             customersLedger={customersLedger}
             suppliers={suppliers}
             purchases={purchases}
+            returns={returnsLedger}
             technicians={technicians}
             actorId={user.uid}
             actorName={user.displayName || 'إدارة المركز'}
@@ -2050,47 +2942,397 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             showSummaries={showSummaries}
             approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
             maxDiscountPercent={currentUserProfile?.maxDiscountPercent}
-            allowedDiscountCustomer={currentUserProfile?.allowedDiscountCustomer}
+            maxDiscountAmount={currentUserProfile?.maxDiscountAmount}
+            granularPermissions={currentUserProfile?.granularPermissions}
             maxPrintCount={currentUserProfile?.maxPrintCount}
             canEditInvoices={isOwner || Boolean(permissions.manageInvoices)}
             canManageSalesInvoices={isOwner || Boolean(permissions.manageInvoices)}
-            canManagePurchases={Boolean(
-              isOwner ||
-                permissions.manageInvoices ||
-                permissions.manageSuppliers ||
-                permissions.manageAccounting,
-            )}
+            canManagePurchases={false}
             canDeleteRecords={canDeleteRecords}
             initialEditInvoiceId={initialEditInvoiceId}
             onClearInitialEdit={() => setInitialEditInvoiceId(null)}
-            onRecordPurchase={onRecordPurchase}
-            onDeletePurchase={onDeletePurchase}
+            onAddStoreCategory={onAddStoreCategory}
+            onSaveProduct={onSaveProduct}
+            onAddCustomerLedger={onAddCustomerLedger}
+            onRecordReturn={onRecordReturn}
+            onDeleteReturn={onDeleteReturn}
             onLogDailyActivity={async (entry) => {
               await onLogDailyActivity(entry);
             }}
             onNotify={onNotify}
           />
+        </div>
+      )}
+
+      {/* DEDICATED PURCHASE INVOICES TAB (شراء — الأحمر الاحترافي، محفوظ مفتوحاً عند التنقل بين التبويبات) */}
+      {effectiveOpenTabs.includes('purchases') && allowedTabIds.includes('purchases') && (
+          <div
+            key={`purchases-${tabRefreshKeys.purchases || 0}`}
+            className={activeTab === 'purchases' ? 'block' : 'hidden'}
+          >
+            <InvoicesPanel
+              lockedMode="purchases"
+              invoices={invoices}
+              orders={orders}
+              tickets={tickets}
+              quotations={quotations}
+              products={products}
+              customCategories={customCategories}
+              customersLedger={customersLedger}
+              suppliers={suppliers}
+              purchases={purchases}
+              returns={returnsLedger}
+              technicians={technicians}
+              actorId={user.uid}
+              actorName={user.displayName || 'إدارة المركز'}
+              isOwner={isOwner}
+              canViewTotals={canViewTotals}
+              showSummaries={showSummaries}
+              approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
+              maxDiscountPercent={currentUserProfile?.maxDiscountPercent}
+              maxDiscountAmount={currentUserProfile?.maxDiscountAmount}
+              granularPermissions={currentUserProfile?.granularPermissions}
+              maxPrintCount={currentUserProfile?.maxPrintCount}
+              canEditInvoices={isOwner || Boolean(permissions.manageInvoices)}
+              canManageSalesInvoices={false}
+              canManagePurchases={true}
+              canDeleteRecords={canDeleteRecords}
+              onAddStoreCategory={onAddStoreCategory}
+              onSaveProduct={onSaveProduct}
+              onRecordPurchase={onRecordPurchase}
+              onUpdatePurchase={onUpdatePurchase}
+              onDeletePurchase={onDeletePurchase}
+              onRecordReturn={onRecordReturn}
+              onDeleteReturn={onDeleteReturn}
+              onLogDailyActivity={async (entry) => {
+                await onLogDailyActivity(entry);
+              }}
+              onNotify={onNotify}
+            />
+          </div>
         )}
 
-      {/* QUOTATIONS TAB */}
-      {activeTab === 'quotations' &&
-        Boolean(permissions.manageQuotations || permissions.manageInvoices) && (
-          <QuotationsPanel
-            quotations={quotations}
+      {/* DEDICATED RECEIPT VOUCHER TAB (سند قبض — الأخضر الاحترافي) */}
+      {effectiveOpenTabs.includes('receipt_voucher') && allowedTabIds.includes('receipt_voucher') && (
+          <div
+            key={`receipt_voucher-${tabRefreshKeys.receipt_voucher || 0}`}
+            className={activeTab === 'receipt_voucher' ? 'block' : 'hidden'}
+          >
+            <AccountingPanel
+              lockedView="receipts"
+              canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
+              canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
+              canDeleteRecords={canDeleteRecords}
+              canViewTotals={canViewTotals}
+              showSummaries={showSummaries}
+              isOwner={isOwner}
+              granularPermissions={currentUserProfile?.granularPermissions}
+              actorUid={user.uid}
+              actorName={user.displayName || 'إدارة المركز'}
+              approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
+              products={products}
+              invoices={invoices}
+              orders={orders}
+              tickets={tickets}
+              quotations={quotations}
+              suppliers={suppliers}
+              customersLedger={customersLedger}
+              purchases={purchases}
+              expenses={expenses}
+              receipts={receipts}
+              returnsLedger={returnsLedger}
+              transfers={transfers}
+              onAddSupplier={onAddSupplier}
+              onDeleteSupplier={onDeleteSupplier}
+              onAddCustomerLedger={onAddCustomerLedger}
+              onBulkImportParties={onBulkImportParties}
+              onDeleteCustomerLedger={onDeleteCustomerLedger}
+              onRecordPurchase={onRecordPurchase}
+              onDeletePurchase={onDeletePurchase}
+              onRecordExpense={onRecordExpense}
+              onDeleteExpense={onDeleteExpense}
+              onRecordReceipt={onRecordReceipt}
+              onDeleteReceipt={onDeleteReceipt}
+              onRecordReturn={onRecordReturn}
+              onDeleteReturn={onDeleteReturn}
+              onRecordTransfer={onRecordTransfer}
+              onDeleteTransfer={onDeleteTransfer}
+              onToast={onNotify}
+            />
+          </div>
+        )}
+
+      {/* DEDICATED PAYMENT VOUCHER TAB (سند صرف — الأحمر الاحترافي) */}
+      {effectiveOpenTabs.includes('payment_voucher') && allowedTabIds.includes('payment_voucher') && (
+          <div
+            key={`payment_voucher-${tabRefreshKeys.payment_voucher || 0}`}
+            className={activeTab === 'payment_voucher' ? 'block' : 'hidden'}
+          >
+            <AccountingPanel
+              lockedView="expenses"
+              canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
+              canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
+              canDeleteRecords={canDeleteRecords}
+              canViewTotals={canViewTotals}
+              showSummaries={showSummaries}
+              isOwner={isOwner}
+              granularPermissions={currentUserProfile?.granularPermissions}
+              actorUid={user.uid}
+              actorName={user.displayName || 'إدارة المركز'}
+              approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
+              products={products}
+              invoices={invoices}
+              orders={orders}
+              tickets={tickets}
+              quotations={quotations}
+              suppliers={suppliers}
+              customersLedger={customersLedger}
+              purchases={purchases}
+              expenses={expenses}
+              receipts={receipts}
+              returnsLedger={returnsLedger}
+              transfers={transfers}
+              onAddSupplier={onAddSupplier}
+              onDeleteSupplier={onDeleteSupplier}
+              onAddCustomerLedger={onAddCustomerLedger}
+              onBulkImportParties={onBulkImportParties}
+              onDeleteCustomerLedger={onDeleteCustomerLedger}
+              onRecordPurchase={onRecordPurchase}
+              onDeletePurchase={onDeletePurchase}
+              onRecordExpense={onRecordExpense}
+              onDeleteExpense={onDeleteExpense}
+              onRecordReceipt={onRecordReceipt}
+              onDeleteReceipt={onDeleteReceipt}
+              onRecordReturn={onRecordReturn}
+              onDeleteReturn={onDeleteReturn}
+              onRecordTransfer={onRecordTransfer}
+              onDeleteTransfer={onDeleteTransfer}
+              onToast={onNotify}
+            />
+          </div>
+        )}
+
+      {/* DEDICATED CUSTOMERS TAB (العملاء) */}
+      {effectiveOpenTabs.includes('customers_dir') && allowedTabIds.includes('customers_dir') && (
+          <div
+            key={`customers_dir-${tabRefreshKeys.customers_dir || 0}`}
+            className={activeTab === 'customers_dir' ? 'block' : 'hidden'}
+          >
+            <AccountingPanel
+              lockedView="customers"
+              canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
+              canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
+              canDeleteRecords={canDeleteRecords}
+              canViewTotals={canViewTotals}
+              showSummaries={showSummaries}
+              isOwner={isOwner}
+              granularPermissions={currentUserProfile?.granularPermissions}
+              actorUid={user.uid}
+              actorName={user.displayName || 'إدارة المركز'}
+              approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
+              products={products}
+              invoices={invoices}
+              orders={orders}
+              tickets={tickets}
+              quotations={quotations}
+              suppliers={suppliers}
+              customersLedger={customersLedger}
+              purchases={purchases}
+              expenses={expenses}
+              receipts={receipts}
+              returnsLedger={returnsLedger}
+              transfers={transfers}
+              onAddSupplier={onAddSupplier}
+              onDeleteSupplier={onDeleteSupplier}
+              onAddCustomerLedger={onAddCustomerLedger}
+              onBulkImportParties={onBulkImportParties}
+              onDeleteCustomerLedger={onDeleteCustomerLedger}
+              onRecordPurchase={onRecordPurchase}
+              onDeletePurchase={onDeletePurchase}
+              onRecordExpense={onRecordExpense}
+              onDeleteExpense={onDeleteExpense}
+              onRecordReceipt={onRecordReceipt}
+              onDeleteReceipt={onDeleteReceipt}
+              onRecordReturn={onRecordReturn}
+              onDeleteReturn={onDeleteReturn}
+              onRecordTransfer={onRecordTransfer}
+              onDeleteTransfer={onDeleteTransfer}
+              onToast={onNotify}
+            />
+          </div>
+        )}
+
+      {/* DEDICATED SUPPLIERS TAB (الموردون) */}
+      {effectiveOpenTabs.includes('suppliers_dir') && allowedTabIds.includes('suppliers_dir') && (
+          <div
+            key={`suppliers_dir-${tabRefreshKeys.suppliers_dir || 0}`}
+            className={activeTab === 'suppliers_dir' ? 'block' : 'hidden'}
+          >
+            <AccountingPanel
+              lockedView="suppliers"
+              canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
+              canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
+              canDeleteRecords={canDeleteRecords}
+              canViewTotals={canViewTotals}
+              showSummaries={showSummaries}
+              isOwner={isOwner}
+              granularPermissions={currentUserProfile?.granularPermissions}
+              actorUid={user.uid}
+              actorName={user.displayName || 'إدارة المركز'}
+              approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
+              products={products}
+              invoices={invoices}
+              orders={orders}
+              tickets={tickets}
+              quotations={quotations}
+              suppliers={suppliers}
+              customersLedger={customersLedger}
+              purchases={purchases}
+              expenses={expenses}
+              receipts={receipts}
+              returnsLedger={returnsLedger}
+              transfers={transfers}
+              onAddSupplier={onAddSupplier}
+              onDeleteSupplier={onDeleteSupplier}
+              onAddCustomerLedger={onAddCustomerLedger}
+              onBulkImportParties={onBulkImportParties}
+              onDeleteCustomerLedger={onDeleteCustomerLedger}
+              onRecordPurchase={onRecordPurchase}
+              onDeletePurchase={onDeletePurchase}
+              onRecordExpense={onRecordExpense}
+              onDeleteExpense={onDeleteExpense}
+              onRecordReceipt={onRecordReceipt}
+              onDeleteReceipt={onDeleteReceipt}
+              onRecordReturn={onRecordReturn}
+              onDeleteReturn={onDeleteReturn}
+              onRecordTransfer={onRecordTransfer}
+              onDeleteTransfer={onDeleteTransfer}
+              onToast={onNotify}
+            />
+          </div>
+        )}
+
+      {/* DEDICATED TREASURY TAB (الخزينة) */}
+      {effectiveOpenTabs.includes('treasury') && allowedTabIds.includes('treasury') && (
+          <div
+            key={`treasury-${tabRefreshKeys.treasury || 0}`}
+            className={activeTab === 'treasury' ? 'block' : 'hidden'}
+          >
+            <AccountingPanel
+              lockedView="treasury"
+              canManageSuppliers={isOwner || Boolean(permissions.manageSuppliers)}
+              canManageAccounting={isOwner || Boolean(permissions.manageAccounting)}
+              canDeleteRecords={canDeleteRecords}
+              canViewTotals={canViewTotals}
+              showSummaries={showSummaries}
+              isOwner={isOwner}
+              granularPermissions={currentUserProfile?.granularPermissions}
+              actorUid={user.uid}
+              actorName={user.displayName || 'إدارة المركز'}
+              approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
+              products={products}
+              invoices={invoices}
+              orders={orders}
+              tickets={tickets}
+              quotations={quotations}
+              suppliers={suppliers}
+              customersLedger={customersLedger}
+              purchases={purchases}
+              expenses={expenses}
+              receipts={receipts}
+              returnsLedger={returnsLedger}
+              transfers={transfers}
+              onAddSupplier={onAddSupplier}
+              onDeleteSupplier={onDeleteSupplier}
+              onAddCustomerLedger={onAddCustomerLedger}
+              onBulkImportParties={onBulkImportParties}
+              onDeleteCustomerLedger={onDeleteCustomerLedger}
+              onRecordPurchase={onRecordPurchase}
+              onDeletePurchase={onDeletePurchase}
+              onRecordExpense={onRecordExpense}
+              onDeleteExpense={onDeleteExpense}
+              onRecordReceipt={onRecordReceipt}
+              onDeleteReceipt={onDeleteReceipt}
+              onRecordReturn={onRecordReturn}
+              onDeleteReturn={onDeleteReturn}
+              onRecordTransfer={onRecordTransfer}
+              onDeleteTransfer={onDeleteTransfer}
+              onToast={onNotify}
+            />
+          </div>
+        )}
+
+      {/* QUOTATIONS TAB (عرض أسعار — يفتح مباشرة عرض جديد باللون الأزرق + سجل العروض) */}
+      {effectiveOpenTabs.includes('quotations') && allowedTabIds.includes('quotations') && (
+          <div
+            key={`quotations-${tabRefreshKeys.quotations || 0}`}
+            className={activeTab === 'quotations' ? 'block' : 'hidden'}
+          >
+            <QuotationsPanel
+              quotations={quotations}
+              products={products}
+              customCategories={customCategories}
+              customersLedger={customersLedger}
+              actorUid={user.uid}
+              actorName={user.displayName || 'إدارة المركز'}
+              isOwner={isOwner}
+              approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
+              granularPermissions={currentUserProfile?.granularPermissions}
+              maxPrintCount={isOwner ? undefined : currentUserProfile?.maxPrintCount}
+              canDeleteRecords={canDeleteRecords}
+              onAddStoreCategory={onAddStoreCategory}
+              onSaveProduct={onSaveProduct}
+              onSaveQuotation={onSaveQuotation}
+              onDeleteQuotation={onDeleteQuotation}
+              onRecordQuotationPrint={onRecordQuotationPrint}
+              onConvertToInvoice={onConvertQuotationToInvoice}
+              onSignQuotationCustomer={onSignQuotationCustomer}
+              onToast={onNotify}
+            />
+          </div>
+        )}
+
+      {/* STOCKTAKE / INVENTORY AUDIT TAB (الجرد) */}
+      {effectiveOpenTabs.includes('stocktake') && allowedTabIds.includes('stocktake') && onUpdateProductStock && (
+        <div
+          key={`stocktake-${tabRefreshKeys.stocktake || 0}`}
+          className={activeTab === 'stocktake' ? 'block' : 'hidden'}
+        >
+          <InventoryAuditPanel
             products={products}
-            customersLedger={customersLedger}
-            actorUid={user.uid}
-            actorName={user.displayName || 'إدارة المركز'}
-            approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
-            maxPrintCount={isOwner ? undefined : currentUserProfile?.maxPrintCount}
-            canDeleteRecords={canDeleteRecords}
-            onSaveQuotation={onSaveQuotation}
-            onDeleteQuotation={onDeleteQuotation}
-            onRecordQuotationPrint={onRecordQuotationPrint}
-            onConvertToInvoice={onConvertQuotationToInvoice}
-            onSignQuotationCustomer={onSignQuotationCustomer}
+            customCategories={customCategories}
+            canEditStock={canEditStockPerm}
+            isActive={activeTab === 'stocktake'}
+            onUpdateProductStock={onUpdateProductStock}
+            onBulkUpdateProductStocks={onBulkUpdateProductStocks}
             onToast={onNotify}
           />
+        </div>
+      )}
+
+      {/* MANUAL SHORTAGES TAB (النواقص) */}
+      {effectiveOpenTabs.includes('shortages') &&
+        allowedTabIds.includes('shortages') &&
+        onAddShortage &&
+        onUpdateShortage &&
+        onDeleteShortage && (
+          <div
+            key={`shortages-${tabRefreshKeys.shortages || 0}`}
+            className={activeTab === 'shortages' ? 'block' : 'hidden'}
+          >
+            <ShortagesPanel
+              shortages={shortages}
+              products={products}
+              suppliers={suppliers}
+              actorId={user.uid}
+              actorName={currentStaffName}
+              canDelete={canDeleteRecords}
+              onAddShortage={onAddShortage}
+              onUpdateShortage={onUpdateShortage}
+              onDeleteShortage={onDeleteShortage}
+              onToast={onNotify}
+            />
+          </div>
         )}
 
       {/* OPERATIONAL ALERTS & DAILY LOGS TAB */}
@@ -2285,16 +3527,357 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* MAINTENANCE TICKETS TAB WITH SPARE PARTS LINKING (Compact Single-Row Strips) */}
-      {activeTab === 'tickets' && permissions.manageMaintenance && (
-        <div className="rounded-xl bg-white border border-slate-200 divide-y divide-slate-100 overflow-hidden">
-          {tickets.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500">
-              لا توجد طلبات صيانة مستلمة بعد.
+      {/* UNIFIED 50/50 SPLIT WORKSPACE: Maintenance (Right - Warm Amber/Orange) & Store Orders (Left - Cool Emerald/Teal) */}
+      {(activeTab === 'tickets' || activeTab === 'orders') &&
+        (allowedTabIds.includes('tickets') || allowedTabIds.includes('orders')) && (() => {
+        const canSeeTickets = allowedTabIds.includes('tickets');
+        const canSeeOrders = allowedTabIds.includes('orders');
+        const canSplitBoth = canSeeTickets && canSeeOrders;
+        const showTicketsPane =
+          canSeeTickets && (!canSplitBoth || splitOpsMode === 'split' || splitOpsMode === 'tickets');
+        const showOrdersPane =
+          canSeeOrders && (!canSplitBoth || splitOpsMode === 'split' || splitOpsMode === 'orders');
+        const isTwoColumn = showTicketsPane && showOrdersPane;
+        const expandedTicket = expandedId ? tickets.find((tk) => tk.id === expandedId) || null : null;
+        const expandedOrder =
+          expandedId && !expandedTicket ? orders.find((ord) => ord.id === expandedId) || null : null;
+
+        return (
+          <div className="space-y-3">
+            {/* Split-View Mode & Sample Cards Controls */}
+            <div className="rounded-xl bg-white border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+              {canSplitBoth ? (
+                <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setSplitOpsMode('split')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                      splitOpsMode === 'split'
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Columns2 className="h-3.5 w-3.5" />
+                    <span>مقسّم (صيانة يمين | متجر يسار)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSplitOpsMode('tickets')}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                      splitOpsMode === 'tickets'
+                        ? 'bg-amber-600 text-white shadow-xs'
+                        : 'text-amber-800 hover:bg-amber-50'
+                    }`}
+                  >
+                    <Wrench className="h-3.5 w-3.5" />
+                    <span>الصيانة ({tickets.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSplitOpsMode('orders')}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                      splitOpsMode === 'orders'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                  >
+                    <ShoppingBag className="h-3.5 w-3.5" />
+                    <span>المتجر ({orders.length})</span>
+                  </button>
+                </div>
+              ) : (
+                <span className="text-xs font-bold text-slate-800">
+                  {canSeeTickets ? 'متابعة الصيانة' : 'متابعة المتجر'}
+                </span>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                {onSeedSampleOperations && (
+                  <button
+                    type="button"
+                    disabled={seedingSampleOps}
+                    onClick={async () => {
+                      setSeedingSampleOps(true);
+                      try {
+                        await onSeedSampleOperations();
+                      } finally {
+                        setSeedingSampleOps(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 transition-colors"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                    <span>
+                      {seedingSampleOps
+                        ? 'جارٍ تسجيل الكروت...'
+                        : 'إضافة كروت تجريبية (صيانة + متجر)'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
-          ) : (
-            tickets.map((t) => {
-              const open = expandedId === t.id;
+
+            {/* 50/50 Split Grid — RTL Col 1 = Right (Maintenance - Amber/Orange), RTL Col 2 = Left (Store - Emerald/Teal) */}
+            <div className={isTwoColumn ? 'grid grid-cols-1 lg:grid-cols-2 gap-3 items-start' : 'space-y-3'}>
+              {/* RIGHT HALF: MAINTENANCE SECTION (Warm Amber / Orange Palette) */}
+              {showTicketsPane && (
+                <section className="rounded-2xl border-2 border-amber-300/90 bg-amber-50/35 overflow-hidden shadow-xs">
+                  <div className="bg-gradient-to-l from-amber-600 to-orange-500 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-white">
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/20">
+                        <Wrench className="h-4 w-4 text-white" />
+                      </span>
+                      <div>
+                        <h2 className="text-sm font-extrabold leading-tight">
+                          قسم الصيانة (كروت الصيانة)
+                        </h2>
+                        <p className="text-[10.5px] text-amber-100">
+                          النشط: {activeTicketsCount} · الإجمالي: {tickets.length}
+                        </p>
+                      </div>
+                    </div>
+                    {onAdminCreateTicket && (
+                      <button
+                        type="button"
+                        onClick={() => setNewTicketModalOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-xs font-extrabold text-amber-800 hover:bg-amber-50 shadow-xs transition-colors"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        كرت صيانة جديد
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative flex-1 min-w-[160px]">
+                        <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-amber-600" />
+                        <input
+                          type="search"
+                          value={ticketSearch}
+                          onChange={(e) => setTicketSearch(e.target.value)}
+                          placeholder="بحث ذكي في كروت الصيانة..."
+                          className="w-full rounded-lg border border-amber-200 bg-white pr-8 pl-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                      <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[10.5px] font-bold text-sky-800">
+                        <span className="h-2 w-2 rounded-full bg-sky-600" />
+                        أونلاين ({tickets.filter((tk) => tk.source !== 'admin').length})
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-100/80 px-2 py-1 text-[10.5px] font-bold text-amber-900">
+                        <span className="h-2 w-2 rounded-full bg-amber-600" />
+                        لوحة التحكم ({tickets.filter((tk) => tk.source === 'admin').length})
+                      </span>
+                    </div>
+
+                    {filteredTickets.length === 0 ? (
+                      <div className="rounded-xl bg-white/90 border border-amber-200 p-8 text-center text-xs text-slate-500">
+                        {tickets.length === 0
+                          ? 'لا توجد كروت صيانة مسجلة بعد — اضغط "إضافة كروت تجريبية" أو "+ كرت صيانة جديد".'
+                          : 'لا توجد كروت صيانة مطابقة للبحث.'}
+                      </div>
+                    ) : (
+                      <div
+                        className={
+                          isTwoColumn
+                            ? 'grid grid-cols-2 sm:grid-cols-3 gap-2'
+                            : 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5'
+                        }
+                      >
+                        {filteredTickets.map((t) => {
+                          const isAdminTicket = t.source === 'admin';
+                          return (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => setExpandedId(t.id)}
+                              className={`group relative rounded-xl border overflow-hidden text-start transition-all hover:shadow-md hover:-translate-y-0.5 flex flex-col justify-between min-h-[144px] bg-white ${
+                                isAdminTicket
+                                  ? 'border-amber-300 hover:border-amber-500'
+                                  : 'border-sky-300 hover:border-sky-500'
+                              }`}
+                            >
+                              <div className={`h-1.5 w-full ${isAdminTicket ? 'bg-amber-500' : 'bg-sky-600'}`} />
+                              <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span
+                                      className={`font-mono text-[11px] font-extrabold ${
+                                        isAdminTicket ? 'text-amber-800' : 'text-sky-800'
+                                      }`}
+                                    >
+                                      {t.ticketCode}
+                                    </span>
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                        isAdminTicket
+                                          ? 'bg-amber-100 text-amber-900'
+                                          : 'bg-sky-100 text-sky-900'
+                                      }`}
+                                    >
+                                      {isAdminTicket ? 'لوحة التحكم' : 'أونلاين'}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs font-extrabold text-slate-900 truncate">
+                                    {t.customerName}
+                                  </p>
+                                  <p className="text-[11px] font-semibold text-amber-900/90 truncate">
+                                    {t.deviceType} {t.deviceBrand}
+                                  </p>
+                                  <p className="text-[10px] text-slate-500 line-clamp-2 leading-snug">
+                                    {t.issueSummary}
+                                  </p>
+                                </div>
+
+                                <div className="pt-1.5 border-t border-amber-100 flex items-center justify-between gap-1">
+                                  <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-900 truncate">
+                                    {TICKET_STATUS_LABELS[t.status]}
+                                  </span>
+                                  {t.quoteAmount > 0 ? (
+                                    <span className="text-[11px] font-extrabold text-emerald-700 tabular-nums shrink-0">
+                                      {formatOMR(t.quoteAmount)}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] text-amber-600 font-semibold shrink-0">فتح ↗</span>
+                                  )}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {/* LEFT HALF: STORE ORDERS SECTION (Cool Emerald / Teal Palette) */}
+              {showOrdersPane && (
+                <section className="rounded-2xl border-2 border-emerald-300/90 bg-emerald-50/35 overflow-hidden shadow-xs">
+                  <div className="bg-gradient-to-l from-emerald-600 to-teal-600 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-white">
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/20">
+                        <ShoppingBag className="h-4 w-4 text-white" />
+                      </span>
+                      <div>
+                        <h2 className="text-sm font-extrabold leading-tight">
+                          قسم المتجر (طلبات المتجر)
+                        </h2>
+                        <p className="text-[10.5px] text-emerald-100">
+                          النشط: {activeOrdersCount} · الإجمالي: {orders.length}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white tabular-nums">
+                      {filteredOrders.length} طلب
+                    </span>
+                  </div>
+
+                  <div className="p-3 space-y-2.5">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-emerald-600" />
+                      <input
+                        type="search"
+                        value={orderSearch}
+                        onChange={(e) => setOrderSearch(e.target.value)}
+                        placeholder="بحث ذكي في طلبات المتجر (رقم الطلب، العميل، الصنف)..."
+                        className="w-full rounded-lg border border-emerald-200 bg-white pr-8 pl-2.5 py-1.5 text-xs focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+
+                    {filteredOrders.length === 0 ? (
+                      <div className="rounded-xl bg-white/90 border border-emerald-200 p-8 text-center text-xs text-slate-500">
+                        {orders.length === 0
+                          ? 'لا توجد طلبات متجر مسجلة بعد — اضغط "إضافة كروت تجريبية" لتعبئة أمثلة جاهزة.'
+                          : 'لا توجد طلبات متجر مطابقة للبحث.'}
+                      </div>
+                    ) : (
+                      <div
+                        className={
+                          isTwoColumn
+                            ? 'grid grid-cols-2 sm:grid-cols-3 gap-2'
+                            : 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5'
+                        }
+                      >
+                        {filteredOrders.map((o) => {
+                          const linkedInvoice = invoices.find(
+                            (inv) => inv.linkedType === 'order' && inv.linkedId === o.id,
+                          );
+                          const isDone = o.status === 'confirmed' || o.status === 'completed';
+                          const isCancelled = o.status === 'cancelled';
+                          return (
+                            <button
+                              key={o.id}
+                              type="button"
+                              onClick={() => setExpandedId(o.id)}
+                              className={`group relative rounded-xl border overflow-hidden text-start transition-all hover:shadow-md hover:-translate-y-0.5 flex flex-col justify-between min-h-[144px] bg-white ${
+                                isDone
+                                  ? 'border-emerald-400 hover:border-emerald-600'
+                                  : isCancelled
+                                    ? 'border-rose-300 hover:border-rose-400'
+                                    : 'border-teal-300 hover:border-teal-500'
+                              }`}
+                            >
+                              <div
+                                className={`h-1.5 w-full ${
+                                  isDone ? 'bg-emerald-600' : isCancelled ? 'bg-rose-500' : 'bg-teal-500'
+                                }`}
+                              />
+                              <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="font-mono text-[11px] font-extrabold text-teal-800">
+                                      {o.orderCode}
+                                    </span>
+                                    <span className="text-[10px] text-slate-400 tabular-nums">
+                                      {formatShortDate(o.createdAt)}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs font-extrabold text-slate-900 truncate">
+                                    {o.customerName}
+                                  </p>
+                                  <p className="text-[10px] text-slate-600 line-clamp-2 leading-snug">
+                                    {o.items.map((i) => `${i.name} ×${i.qty}`).join('، ')}
+                                  </p>
+                                  {linkedInvoice && (
+                                    <span className="inline-flex items-center gap-0.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800 font-mono">
+                                      <FileText className="h-2.5 w-2.5" />
+                                      {linkedInvoice.invoiceCode}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="pt-1.5 border-t border-emerald-100 flex items-center justify-between gap-1">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold truncate ${
+                                      isDone
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : isCancelled
+                                          ? 'bg-rose-100 text-rose-700'
+                                          : 'bg-teal-50 border border-teal-200 text-teal-900'
+                                    }`}
+                                  >
+                                    {ORDER_STATUS_LABELS[o.status]}
+                                  </span>
+                                  <span className="text-[11px] font-extrabold text-emerald-800 tabular-nums shrink-0">
+                                    {formatOMR(o.totalAmount)}
+                                  </span>
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+            </div>
+
+            {/* EXPANDED TICKET DETAIL MODAL */}
+            {expandedTicket && (() => {
+              const t = expandedTicket;
+              const isAdminTicket = t.source === 'admin';
               const draft = quoteDrafts[t.id] || {
                 status: t.status,
                 quoteAmount: String(t.quoteAmount || 0),
@@ -2305,88 +3888,106 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               };
               const selectedPartId = selectedPartIdByTicket[t.id] || '';
               const selectedPartQty = selectedPartQtyByTicket[t.id] || '1';
-
               return (
-                <article key={t.id} className="bg-white">
-                  <div className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50/70 transition-colors">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedId(open ? null : t.id)}
-                      className="flex items-center justify-between gap-2.5 min-w-0 flex-1 text-start"
+                <div
+                  className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto"
+                  onClick={() => setExpandedId(null)}
+                >
+                  <div
+                    className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white shadow-2xl border border-slate-200"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div
+                      className={`sticky top-0 z-10 flex items-center justify-between gap-2 px-4 py-3 border-b ${
+                        isAdminTicket
+                          ? 'bg-amber-50 border-amber-200'
+                          : 'bg-sky-50 border-sky-200'
+                      }`}
                     >
-                      <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden text-xs">
-                        <span className="font-mono font-bold text-sky-700 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span
+                          className={`font-mono text-sm font-extrabold ${
+                            isAdminTicket ? 'text-amber-800' : 'text-sky-800'
+                          }`}
+                        >
                           {t.ticketCode}
                         </span>
-                        <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-800 shrink-0">
-                          {TICKET_STATUS_LABELS[t.status]}
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                            isAdminTicket
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-sky-600 text-white'
+                          }`}
+                        >
+                          {isAdminTicket ? 'لوحة التحكم' : 'أونلاين'}
                         </span>
-                        <span className="font-bold text-slate-900 shrink-0">
+                        <span className="text-sm font-bold text-slate-900 truncate">
                           {t.customerName}
                         </span>
-                        <span dir="ltr" className="hidden sm:inline text-[11px] text-slate-500 shrink-0">
-                          ({t.customerPhone})
-                        </span>
-                        <span className="font-semibold text-slate-700 truncate">
-                          · {t.deviceType} {t.deviceBrand} — {t.issueSummary}
-                        </span>
-                        {t.assignedTechName && (
-                          <span className="hidden xl:inline text-[11px] font-semibold text-indigo-700 shrink-0">
-                            · {t.assignedTechName}
-                          </span>
-                        )}
+                        <a
+                          href={`tel:${t.customerPhone}`}
+                          dir="ltr"
+                          className="text-xs font-bold text-sky-700 hover:underline tabular-nums"
+                        >
+                          {t.customerPhone}
+                        </a>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {t.quoteAmount > 0 && (
-                          <span className="text-xs font-extrabold text-emerald-700 tabular-nums">
-                            {formatOMR(t.quoteAmount)}
-                          </span>
-                        )}
-                        {open ? (
-                          <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
-                        ) : (
-                          <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
-                        )}
-                      </div>
-                    </button>
-                    {canDeleteRecords && onDeleteTicket && (
-                      <div className="shrink-0 flex items-center gap-1">
-                        {confirmDeleteKey === `tk-${t.id}` ? (
-                          <>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {canDeleteRecords && onDeleteTicket && (
+                          confirmDeleteKey === `tk-${t.id}` ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteKey(null);
+                                  setExpandedId(null);
+                                  onDeleteTicket(t.id);
+                                }}
+                                className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700"
+                              >
+                                تأكيد الحذف
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(null)}
+                                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600"
+                              >
+                                إلغاء
+                              </button>
+                            </>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => {
-                                setConfirmDeleteKey(null);
-                                onDeleteTicket(t.id);
-                              }}
-                              className="rounded-lg bg-rose-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-rose-700 whitespace-nowrap"
+                              title="حذف كرت الصيانة"
+                              onClick={() => setConfirmDeleteKey(`tk-${t.id}`)}
+                              className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50"
                             >
-                              تأكيد الحذف
+                              <Trash2 className="h-4 w-4" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteKey(null)}
-                              className="rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-[10px] text-slate-600"
-                            >
-                              إلغاء
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            title="حذف كرت الصيانة"
-                            onClick={() => setConfirmDeleteKey(`tk-${t.id}`)}
-                            className="rounded-lg border border-rose-200 bg-white p-1 text-rose-600 hover:bg-rose-50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          )
                         )}
+                        <button
+                          type="button"
+                          onClick={() => setExpandedId(null)}
+                          aria-label="إغلاق"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
                       </div>
-                    )}
-                  </div>
+                    </div>
 
-                  {open && (
-                    <div className="border-t border-slate-100 p-5 space-y-5">
+                    <div className="p-4 sm:p-5 space-y-4">
+                      <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+                        <p className="font-bold text-slate-900">
+                          الجهاز: {t.deviceType} {t.deviceBrand}
+                        </p>
+                        <p className="text-slate-700">العطل: {t.issueSummary}</p>
+                        <p className="text-[11px] text-slate-500">
+                          الموقع: {t.area} — {t.address} · الموعد: {t.preferredSlot}
+                        </p>
+                      </div>
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                         <div>
                           <label className="mb-1 block text-xs font-medium text-slate-600">
@@ -2400,7 +4001,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 [t.id]: { ...draft, status: e.target.value as TicketStatus },
                               }))
                             }
-                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm min-h-[42px]"
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm min-h-[40px]"
                           >
                             {Object.entries(TICKET_STATUS_LABELS).map(([k, v]) => (
                               <option key={k} value={k}>
@@ -2421,7 +4022,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 [t.id]: { ...draft, assignedTechId: e.target.value },
                               }))
                             }
-                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm min-h-[42px]"
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm min-h-[40px]"
                           >
                             <option value="">غير معيّن</option>
                             {technicians.map((tech) => (
@@ -2446,7 +4047,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 [t.id]: { ...draft, quoteAmount: e.target.value },
                               }))
                             }
-                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums min-h-[42px]"
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums min-h-[40px]"
                           />
                         </div>
                         <div className="sm:col-span-2">
@@ -2464,34 +4065,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               }))
                             }
                             placeholder="مثال: يشمل تبديل البطارية وضمان 6 أشهر"
-                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm min-h-[42px]"
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm min-h-[40px]"
                           />
                         </div>
                       </div>
 
                       {/* Spare Parts Linked to Maintenance Ticket */}
-                      <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5 space-y-2.5">
+                      <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 space-y-2">
                         <p className="text-xs font-bold text-indigo-900">
                           ربط قطع الغيار من المخزون بهذه الصيانة
                         </p>
                         <div className="flex flex-wrap items-center gap-2">
-                          <select
-                            value={selectedPartId}
-                            onChange={(e) =>
+                          <SmartPartCombobox
+                            products={products}
+                            selectedProductId={selectedPartId}
+                            onSelectProduct={(pid) =>
                               setSelectedPartIdByTicket((prev) => ({
                                 ...prev,
-                                [t.id]: e.target.value,
+                                [t.id]: pid,
                               }))
                             }
-                            className="flex-1 min-w-[200px] rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs min-h-[38px]"
-                          >
-                            <option value="">— اختر قطعة غيار أو صنف من المخزون —</option>
-                            {products.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} — {formatOMR(p.price)} (متوفر: {p.stockQty})
-                              </option>
-                            ))}
-                          </select>
+                            onCommitAdd={(prod) => {
+                              const qtyNum = Math.max(1, Math.trunc(Number(selectedPartQty) || 1));
+                              const nextParts: TicketPartUsed[] = [
+                                ...draft.partsUsed,
+                                {
+                                  productId: prod.id,
+                                  name: prod.name,
+                                  qty: qtyNum,
+                                  unitPrice: prod.price,
+                                  unitCost: Number(prod.costPrice) || 0,
+                                },
+                              ];
+                              const nextAmount =
+                                (Number(draft.quoteAmount) || 0) + prod.price * qtyNum;
+                              setQuoteDrafts((prev) => ({
+                                ...prev,
+                                [t.id]: {
+                                  ...draft,
+                                  partsUsed: nextParts,
+                                  quoteAmount: String(Number(nextAmount.toFixed(3))),
+                                },
+                              }));
+                              setSelectedPartIdByTicket((prev) => ({ ...prev, [t.id]: '' }));
+                            }}
+                          />
                           <input
                             type="number"
                             min={1}
@@ -2583,11 +4201,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="space-y-0.5">
-                          <p className="text-xs text-slate-500">
-                            الموقع: {t.area} — {t.address} · الموعد: {t.preferredSlot}
-                          </p>
                           {t.customerSignature ? (
-                            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <SignatureImage
                                 src={t.customerSignature}
                                 alt={`توقيع العميل ${t.customerSignedName || t.customerName}`}
@@ -2597,11 +4212,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 ✓ موقّع إلكترونياً من العميل ({t.customerSignedName || t.customerName})
                               </p>
                             </div>
-                          ) : t.status === 'quoted' ? (
-                            <p className="text-[11px] font-medium text-amber-700">
-                              بانتظار مراجعة وتوقيع العميل من حسابه في صفحة «طلباتي».
+                          ) : Boolean(t.customerApprovedAt) || t.status === 'in_progress' || t.status === 'ready' ? (
+                            <p className="text-[11px] font-semibold text-emerald-700">
+                              ✓ تمت الموافقة على الصيانة (التوقيع اختياري)
                             </p>
-                          ) : null}
+                          ) : (
+                            <p className="text-[11px] text-slate-500">
+                              توقيع العميل اختياري ويمكن اعتماد الصيانة مباشرة.
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
@@ -2625,7 +4244,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     true,
                                   );
                                 }}
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 min-h-[42px]"
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                               >
                                 <FileText className="h-4 w-4 text-emerald-700" />
                                 فتح الفاتورة PDF
@@ -2633,7 +4252,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setReceiptTicket(t)}
-                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 min-h-[42px]"
+                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
                               >
                                 <Printer className="h-3.5 w-3.5 text-slate-500" />
                                 إيصال
@@ -2643,10 +4262,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <button
                               type="button"
                               onClick={() => setReceiptTicket(t)}
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700 min-h-[42px]"
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700"
                             >
                               <Printer className="h-4 w-4 text-sky-600" />
-                              {t.customerSignature ? 'الإيصال الموقّع PDF' : 'إيصال استلام PDF'}
+                              إيصال استلام PDF
                             </button>
                           )}
                           <button
@@ -2663,7 +4282,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 partsUsed: draft.partsUsed,
                               });
                             }}
-                            className="rounded-xl bg-sky-600 px-5 py-2.5 text-xs font-medium text-white hover:bg-sky-700 min-h-[42px]"
+                            className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700"
                           >
                             {draft.status === 'ready'
                               ? 'حفظ كجاهز للتسليم وفتح الفاتورة'
@@ -2681,136 +4300,484 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         uid={user.uid}
                       />
                     </div>
-                  )}
-                </article>
+                  </div>
+                </div>
               );
-            })
-          )}
-        </div>
-      )}
+            })()}
 
-      {/* TECHNICIANS TAB */}
-      {activeTab === 'technicians' && permissions.manageTechnicians && (
-        <TechniciansPanel
-          technicians={technicians}
-          tickets={tickets}
-          users={usersList}
-          actorId={user.uid}
-          actorName={user.displayName || 'إدارة المركز'}
-          onNotify={onNotify}
-        />
-      )}
-
-      {/* ORDERS TAB (Compact Single-Row Strips) */}
-      {activeTab === 'orders' && permissions.manageOrders && (
-        <div className="rounded-xl bg-white border border-slate-200 divide-y divide-slate-100 overflow-hidden">
-          {orders.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500">
-              لا توجد طلبات شراء مسجّلة بعد.
-            </div>
-          ) : (
-            orders.map((o) => {
-              const open = expandedId === o.id;
-              return (
-                <article key={o.id} className="bg-white">
-                  <div className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50/70 transition-colors">
+            {/* ADMIN CREATE MAINTENANCE TICKET MODAL */}
+            {newTicketModalOpen && onAdminCreateTicket && (
+              <div
+                className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 overflow-y-auto"
+                onClick={() => !savingNewTicket && setNewTicketModalOpen(false)}
+              >
+                <form
+                  onSubmit={handleSubmitAdminNewTicket}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-amber-200 overflow-hidden"
+                >
+                  <div className="flex items-center justify-between gap-2 bg-amber-50 border-b border-amber-200 px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <Wrench className="h-4 w-4 text-amber-600" />
+                      <h3 className="text-sm font-extrabold text-amber-950">
+                        إدخال كرت صيانة جديد (من لوحة التحكم)
+                      </h3>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setExpandedId(open ? null : o.id)}
-                      className="flex items-center justify-between gap-2.5 min-w-0 flex-1 text-start"
+                      disabled={savingNewTicket}
+                      onClick={() => setNewTicketModalOpen(false)}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-amber-200 bg-white text-slate-600 hover:bg-amber-100"
                     >
-                      <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden text-xs">
-                        <span className="font-mono font-bold text-sky-700 shrink-0">
-                          {o.orderCode}
-                        </span>
-                        <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-800 shrink-0">
-                          {ORDER_STATUS_LABELS[o.status]}
-                        </span>
-                        <span className="font-bold text-slate-900 shrink-0">{o.customerName}</span>
-                        <span dir="ltr" className="hidden sm:inline text-[11px] text-slate-500 shrink-0">
-                          ({o.customerPhone})
-                        </span>
-                        <span className="text-slate-700 truncate">
-                          · {o.items.map((i) => `${i.name} × ${i.qty}`).join('، ')}
-                        </span>
-                        <span className="hidden xl:inline text-[11px] text-slate-400 shrink-0">
-                          · {formatShortDate(o.createdAt)}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-xs font-extrabold text-slate-900 tabular-nums">
-                          {formatOMR(o.totalAmount)}
-                        </span>
-                        {open ? (
-                          <ChevronUp className="h-4 w-4 text-slate-400" />
-                        ) : (
-                          <ChevronDown className="h-4 w-4 text-slate-400" />
-                        )}
-                      </div>
+                      <X className="h-4 w-4" />
                     </button>
-                    {canDeleteRecords && onDeleteOrder && (
-                      <div className="shrink-0 flex items-center gap-1">
-                        {confirmDeleteKey === `ord-${o.id}` ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmDeleteKey(null);
-                                onDeleteOrder(o.id);
-                              }}
-                              className="rounded-lg bg-rose-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-rose-700 whitespace-nowrap"
-                            >
-                              تأكيد الحذف
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteKey(null)}
-                              className="rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-[10px] text-slate-600"
-                            >
-                              إلغاء
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            title="حذف طلب المتجر"
-                            onClick={() => setConfirmDeleteKey(`ord-${o.id}`)}
-                            className="rounded-lg border border-rose-200 bg-white p-1 text-rose-600 hover:bg-rose-50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    )}
                   </div>
 
-                  {open && (
-                    <div className="border-t border-slate-100 p-5 space-y-4">
-                      {o.paymentReference && (
-                        <p className="text-xs text-emerald-800 bg-emerald-50 rounded-xl px-3 py-2 font-semibold">
-                          مرجع الدفع / التحويل: {o.paymentReference}
-                        </p>
-                      )}
-                      <div className="flex flex-wrap items-center gap-2">
-                        {Object.entries(ORDER_STATUS_LABELS).map(([k, v]) => (
-                          <button
-                            key={k}
-                            type="button"
-                            onClick={() =>
-                              handleSafeUpdateOrder(o.id, {
-                                status: k as OrderStatus,
-                                notes: o.notes,
-                              })
-                            }
-                            className={`rounded-lg px-3 py-2 text-xs font-medium min-h-[38px] border transition-colors ${
-                              o.status === k
-                                ? 'bg-sky-600 text-white border-sky-600'
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                            }`}
-                          >
-                            {v}
-                          </button>
+                  <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="mb-1 block font-bold text-slate-700">اسم العميل *</label>
+                      <input
+                        type="text"
+                        required
+                        value={newTicketForm.customerName}
+                        onChange={(e) => setNewTicketForm((p) => ({ ...p, customerName: e.target.value }))}
+                        placeholder="الاسم الكامل للعميل"
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-bold text-slate-700">رقم الهاتف *</label>
+                      <input
+                        type="tel"
+                        required
+                        dir="ltr"
+                        value={newTicketForm.customerPhone}
+                        onChange={(e) => setNewTicketForm((p) => ({ ...p, customerPhone: e.target.value }))}
+                        placeholder="9xxxxxxx"
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-start"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-bold text-slate-700">نوع الجهاز</label>
+                      <input
+                        type="text"
+                        value={newTicketForm.deviceType}
+                        onChange={(e) => setNewTicketForm((p) => ({ ...p, deviceType: e.target.value }))}
+                        placeholder="لابتوب / كمبيوتر / طابعة / كاميرا..."
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-bold text-slate-700">الماركة / الموديل</label>
+                      <input
+                        type="text"
+                        value={newTicketForm.deviceBrand}
+                        onChange={(e) => setNewTicketForm((p) => ({ ...p, deviceBrand: e.target.value }))}
+                        placeholder="HP / Dell / Lenovo / Hikvision..."
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block font-bold text-slate-700">وصف العطل المطلوب صيانته *</label>
+                      <textarea
+                        required
+                        rows={2}
+                        value={newTicketForm.issueSummary}
+                        onChange={(e) => setNewTicketForm((p) => ({ ...p, issueSummary: e.target.value }))}
+                        placeholder="وصف واضح للمشكلة أو الصيانة المطلوبة..."
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-bold text-slate-700">مكان الخدمة</label>
+                      <select
+                        value={newTicketForm.serviceMode}
+                        onChange={(e) => setNewTicketForm((p) => ({ ...p, serviceMode: e.target.value as ServiceMode }))}
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2 bg-white"
+                      >
+                        <option value="in_shop">داخل المحل</option>
+                        <option value="on_site">زيارة ميدانية</option>
+                        <option value="pickup">استلام وتوصيل</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-bold text-slate-700">الفني المكلّف</label>
+                      <select
+                        value={newTicketForm.assignedTechId}
+                        onChange={(e) => setNewTicketForm((p) => ({ ...p, assignedTechId: e.target.value }))}
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2 bg-white"
+                      >
+                        <option value="">غير معيّن حالياً</option>
+                        {technicians.map((tech) => (
+                          <option key={tech.id} value={tech.id}>
+                            {tech.name}
+                          </option>
                         ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-bold text-slate-700">التكلفة المبدئية (ر.ع.)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.5}
+                        dir="ltr"
+                        value={newTicketForm.quoteAmount}
+                        onChange={(e) => setNewTicketForm((p) => ({ ...p, quoteAmount: e.target.value }))}
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-bold text-slate-700">ملاحظة</label>
+                      <input
+                        type="text"
+                        value={newTicketForm.quoteNote}
+                        onChange={(e) => setNewTicketForm((p) => ({ ...p, quoteNote: e.target.value }))}
+                        placeholder="ملحقات مرفقة أو ملاحظة..."
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-4 py-3">
+                    <button
+                      type="button"
+                      disabled={savingNewTicket}
+                      onClick={() => setNewTicketModalOpen(false)}
+                      className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingNewTicket}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-white hover:bg-amber-600 disabled:opacity-50"
+                    >
+                      <Plus className="h-4 w-4" />
+                      {savingNewTicket ? 'جارٍ الحفظ...' : 'حفظ كرت الصيانة'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {/* EXPANDED STORE ORDER DETAIL MODAL (Accessible from Split View & Orders View) */}
+            {expandedOrder && (() => {
+              const o = expandedOrder;
+              const linkedInvoice = invoices.find(
+                (inv) => inv.linkedType === 'order' && inv.linkedId === o.id,
+              );
+              const itemsSubtotal = o.items.reduce(
+                (sum, it) => sum + Number(it.price || 0) * Number(it.qty || 1),
+                0,
+              );
+              const deliveryFee = Number(o.deliveryFee || 0);
+              const orderPaymentLabel =
+                o.paymentMethod === 'online_card'
+                  ? 'بطاقة أونلاين'
+                  : o.paymentMethod === 'bank_muscat'
+                    ? 'تحويل بنك مسقط'
+                    : o.paymentMethod === 'oman_arab_bank'
+                      ? 'تحويل بنك عمان العربي'
+                      : 'الدفع عند الاستلام';
+
+              return (
+                <div
+                  className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto"
+                  onClick={() => setExpandedId(null)}
+                >
+                  <div
+                    className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white shadow-2xl border border-slate-200"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-sky-50 border-b border-sky-200 px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <ShoppingBag className="h-4 w-4 text-sky-600 shrink-0" />
+                        <span className="font-mono text-sm font-extrabold text-sky-800">
+                          {o.orderCode}
+                        </span>
+                        <span className="rounded-md bg-white border border-sky-200 px-2 py-0.5 text-[10px] font-bold text-slate-800">
+                          {ORDER_STATUS_LABELS[o.status]}
+                        </span>
+                        <span className="text-sm font-bold text-slate-900 truncate">
+                          {o.customerName}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {canDeleteRecords && onDeleteOrder && (
+                          confirmDeleteKey === `ord-${o.id}` ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteKey(null);
+                                  setExpandedId(null);
+                                  onDeleteOrder(o.id);
+                                }}
+                                className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700"
+                              >
+                                تأكيد الحذف
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(null)}
+                                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600"
+                              >
+                                إلغاء
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              title="حذف طلب المتجر"
+                              onClick={() => setConfirmDeleteKey(`ord-${o.id}`)}
+                              className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setExpandedId(null)}
+                          aria-label="إغلاق"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="p-4 sm:p-5 space-y-4 bg-slate-50/40">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2 text-xs">
+                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                            <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                              <Navigation className="h-3.5 w-3.5 text-sky-600" />
+                              بيانات العميل والتوصيل
+                            </span>
+                            <span className="text-[11px] text-slate-500 tabular-nums">
+                              {formatShortDate(o.createdAt)}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <p className="text-[10px] text-slate-400">اسم العميل</p>
+                              <p className="font-bold text-slate-900">{o.customerName}</p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] text-slate-400">رقم الهاتف</p>
+                              <div className="flex items-center gap-1.5">
+                                <a
+                                  href={`tel:${o.customerPhone}`}
+                                  dir="ltr"
+                                  className="font-bold text-sky-700 hover:underline tabular-nums"
+                                >
+                                  {o.customerPhone}
+                                </a>
+                                <a
+                                  href={buildWhatsAppUrl(
+                                    `مرحباً ${o.customerName}، بخصوص طلبك رقم ${o.orderCode} من مركز التقنية الحديثة - صلالة:`,
+                                    o.customerPhone,
+                                  )}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100"
+                                >
+                                  <MessageCircle className="h-3 w-3" />
+                                  واتساب
+                                </a>
+                              </div>
+                            </div>
+                            <div>
+                              <p className="text-[10px] text-slate-400">طريقة الاستلام</p>
+                              <p className="font-semibold text-slate-800">
+                                {o.deliveryMethod === 'delivery' ? 'توصيل للموقع' : 'استلام من المحل'}
+                              </p>
+                            </div>
+                            {o.deliveryArea && (
+                              <div>
+                                <p className="text-[10px] text-slate-400">المنطقة</p>
+                                <p className="font-semibold text-slate-800">{o.deliveryArea}</p>
+                              </div>
+                            )}
+                            {o.deliverySlot && (
+                              <div>
+                                <p className="text-[10px] text-slate-400">موعد التوصيل</p>
+                                <p className="font-semibold text-slate-800">{o.deliverySlot}</p>
+                              </div>
+                            )}
+                            {o.address && (
+                              <div className="col-span-2">
+                                <p className="text-[10px] text-slate-400">العنوان التفصيلي</p>
+                                <p className="font-medium text-slate-700">{o.address}</p>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2.5 text-xs flex flex-col justify-between">
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                              <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                                <FileText className="h-3.5 w-3.5 text-emerald-600" />
+                                الدفع والفاتورة المرتبطة
+                              </span>
+                              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                {orderPaymentLabel}
+                              </span>
+                            </div>
+                            {o.paymentReference && (
+                              <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 font-semibold">
+                                مرجع الدفع / التحويل: <span dir="ltr">{o.paymentReference}</span>
+                              </p>
+                            )}
+                            {o.notes && (
+                              <div className="rounded-lg bg-amber-50/70 border border-amber-200/80 px-2.5 py-1.5">
+                                <span className="text-[10px] font-bold text-amber-800 block">
+                                  ملاحظات العميل:
+                                </span>
+                                <p className="text-slate-700">{o.notes}</p>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                            {linkedInvoice ? (
+                              <>
+                                <span className="inline-flex items-center gap-1.5 text-emerald-700 font-bold">
+                                  <CheckCircle2 className="h-4 w-4" />
+                                  فاتورة <span className="font-mono">{linkedInvoice.invoiceCode}</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setOrderInvoiceModal(linkedInvoice)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                                >
+                                  <Printer className="h-3.5 w-3.5" />
+                                  عرض / طباعة الفاتورة
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <span className="text-[11px] text-slate-500">
+                                  لم تُصدر فاتورة لهذا الطلب بعد
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={convertingOrderId === o.id}
+                                  onClick={() => createOrOpenInvoiceForOrder(o, false)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-700 disabled:opacity-50"
+                                >
+                                  <FileText className="h-3.5 w-3.5" />
+                                  {convertingOrderId === o.id
+                                    ? 'جارٍ التحويل...'
+                                    : 'تحويل إلى فاتورة مبيعات'}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl bg-white border border-slate-200 overflow-hidden">
+                        <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs font-bold text-slate-800">
+                          <span className="flex items-center gap-1.5">
+                            <Package className="h-3.5 w-3.5 text-sky-600" />
+                            الأصناف المطلوبة ({o.items.length})
+                          </span>
+                          <span className="text-[11px] text-slate-500 tabular-nums">
+                            إجمالي القطع: {o.items.reduce((s, it) => s + Number(it.qty || 1), 0)}
+                          </span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs text-start">
+                            <thead className="bg-slate-50/60 text-[11px] text-slate-500 border-b border-slate-100">
+                              <tr>
+                                <th className="py-2 px-3 text-start font-semibold">الصنف</th>
+                                <th className="py-2 px-3 text-center font-semibold">الكمية</th>
+                                <th className="py-2 px-3 text-end font-semibold">سعر الوحدة</th>
+                                <th className="py-2 px-3 text-end font-semibold">الإجمالي</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {o.items.map((item, idx) => (
+                                <tr key={`${o.id}-it-${idx}`} className="hover:bg-slate-50/50">
+                                  <td className="py-2 px-3 font-semibold text-slate-900">{item.name}</td>
+                                  <td className="py-2 px-3 text-center font-bold tabular-nums text-slate-800">
+                                    {item.qty}
+                                  </td>
+                                  <td className="py-2 px-3 text-end tabular-nums text-slate-600">
+                                    {formatOMR(item.price)}
+                                  </td>
+                                  <td className="py-2 px-3 text-end font-bold tabular-nums text-slate-900">
+                                    {formatOMR(Number(item.price || 0) * Number(item.qty || 1))}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                            <tfoot className="bg-slate-50/80 border-t border-slate-200 text-xs">
+                              <tr>
+                                <td colSpan={3} className="py-1.5 px-3 text-end text-slate-600">
+                                  مجموع الأصناف
+                                </td>
+                                <td className="py-1.5 px-3 text-end font-semibold tabular-nums text-slate-800">
+                                  {formatOMR(itemsSubtotal)}
+                                </td>
+                              </tr>
+                              {deliveryFee > 0 && (
+                                <tr>
+                                  <td colSpan={3} className="py-1.5 px-3 text-end text-slate-600">
+                                    رسوم التوصيل
+                                  </td>
+                                  <td className="py-1.5 px-3 text-end font-semibold tabular-nums text-slate-800">
+                                    {formatOMR(deliveryFee)}
+                                  </td>
+                                </tr>
+                              )}
+                              <tr className="bg-sky-50/70">
+                                <td colSpan={3} className="py-2 px-3 text-end font-extrabold text-slate-900">
+                                  الإجمالي النهائي للطلب
+                                </td>
+                                <td className="py-2 px-3 text-end font-extrabold tabular-nums text-sky-800 text-sm">
+                                  {formatOMR(o.totalAmount)}
+                                </td>
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-bold text-slate-600">
+                          تحديث حالة الطلب (اختيار «تم التأكيد» يُصدر فاتورة مبيعات تلقائياً):
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {Object.entries(ORDER_STATUS_LABELS).map(([k, v]) => (
+                            <button
+                              key={k}
+                              type="button"
+                              disabled={convertingOrderId === o.id}
+                              onClick={() =>
+                                handleSafeUpdateOrder(o.id, {
+                                  status: k as OrderStatus,
+                                  notes: o.notes,
+                                })
+                              }
+                              className={`rounded-lg px-3 py-1.5 text-xs font-semibold min-h-[34px] border transition-colors ${
+                                o.status === k
+                                  ? k === 'confirmed'
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-sky-600 text-white border-sky-600'
+                                  : k === 'confirmed'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              {k === 'confirmed' ? `${v} (+ فاتورة تلقائية)` : v}
+                            </button>
+                          ))}
+                        </div>
                       </div>
 
                       <ChatThread
@@ -2822,387 +4789,337 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         uid={user.uid}
                       />
                     </div>
-                  )}
-                </article>
+                  </div>
+                </div>
               );
-            })
-          )}
-        </div>
+            })()}
+          </div>
+        );
+      })()}
+
+      {/* TECHNICIANS TAB */}
+      {activeTab === 'technicians' && allowedTabIds.includes('technicians') && (
+        <TechniciansPanel
+          technicians={technicians}
+          tickets={tickets}
+          users={usersList}
+          actorId={user.uid}
+          actorName={user.displayName || 'إدارة المركز'}
+          onNotify={onNotify}
+        />
       )}
 
-      {/* PRODUCTS TAB WITH EXCEL IMPORT, COST PRICE, AND GENERATED MODEL IMAGES */}
-      {activeTab === 'products' && permissions.manageProducts && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white border border-slate-200 p-4">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                استيراد الأصناف من ملف Excel (.xlsx / .csv)
-              </h2>
-              <p className="text-xs text-slate-500">
-                يشمل اسم الصنف وسعر البيع وسعر التكلفة والكمية المتوفرة.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  resetForm();
-                  setProductFormOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700 min-h-[40px] shadow-xs"
-              >
-                <Plus className="h-4 w-4" />
-                إضافة صنف جديد
-              </button>
-              <button
-                type="button"
-                disabled={autoClassifying || products.length === 0}
-                onClick={handleAutoClassifyAllProducts}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 min-h-[40px] disabled:opacity-50"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {autoClassifying ? 'جاري التوزيع...' : 'توزيع الأصناف والصور تلقائياً'}
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadExcelTemplate('products')}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700 min-h-[40px]"
-              >
-                <Download className="h-3.5 w-3.5 text-sky-600" />
-                تحميل قالب Excel للأصناف
-              </button>
-              <button
-                type="button"
-                disabled={importingExcel}
-                onClick={() => excelInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 min-h-[40px] disabled:opacity-60"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                {importingExcel ? 'جاري الاستيراد...' : 'استيراد أصناف من Excel'}
-              </button>
-              <input
-                ref={excelInputRef}
-                type="file"
-                accept=".xlsx,.xls,.csv"
-                onChange={handleImportProductsExcel}
-                className="hidden"
-              />
-            </div>
-          </div>
+      {/* PRODUCTS TAB: No Product Images + Row Checkboxes + Top Selection Action Toolbar */}
+      {activeTab === 'products' && allowedTabIds.includes('products') && (() => {
+        const allPageSelected =
+          pagedProducts.length > 0 && pagedProducts.every((p) => selectedProductIds.has(p.id));
+        const toggleAllPage = () => {
+          setSelectedProductIds((prev) => {
+            const next = new Set(prev);
+            if (allPageSelected) {
+              pagedProducts.forEach((p) => next.delete(p.id));
+            } else {
+              pagedProducts.forEach((p) => next.add(p.id));
+            }
+            return next;
+          });
+          setConfirmBulkDeleteProducts(false);
+        };
 
-          {/* Add / Edit Product Modal Dialog (triggered by top button or row Edit button) */}
-          {productFormOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-4 backdrop-blur-[2px]">
-              <div
-                role="dialog"
-                aria-modal="true"
-                aria-label={editingId ? 'تعديل الصنف' : 'إضافة صنف جديد'}
-                className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-2xl"
-              >
-                <form onSubmit={handleProductSubmit} className="p-4 sm:p-5 space-y-3.5">
-                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                    <h2 className="text-base font-bold text-slate-900">
-                      {editingId ? 'تعديل الصنف' : 'إضافة صنف جديد'}
-                    </h2>
-                    <div className="flex items-center gap-2">
-                      {editingId && (
-                        <button
-                          type="button"
-                          onClick={resetForm}
-                          className="text-xs font-medium text-sky-700 hover:underline"
-                        >
-                          صنف جديد
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          resetForm();
-                          setProductFormOpen(false);
-                        }}
-                        aria-label="إغلاق"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-
-              <input
-                type="text"
-                required
-                minLength={2}
-                maxLength={120}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="اسم الجهاز أو القطعة"
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm min-h-[44px]"
-              />
-
-              <div className="grid grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  required
-                  maxLength={60}
-                  value={brand}
-                  onChange={(e) => setBrand(e.target.value)}
-                  placeholder="الماركة (مثال: Dell)"
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm min-h-[44px]"
-                />
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-1.5">
+        return (
+          <div className="space-y-3">
+            {/* Compact Top Import / Add Header */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-slate-200 px-3 py-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canAddProductPerm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetForm();
+                      setProductFormOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-700 shadow-xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    إضافة صنف جديد
+                  </button>
+                )}
+                {onRefreshStoreImages && (
+                  <div className="inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50/80 p-0.5 gap-1">
                     <select
-                      value={category}
-                      onChange={(e) => {
-                        const nextCat = e.target.value as ProductCategory;
-                        setCategory(nextCat);
-                        if (!editingId) {
-                          setImageUrl(getCategoryDefaultImage(nextCat, name, specs, customCategories));
+                      aria-label="حجم صور الويب"
+                      value={storeImageSizePreset}
+                      onChange={(e) => setStoreImageSizePreset(e.target.value as WebImageSizePreset)}
+                      className="h-7 rounded-md border border-emerald-200 bg-white px-1.5 text-[11px] font-bold text-emerald-900 focus:outline-none"
+                    >
+                      {Object.values(WEB_IMAGE_SIZE_PRESETS).map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.labelAr}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={refreshingImages}
+                      onClick={async () => {
+                        setRefreshingImages(true);
+                        try {
+                          await onRefreshStoreImages({
+                            sizePreset: storeImageSizePreset,
+                            liveWebSearch: false,
+                          });
+                        } finally {
+                          setRefreshingImages(false);
                         }
                       }}
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm min-h-[44px]"
+                      className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-600 px-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
-                      <optgroup label="التصنيفات الأساسية">
-                        {BUILT_IN_CATEGORY_KEYS.map((c) => (
-                          <option key={c} value={c}>
-                            {CATEGORY_LABELS[c]}
-                          </option>
-                        ))}
-                      </optgroup>
-                      {customCategories.length > 0 && (
-                        <optgroup label="تصنيفات مخصصة">
-                          {customCategories.map((c) => (
-                            <option key={c.id} value={c.slug}>
-                              {c.label}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
-                    {onAddStoreCategory && (
+                      <Globe className="h-3.5 w-3.5" />
+                      {refreshingImages ? 'جارٍ التحديث...' : 'تحديث صور المتجر من الويب'}
+                    </button>
+                  </div>
+                )}
+                {canEditProductPerm && (
+                  <button
+                    type="button"
+                    disabled={autoClassifying || products.length === 0}
+                    onClick={handleAutoClassifyAllProducts}
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {autoClassifying ? 'جاري التوزيع...' : 'تصنيف تلقائي'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => downloadExcelTemplate('products')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700"
+                >
+                  <Download className="h-3.5 w-3.5 text-sky-600" />
+                  قالب Excel
+                </button>
+                {canAddProductPerm && (
+                  <button
+                    type="button"
+                    disabled={importingExcel}
+                    onClick={() => excelInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {importingExcel ? 'جاري الاستيراد...' : 'استيراد Excel'}
+                  </button>
+                )}
+                <input
+                  ref={excelInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleImportProductsExcel}
+                  className="hidden"
+                />
+              </div>
+              <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                إجمالي الأصناف: {sortedProducts.length}
+              </span>
+            </div>
+
+            {/* Compact Vibrant Add / Edit Product Modal Dialog */}
+            <ProductQuickModal
+              open={productFormOpen}
+              accent="sky"
+              editingProduct={editingProduct}
+              customCategories={customCategories}
+              canViewCost={canViewProductCost}
+              onAddStoreCategory={onAddStoreCategory}
+              onSaveProduct={onSaveProduct}
+              onClose={() => {
+                resetForm();
+                setProductFormOpen(false);
+              }}
+              onNotify={onNotify}
+            />
+
+            {/* Full-Width Products Workspace */}
+            <div className="w-full space-y-2">
+              {/* Selection Action Toolbar (تعديل، تعديل السعر، حذف، تصدير Excel، مشاركة) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sky-50/70 border border-sky-200 px-3 py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={allPageSelected}
+                      onChange={toggleAllPage}
+                      className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                    />
+                    <span>تحديد الكل</span>
+                    {selectedProductIds.size > 0 && (
+                      <span className="rounded-md bg-sky-600 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                        {selectedProductIds.size} محدد
+                      </span>
+                    )}
+                  </label>
+
+                  {canEditProductPerm && (
+                    <>
                       <button
                         type="button"
-                        title="إضافة تصنيف جديد للمتجر"
-                        onClick={() => setQuickCatOpen((prev) => !prev)}
-                        className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
+                        disabled={!singleSelectedProduct}
+                        onClick={() => singleSelectedProduct && handleEditProduct(singleSelectedProduct)}
+                        title="اختر صنفاً واحداً لتعديله"
+                        className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:opacity-40"
                       >
-                        <Plus className="h-4 w-4" />
+                        <Edit3 className="h-3.5 w-3.5" />
+                        تعديل
                       </button>
-                    )}
-                  </div>
-                  {quickCatOpen && onAddStoreCategory && (
+                      <button
+                        type="button"
+                        disabled={!singleSelectedProduct}
+                        onClick={() => {
+                          if (!singleSelectedProduct) return;
+                          setQuickPriceId(singleSelectedProduct.id);
+                          setQuickPriceVal(String(singleSelectedProduct.price));
+                        }}
+                        title="اختر صنفاً واحداً لتعديل سعر بيعه"
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
+                      >
+                        <Tag className="h-3.5 w-3.5" />
+                        تعديل السعر
+                      </button>
+                    </>
+                  )}
+
+                  {canDeleteProductPerm && (
+                    confirmBulkDeleteProducts && selectedProductsList.length > 0 ? (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2 py-1 text-xs">
+                        <span className="font-bold text-rose-800">
+                          حذف {selectedProductsList.filter((p) => !p.isDemo).length} صنف؟
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleBulkDeleteSelectedProducts}
+                          className="rounded bg-rose-600 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-rose-700"
+                        >
+                          تأكيد
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBulkDeleteProducts(false)}
+                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600"
+                        >
+                          إلغاء
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={selectedProductsList.filter((p) => !p.isDemo).length === 0}
+                        onClick={() => setConfirmBulkDeleteProducts(true)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        حذف
+                      </button>
+                    )
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleExportSelectedProductsExcel}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    تصدير Excel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleShareSelectedProducts}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-xs font-bold text-sky-800 hover:bg-sky-50"
+                  >
+                    <Share2 className="h-3.5 w-3.5" />
+                    مشاركة
+                  </button>
+                </div>
+              </div>
+
+              {/* Inline Quick Price Update Bar (Triggered from Toolbar "تعديل السعر") */}
+              {quickPriceId && (() => {
+                const targetProd = products.find((p) => p.id === quickPriceId);
+                if (!targetProd) return null;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs">
+                    <span className="font-bold text-emerald-950 truncate">
+                      تعديل سعر بيع: {targetProd.name} (الحالي: {formatOMR(targetProd.price)})
+                    </span>
                     <div className="flex items-center gap-1.5">
                       <input
-                        type="text"
-                        maxLength={60}
-                        value={quickCatLabel}
-                        onChange={(e) => setQuickCatLabel(e.target.value)}
-                        placeholder="اسم التصنيف الجديد..."
-                        className="flex-1 rounded-lg border border-sky-200 bg-sky-50/40 px-2.5 py-1.5 text-xs"
+                        type="number"
+                        step="0.05"
+                        min={0}
+                        max={50000}
+                        autoFocus
+                        dir="ltr"
+                        value={quickPriceVal}
+                        onChange={(e) => setQuickPriceVal(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSaveQuickPrice(targetProd);
+                          } else if (e.key === 'Escape') {
+                            setQuickPriceId(null);
+                            setQuickPriceVal('');
+                          }
+                        }}
+                        className="w-24 rounded-lg border border-emerald-400 bg-white px-2 py-1 text-xs font-bold text-slate-900 tabular-nums text-center focus:outline-none"
                       />
                       <button
                         type="button"
-                        disabled={savingQuickCat || quickCatLabel.trim().length < 2}
-                        onClick={async () => {
-                          setSavingQuickCat(true);
-                          const slug = await onAddStoreCategory(quickCatLabel, imageUrl);
-                          setSavingQuickCat(false);
-                          if (slug) {
-                            setCategory(slug);
-                            setQuickCatLabel('');
-                            setQuickCatOpen(false);
-                          }
-                        }}
-                        className="rounded-lg bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                        disabled={savingQuickPrice}
+                        onClick={() => handleSaveQuickPrice(targetProd)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                       >
-                        حفظ
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {savingQuickPrice ? '...' : 'حفظ السعر'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingQuickPrice}
+                        onClick={() => {
+                          setQuickPriceId(null);
+                          setQuickPriceVal('');
+                        }}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
+                      >
+                        إلغاء
                       </button>
                     </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-500">
-                    سعر البيع
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    step={0.5}
-                    value={price}
-                    onChange={(e) => setPrice(e.target.value)}
-                    placeholder="ر.ع."
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums min-h-[42px]"
-                  />
-                </div>
-                {canViewTotals && (
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium text-amber-700">
-                      سعر التكلفة
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={0.5}
-                      value={costPrice}
-                      onChange={(e) => setCostPrice(e.target.value)}
-                      placeholder="ر.ع."
-                      className="w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3 py-2 text-sm tabular-nums min-h-[42px]"
-                    />
                   </div>
-                )}
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-500">
-                    الكمية
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    value={stockQty}
-                    onChange={(e) => setStockQty(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums min-h-[42px]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-500">
-                    الحالة
-                  </label>
-                  <select
-                    value={status}
-                    onChange={(e) => setStatus(e.target.value as ProductStatus)}
-                    className="w-full rounded-xl border border-slate-200 px-2 py-2 text-xs min-h-[42px]"
-                  >
-                    {Object.entries(PRODUCT_STATUS_LABELS).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  required
-                  maxLength={80}
-                  value={warranty}
-                  onChange={(e) => setWarranty(e.target.value)}
-                  placeholder="الضمان"
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm min-h-[44px]"
-                />
-                <select
-                  value={imageUrl}
-                  onChange={(e) => setImageUrl(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-xs min-h-[44px]"
-                >
-                  {MODEL_IMAGE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.labelAr}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <textarea
-                rows={2}
-                required
-                minLength={2}
-                maxLength={400}
-                value={specs}
-                onChange={(e) => setSpecs(e.target.value)}
-                placeholder="المواصفات باختصار (المعالج، الرام، التخزين...)"
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-              />
-
-              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={featured}
-                  onChange={(e) => setFeatured(e.target.checked)}
-                  className="h-4 w-4 accent-sky-600"
-                />
-                عرض في قسم المنتجات المميزة بالرئيسية
-              </label>
-
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="submit"
-                      disabled={savingProduct}
-                      className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 py-2.5 text-sm font-bold text-white hover:bg-sky-700 disabled:opacity-60 min-h-[44px]"
-                    >
-                      <Plus className="h-4 w-4" />
-                      {savingProduct
-                        ? 'جاري الحفظ...'
-                        : editingId
-                          ? 'تحديث الصنف'
-                          : 'حفظ الصنف'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        resetForm();
-                        setProductFormOpen(false);
-                      }}
-                      className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 min-h-[44px]"
-                    >
-                      إلغاء
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          )}
-
-          {/* Full-Width Products Workspace */}
-          <div className="w-full space-y-2.5">
-              {/* Products Totals & Stock Value Summary Strip (Admin / viewFinancialTotals only + controlled by showSummaries) */}
-              {canViewTotals && showSummaries && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                  <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 flex items-center justify-between gap-1">
-                    <span className="text-slate-500 font-semibold">الأصناف</span>
-                    <strong className="text-slate-900 tabular-nums">
-                      {productsSummary.filtered.count}
-                      {productsSummary.filtered.count !== productsSummary.all.count && (
-                        <span className="text-[10px] text-slate-400 font-normal"> / {productsSummary.all.count}</span>
-                      )}
-                    </strong>
-                  </div>
-                  <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 flex items-center justify-between gap-1">
-                    <span className="text-sky-700 font-semibold">إجمالي القطع</span>
-                    <strong className="text-sky-950 tabular-nums">{productsSummary.filtered.totalQty}</strong>
-                  </div>
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 flex items-center justify-between gap-1">
-                    <span className="text-emerald-700 font-semibold">قيمة البيع</span>
-                    <strong className="text-emerald-900 tabular-nums">
-                      {formatOMR(productsSummary.filtered.totalSaleValue)}
-                    </strong>
-                  </div>
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 flex items-center justify-between gap-1">
-                    <span className="text-amber-800 font-semibold">قيمة الشراء / التكلفة</span>
-                    <strong className="text-amber-950 tabular-nums">
-                      {formatOMR(productsSummary.filtered.totalCostValue)}
-                    </strong>
-                  </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Compact Sort & Filter Toolbar for Products */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5">
                 <div className="relative flex-1 min-w-[140px]">
                   <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                   <input
+                    data-primary-search="true"
                     type="search"
                     value={prodSearch}
                     onChange={(e) => {
                       setProdSearch(e.target.value);
                       setProdPage(1);
+                      setActiveProductRowIdx(0);
                     }}
-                    placeholder="بحث ذكي بأي جزء من اسم الصنف..."
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowDown' && pagedProducts.length > 0) {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                        setActiveProductRowIdx(0);
+                      } else if (e.key === 'Escape' && prodSearch) {
+                        setProdSearch('');
+                      }
+                    }}
+                    placeholder="بحث ذكي بأي جزء من اسم الصنف... (/ أو Ctrl+K)"
                     className="w-full rounded-lg border border-slate-200 bg-white pr-8 pl-2.5 py-1 text-xs"
                   />
                 </div>
@@ -3246,13 +5163,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
+              <div className="hidden sm:flex items-center gap-3 px-2 text-[10.5px] font-bold text-slate-500 select-none">
+                <span className="inline-flex items-center gap-1 text-sky-700">
+                  <Keyboard className="h-3.5 w-3.5" />
+                  تحكم الكيبورد:
+                </span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F2</kbd> صنف جديد</span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">↑↓</kbd> تنقل</span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Space</kbd> تحديد</span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Enter</kbd> تعديل</span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F4</kbd> تعديل السعر</span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Alt+←→</kbd> التبويبات</span>
+              </div>
+
               <div className="divide-y divide-slate-100 rounded-xl bg-white border border-slate-200 overflow-hidden">
                 {pagedProducts.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-500">
                     {products.length === 0 ? 'لا توجد أصناف مسجلة حالياً.' : 'لا توجد أصناف مطابقة للفلتر.'}
                   </div>
                 ) : (
-                  pagedProducts.map((p) => {
+                  pagedProducts.map((p, pIdx) => {
+                    const isChecked = selectedProductIds.has(p.id);
+                    const isRowActive = pIdx === activeProductRowIdx;
                     const stockLabel =
                       p.stockQty <= 0 ? 'نفد' : p.stockQty <= 3 ? 'منخفض' : 'متوفر';
                     const stockCls =
@@ -3261,150 +5193,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         : p.stockQty <= 3
                           ? 'bg-amber-50 text-amber-700 border-amber-200'
                           : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                    const prodIsService = isServiceProduct(p);
+                    const effectiveStockLabel = prodIsService ? 'خدمة' : stockLabel;
+                    const effectiveStockCls = prodIsService
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      : stockCls;
                     const effectiveCat = resolveProductCategory(p, customCategories);
-                    const thumbSrc = resolveProductImage(p, customCategories);
-                    const isEditingQuickPrice = quickPriceId === p.id;
+                    const smartCode = generateSmartProductCode(p.name, p.brand);
+
                     return (
-                      <div key={p.id} className="px-3 py-1.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 hover:bg-slate-50/70">
+                      <label
+                        key={p.id}
+                        onClick={() => setActiveProductRowIdx(pIdx)}
+                        className={`px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 cursor-pointer transition-colors ${
+                          isRowActive
+                            ? 'bg-sky-50 ring-2 ring-inset ring-sky-400/80'
+                            : isChecked
+                              ? 'bg-sky-50/80'
+                              : 'hover:bg-slate-50/70'
+                        }`}
+                      >
                         <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden text-xs">
-                          <img
-                            src={thumbSrc}
-                            alt={p.name}
-                            referrerPolicy="no-referrer"
-                            className="h-8 w-10 rounded-md object-cover border border-slate-200 bg-slate-100 shrink-0"
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleSelectProduct(p.id)}
+                            className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500 shrink-0"
                           />
+                          <span className="font-mono text-[10px] font-bold rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-slate-700 shrink-0">
+                            {smartCode}
+                          </span>
                           <span className="font-bold text-slate-900 truncate">{p.name}</span>
                           <span className="hidden sm:inline text-[11px] text-slate-500 shrink-0">
-                            · {getCategoryLabel(effectiveCat, customCategories)} · كمية:{' '}
-                            <strong
-                              className={`tabular-nums ${
-                                p.stockQty <= 3 ? 'text-rose-600' : 'text-slate-700'
-                              }`}
-                            >
-                              {p.stockQty}
-                            </strong>
-                            {canViewTotals && (p.costPrice || 0) > 0 && (
+                            · {getCategoryLabel(effectiveCat, customCategories)}
+                            {prodIsService ? (
+                              <span className="text-indigo-700 font-bold mr-1"> · خدمة (بدون كمية)</span>
+                            ) : (
+                              <>
+                                {' '}· كمية:{' '}
+                                <strong
+                                  className={`tabular-nums ${
+                                    p.stockQty <= 3 ? 'text-rose-600' : 'text-slate-700'
+                                  }`}
+                                >
+                                  {p.stockQty}
+                                </strong>
+                              </>
+                            )}
+                            {canViewProductCost && (p.costPrice || 0) > 0 && (
                               <span className="text-amber-700 mr-1.5 tabular-nums">
-                                · تكلفة: {formatOMR(p.costPrice || 0)}
+                                · شراء: {formatOMR(p.costPrice || 0)}
                               </span>
                             )}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${stockCls}`}>
-                            {stockLabel}
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${effectiveStockCls}`}>
+                            {effectiveStockLabel}
                           </span>
-                          {isEditingQuickPrice ? (
-                            <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50/70 px-1.5 py-0.5">
-                              <input
-                                type="number"
-                                step="0.05"
-                                min={0}
-                                max={50000}
-                                autoFocus
-                                dir="ltr"
-                                value={quickPriceVal}
-                                onChange={(e) => setQuickPriceVal(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    handleSaveQuickPrice(p);
-                                  } else if (e.key === 'Escape') {
-                                    setQuickPriceId(null);
-                                    setQuickPriceVal('');
-                                  }
-                                }}
-                                aria-label={`سعر البيع الجديد لـ ${p.name}`}
-                                className="w-20 rounded-md border border-emerald-300 bg-white px-1.5 py-0.5 text-xs font-bold text-slate-900 tabular-nums text-center focus:border-emerald-500 focus:outline-none"
-                              />
-                              <button
-                                type="button"
-                                disabled={savingQuickPrice}
-                                onClick={() => handleSaveQuickPrice(p)}
-                                className="inline-flex items-center gap-0.5 rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-                              >
-                                <CheckCircle2 className="h-3 w-3" />
-                                {savingQuickPrice ? '...' : 'حفظ'}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={savingQuickPrice}
-                                onClick={() => {
-                                  setQuickPriceId(null);
-                                  setQuickPriceVal('');
-                                }}
-                                aria-label="إلغاء تعديل السعر"
-                                className="rounded-md border border-slate-200 bg-white p-0.5 text-slate-500 hover:bg-slate-100"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
-                            </span>
-                          ) : (
-                            <>
-                              <span className="text-xs font-extrabold text-slate-900 tabular-nums">
-                                {formatOMR(p.price)}
-                              </span>
-                              {!p.isDemo && (
-                                <button
-                                  type="button"
-                                  title="تعديل سعر البيع مباشرة"
-                                  onClick={() => {
-                                    setQuickPriceId(p.id);
-                                    setQuickPriceVal(String(p.price));
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
-                                >
-                                  <Tag className="h-3 w-3" />
-                                  تعديل السعر
-                                </button>
-                              )}
-                            </>
-                          )}
-                          {!p.isDemo && !isEditingQuickPrice && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleEditProduct(p)}
-                                className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                              >
-                                تعديل
-                              </button>
-                              {canDeleteRecords && (
-                                confirmDeleteKey === `prod-${p.id}` ? (
-                                  <span className="inline-flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setConfirmDeleteKey(null);
-                                        handleSafeDelete(p.id);
-                                      }}
-                                      className="rounded-lg bg-rose-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-rose-700 whitespace-nowrap"
-                                    >
-                                      تأكيد
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteKey(null)}
-                                      className="rounded-lg border border-slate-200 px-1.5 py-1 text-[10px] text-slate-600"
-                                    >
-                                      إلغاء
-                                    </button>
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    aria-label={`حذف ${p.name}`}
-                                    onClick={() => setConfirmDeleteKey(`prod-${p.id}`)}
-                                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                )
-                              )}
-                            </>
-                          )}
+                          <span className="text-xs font-extrabold text-slate-900 tabular-nums min-w-[68px] text-end">
+                            {formatOMR(p.price)}
+                          </span>
                         </div>
-                      </div>
+                      </label>
                     );
                   })
                 )}
@@ -3442,16 +5293,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
               )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* USERS & PERMISSIONS TAB */}
       {activeTab === 'users' && permissions.manageUsers && (
         <UsersPermissionsPanel
           users={usersList}
           invites={staffInvites}
-          customersLedger={customersLedger}
+          orders={orders}
+          tickets={tickets}
           currentUserId={user.uid}
           onNotify={onNotify}
         />
@@ -3492,13 +5345,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         onClose={() => setReceiptTicket(null)}
       />
 
-      {/* TICKET INVOICE MODAL */}
+      {/* TICKET OR STORE ORDER INVOICE MODAL */}
       <InvoicePreviewModal
         invoice={
           ticketInvoiceModal
             ? invoices.find((inv) => inv.id === ticketInvoiceModal.invoice.id) ||
               ticketInvoiceModal.invoice
-            : null
+            : orderInvoiceModal
+              ? invoices.find((inv) => inv.id === orderInvoiceModal.id) || orderInvoiceModal
+              : null
         }
         linkedTicket={
           ticketInvoiceModal
@@ -3534,12 +5389,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   setInitialEditInvoiceId(inv.id);
                 }
                 setTicketInvoiceModal(null);
-                setTab('invoices');
+                setOrderInvoiceModal(null);
+                handleSelectTab('sales');
               }
             : undefined
         }
         onToast={onNotify}
-        onClose={() => setTicketInvoiceModal(null)}
+        onClose={() => {
+          setTicketInvoiceModal(null);
+          setOrderInvoiceModal(null);
+        }}
       />
 
       {/* QUICK OWNER CLEAR MODAL (Products, Invoices, Customers, Maintenance Tickets, Store Orders) */}

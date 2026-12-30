@@ -1,0 +1,2025 @@
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronFirst,
+  ChevronLast,
+  ChevronLeft,
+  ChevronRight,
+  FilePlus2,
+  PackagePlus,
+  Plus,
+  Printer,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { buildSearchIndex, filterSearchIndex, generateSmartProductCode, smartMatch } from '../lib/smartSearch';
+import {
+  formatOMR,
+  generateCode,
+  type Invoice,
+  type Product,
+  type PurchaseItem,
+  type PurchaseRecord,
+  type StoreCategory,
+  type Supplier,
+  type TreasuryAccount,
+} from '../types';
+import { InvoicePreviewModal } from './InvoicePreviewModal';
+import {
+  ColumnPickerButton,
+  useInvoiceTableColumns,
+  type InvoiceColumnId,
+} from './InvoiceTableColumns';
+import { ProductQuickModal } from './ProductQuickModal';
+import { ProductSearchSplitDropdown } from './ProductSearchSplitDropdown';
+
+export interface SahlPurchaseScreenProps {
+  purchases: PurchaseRecord[];
+  products: Product[];
+  customCategories?: StoreCategory[];
+  suppliers: Supplier[];
+  actorId: string;
+  actorName: string;
+  isOwner?: boolean;
+  granularPermissions?: Record<string, boolean>;
+  approvedStaffSignature?: string;
+  canDelete?: boolean;
+  initialPurchaseId?: string | null;
+  onAddStoreCategory?: (label: string, imageUrl?: string) => Promise<string | null>;
+  onSaveProduct?: (
+    data: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
+    editId?: string,
+  ) => Promise<Product | void | null>;
+  onRecordPurchase?: (data: Omit<PurchaseRecord, 'id' | 'createdAt'>) => Promise<void>;
+  onUpdatePurchase?: (
+    id: string,
+    data: Omit<PurchaseRecord, 'id' | 'createdAt' | 'createdBy' | 'createdByName' | 'purchaseCode'>,
+    previousPurchase?: PurchaseRecord,
+  ) => Promise<void>;
+  onDeletePurchase?: (id: string) => Promise<void>;
+  onNotify: (msg: string, tone?: 'success' | 'error' | 'warning' | 'info') => void;
+}
+
+interface SahlLineRow {
+  uid: string;
+  productId: string;
+  sku: string;
+  name: string;
+  unit: string;
+  available: number;
+  qty: number;
+  price: number;
+  discount: number;
+  taxPercent: number;
+}
+
+type DirectPaymentMethod = 'cash' | 'credit' | 'oman_arab_bank' | 'bank_muscat';
+
+const DIRECT_PAYMENT_OPTIONS: { id: DirectPaymentMethod; label: string }[] = [
+  { id: 'cash', label: 'كاش' },
+  { id: 'credit', label: 'آجل' },
+  { id: 'oman_arab_bank', label: 'بنك عمان' },
+  { id: 'bank_muscat', label: 'بنك مسقط' },
+];
+
+const ADDITION_TYPES = [
+  'بدون إضافة',
+  'تخليص جمركي',
+  'مناولة وتحميل',
+  'تغليف وتأمين',
+  'مصروفات أخرى',
+];
+
+const UNIT_PRESETS = ['قطعة', 'حبة', 'علبة', 'كرتون', 'طقم', 'متر'];
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function round3(n: number): number {
+  return Number((Number.isFinite(n) ? n : 0).toFixed(3));
+}
+
+function makeUid(): string {
+  return `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(({
+  purchases,
+  products,
+  customCategories = [],
+  suppliers,
+  actorId,
+  actorName,
+  approvedStaffSignature = '',
+  isOwner = true,
+  granularPermissions,
+  canDelete = false,
+  initialPurchaseId = null,
+  onAddStoreCategory,
+  onSaveProduct,
+  onRecordPurchase,
+  onUpdatePurchase,
+  onDeletePurchase,
+  onNotify,
+}) => {
+  const allowPurNew = isOwner || granularPermissions?.pur_new !== false;
+  const allowPurEdit = isOwner || granularPermissions?.pur_edit !== false;
+  const allowPurDelete = isOwner || (canDelete && granularPermissions?.pur_delete !== false);
+  const allowPurCash = isOwner || granularPermissions?.pur_cash !== false;
+  const allowPurCredit = isOwner || granularPermissions?.pur_credit !== false;
+  const allowPurEditTax = isOwner || granularPermissions?.pur_edit_tax !== false;
+
+  // Resizable & Show/Hide Table Columns
+  const {
+    columnDefs,
+    visibleColumns,
+    widths,
+    visible,
+    totalTableWidth,
+    toggleColumn,
+    resetColumns,
+    startResize,
+  } = useInvoiceTableColumns('mtc_purchase_cols_v1', 'purchase');
+
+  // Navigation & active saved purchase
+  const [activePurchaseId, setActivePurchaseId] = useState<string | null>(initialPurchaseId);
+  const [purchaseCode, setPurchaseCode] = useState<string>(() => generateCode('PUR'));
+  const [nowClock, setNowClock] = useState<Date>(() => new Date());
+
+  // Supplier, Notes & Direct 4-Option Payment Method
+  const [supplierId, setSupplierId] = useState('');
+  const [supplierName, setSupplierName] = useState('');
+  const [supplierDropdownOpen, setSupplierDropdownOpen] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [paymentChoice, setPaymentChoice] = useState<DirectPaymentMethod>('cash');
+
+  // Quick Entry Bar (Unified Search + Instant 30%-Details Inquiry)
+  const [quickQuery, setQuickQuery] = useState('');
+  const [quickDropdownOpen, setQuickDropdownOpen] = useState(false);
+  const [quickHighlightIdx, setQuickHighlightIdx] = useState(0);
+  const [quickSelectedProduct, setQuickSelectedProduct] = useState<Product | null>(null);
+  const [quickQty, setQuickQty] = useState('1');
+  const [quickPrice, setQuickPrice] = useState('');
+
+  // Table rows & selection
+  const [rows, setRows] = useState<SahlLineRow[]>([]);
+  const [selectedRowIdx, setSelectedRowIdx] = useState<number>(-1);
+
+  // Bottom Final Calculations Bar
+  const [additionAmount, setAdditionAmount] = useState('0');
+  const [additionPercent, setAdditionPercent] = useState('0');
+  const [additionType, setAdditionType] = useState(ADDITION_TYPES[0]);
+  const [shippingAmount, setShippingAmount] = useState('0');
+  const [invoiceDiscountAmount, setInvoiceDiscountAmount] = useState('0');
+  const [invoiceDiscountPercent, setInvoiceDiscountPercent] = useState('0');
+  const [taxInclusive, setTaxInclusive] = useState(true);
+  const [vatEnabled, setVatEnabled] = useState(true);
+  const [vatPercent, setVatPercent] = useState('5');
+
+  // UI Modals
+  const [saving, setSaving] = useState(false);
+  const [searchInvoiceModalOpen, setSearchInvoiceModalOpen] = useState(false);
+  const [quickNewProductOpen, setQuickNewProductOpen] = useState(false);
+  const [searchInvoiceQuery, setSearchInvoiceQuery] = useState('');
+  const [moreRowModalOpen, setMoreRowModalOpen] = useState(false);
+  const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+  // Refs for keyboard focus
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const quickQtyRef = useRef<HTMLInputElement>(null);
+  const quickPriceRef = useRef<HTMLInputElement>(null);
+  const rowQtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const rowPriceRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  // Derived treasury account from 4 direct payment buttons
+  const resolvedTreasury: TreasuryAccount =
+    paymentChoice === 'oman_arab_bank'
+      ? 'oman_arab_bank'
+      : paymentChoice === 'bank_muscat'
+        ? 'bank_muscat'
+        : 'cash';
+
+  // Live clock
+  useEffect(() => {
+    const t = window.setInterval(() => setNowClock(new Date()), 30000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  // Load saved purchase into workspace
+  const loadPurchaseIntoEditor = useCallback(
+    (p: PurchaseRecord) => {
+      setActivePurchaseId(p.id);
+      setPurchaseCode(p.purchaseCode);
+      setSupplierId(p.supplierId || '');
+      setSupplierName(p.supplierName || '');
+      setNotes(p.notes || '');
+      if (p.paidAmount <= 0 && p.totalAmount > 0) {
+        setPaymentChoice('credit');
+      } else if (p.paymentAccount === 'oman_arab_bank') {
+        setPaymentChoice('oman_arab_bank');
+      } else if (p.paymentAccount === 'bank_muscat') {
+        setPaymentChoice('bank_muscat');
+      } else {
+        setPaymentChoice('cash');
+      }
+
+      const pct = typeof p.taxPercent === 'number' ? p.taxPercent : 5;
+      setVatEnabled(pct > 0);
+      setVatPercent(String(pct));
+
+      const mappedRows: SahlLineRow[] = (p.items || []).map((it, i) => {
+        const matched =
+          (it.productId ? products.find((pr) => pr.id === it.productId) : undefined) ||
+          products.find((pr) => pr.name.trim() === it.name.trim());
+        return {
+          uid: `${p.id}-r-${i}`,
+          productId: it.productId || matched?.id || '',
+          sku:
+            it.sku ||
+            (matched
+              ? generateSmartProductCode(matched.name, matched.brand)
+              : generateSmartProductCode(it.name)),
+          name: it.name,
+          unit: it.unit || 'قطعة',
+          available: matched ? matched.stockQty : 0,
+          qty: Number(it.qty) || 1,
+          price: Number(it.unitCost) || 0,
+          discount: Number(it.discount) || 0,
+          taxPercent: typeof it.taxPercent === 'number' ? it.taxPercent : pct,
+        };
+      });
+
+      const itemsSum = mappedRows.reduce((s, r) => s + r.qty * r.price - r.discount, 0);
+      const savedTax = p.taxAmount || 0;
+      setTaxInclusive(!(savedTax > 0 && Math.abs(itemsSum + savedTax - p.totalAmount) < 0.02));
+
+      setRows(mappedRows);
+      setSelectedRowIdx(mappedRows.length > 0 ? 0 : -1);
+      setAdditionAmount('0');
+      setAdditionPercent('0');
+      setShippingAmount('0');
+      setInvoiceDiscountAmount('0');
+      setInvoiceDiscountPercent('0');
+      setConfirmDeleteOpen(false);
+    },
+    [products],
+  );
+
+  // Start fresh blank purchase invoice
+  const handleNewInvoice = useCallback(() => {
+    setActivePurchaseId(null);
+    setPurchaseCode(generateCode('PUR'));
+    setSupplierId('');
+    setSupplierName('');
+    setNotes('');
+    setPaymentChoice('cash');
+    setQuickQuery('');
+    setQuickSelectedProduct(null);
+    setQuickQty('1');
+    setQuickPrice('');
+    setRows([]);
+    setSelectedRowIdx(-1);
+    setAdditionAmount('0');
+    setAdditionPercent('0');
+    setAdditionType(ADDITION_TYPES[0]);
+    setShippingAmount('0');
+    setInvoiceDiscountAmount('0');
+    setInvoiceDiscountPercent('0');
+    setConfirmDeleteOpen(false);
+    window.setTimeout(() => searchInputRef.current?.focus(), 40);
+  }, []);
+
+  // Load initialPurchaseId if provided
+  useEffect(() => {
+    if (initialPurchaseId) {
+      const found = purchases.find((p) => p.id === initialPurchaseId);
+      if (found) loadPurchaseIntoEditor(found);
+    }
+  }, [initialPurchaseId, purchases, loadPurchaseIntoEditor]);
+
+  // Pre-normalized search indexes + O(1) product map (computed ONCE per catalog/supplier update)
+  const productById = useMemo(() => {
+    const map = new Map<string, Product>();
+    for (let i = 0; i < products.length; i += 1) {
+      map.set(products[i].id, products[i]);
+    }
+    return map;
+  }, [products]);
+
+  const productSearchIndex = useMemo(
+    () => buildSearchIndex(products, (p) => [p.name, p.brand, p.id, p.category, p.specs]),
+    [products],
+  );
+  const supplierSearchIndex = useMemo(
+    () => buildSearchIndex(suppliers, (s) => [s.name, s.phone, s.company]),
+    [suppliers],
+  );
+
+  const deferredQuickQuery = useDeferredValue(quickQuery);
+  const deferredSupplierName = useDeferredValue(supplierName);
+
+  // Unified Search + Instant Inquiry Products List (scans ALL products in <2ms, skips work when closed)
+  const filteredQuickProducts = useMemo(() => {
+    if (!quickDropdownOpen) return [];
+    if (!deferredQuickQuery.trim()) return products;
+    return filterSearchIndex(productSearchIndex, deferredQuickQuery);
+  }, [quickDropdownOpen, products, productSearchIndex, deferredQuickQuery]);
+
+  // Filtered suppliers (only computed while dropdown is open)
+  const filteredSuppliers = useMemo(() => {
+    if (!supplierDropdownOpen) return [];
+    return filterSearchIndex(supplierSearchIndex, deferredSupplierName, 40);
+  }, [supplierDropdownOpen, supplierSearchIndex, deferredSupplierName]);
+
+  // Per-row computed values & invoice totals
+  const computed = useMemo(() => {
+    const globalVatPct = vatEnabled ? Math.max(0, Math.min(50, Number(vatPercent) || 0)) : 0;
+
+    const rowCalcs = rows.map((r) => {
+      const qty = Math.max(0, Number(r.qty) || 0);
+      const price = Math.max(0, Number(r.price) || 0);
+      const gross = round3(qty * price);
+      const disc = Math.max(0, Math.min(gross, Number(r.discount) || 0));
+      const afterDisc = round3(gross - disc);
+      const rowVatPct = vatEnabled
+        ? Math.max(0, Math.min(50, Number(r.taxPercent ?? globalVatPct) || 0))
+        : 0;
+
+      let vatAmt = 0;
+      let finalTotal = afterDisc;
+      let netBeforeVat = afterDisc;
+
+      if (rowVatPct > 0) {
+        if (taxInclusive) {
+          netBeforeVat = round3(afterDisc / (1 + rowVatPct / 100));
+          vatAmt = round3(afterDisc - netBeforeVat);
+          finalTotal = afterDisc;
+        } else {
+          vatAmt = round3((afterDisc * rowVatPct) / 100);
+          finalTotal = round3(afterDisc + vatAmt);
+        }
+      }
+
+      return { gross, disc, rowVatPct, vatAmt, netBeforeVat, finalTotal };
+    });
+
+    const totalQty = round3(rows.reduce((s, r) => s + (Number(r.qty) || 0), 0));
+    const sumGross = round3(rowCalcs.reduce((s, c) => s + c.gross, 0));
+    const sumRowDisc = round3(rowCalcs.reduce((s, c) => s + c.disc, 0));
+    const sumRowVat = round3(rowCalcs.reduce((s, c) => s + c.vatAmt, 0));
+    const sumRowFinal = round3(rowCalcs.reduce((s, c) => s + c.finalTotal, 0));
+
+    const addAmt = Math.max(0, Number(additionAmount) || 0);
+    const shipAmt = Math.max(0, Number(shippingAmount) || 0);
+    const invDiscAmt = Math.max(0, Number(invoiceDiscountAmount) || 0);
+
+    const preFinal = Math.max(0, round3(sumRowFinal + addAmt + shipAmt - invDiscAmt));
+
+    let totalVat = sumRowVat;
+    if (vatEnabled && globalVatPct > 0 && (invDiscAmt > 0 || addAmt > 0)) {
+      if (taxInclusive) {
+        const net = round3(preFinal / (1 + globalVatPct / 100));
+        totalVat = round3(preFinal - net);
+      } else {
+        const extraBase = round3(addAmt - invDiscAmt);
+        const extraVat = round3((extraBase * globalVatPct) / 100);
+        totalVat = Math.max(0, round3(sumRowVat + extraVat));
+      }
+    }
+
+    const grandTotal = taxInclusive
+      ? preFinal
+      : round3(Math.max(0, sumRowFinal - sumRowVat + addAmt + shipAmt - invDiscAmt + totalVat));
+
+    const paidVal = paymentChoice === 'credit' ? 0 : grandTotal;
+    const remaining = Math.max(0, round3(grandTotal - paidVal));
+
+    return {
+      globalVatPct,
+      rowCalcs,
+      totalQty,
+      sumGross,
+      sumRowDisc,
+      sumRowVat,
+      sumRowFinal,
+      addAmt,
+      shipAmt,
+      invDiscAmt,
+      totalVat,
+      totalNet: Math.max(0, round3(grandTotal - totalVat)),
+      grandTotal,
+      paidVal,
+      remaining,
+    };
+  }, [
+    rows,
+    vatEnabled,
+    vatPercent,
+    taxInclusive,
+    additionAmount,
+    shippingAmount,
+    invoiceDiscountAmount,
+    paymentChoice,
+  ]);
+
+  // Select product in unified Search/Inquiry dropdown -> auto-fetch purchase price
+  const handlePickQuickProduct = useCallback((prod: Product) => {
+    setQuickSelectedProduct(prod);
+    setQuickQuery(prod.name);
+    const fetchedCost =
+      Number(prod.costPrice) > 0 ? Number(prod.costPrice) : Number(prod.price) || 0;
+    setQuickPrice(String(fetchedCost));
+    setQuickDropdownOpen(false);
+    window.setTimeout(() => {
+      quickQtyRef.current?.focus();
+      quickQtyRef.current?.select();
+    }, 10);
+  }, []);
+
+  // Add item from Quick Entry Bar
+  const handleAddQuickItem = useCallback(() => {
+    const cleanName = quickQuery.trim();
+    if (!cleanName) {
+      onNotify('اختر أو اكتب اسم الصنف أولاً لإضافته إلى الجدول.', 'warning');
+      searchInputRef.current?.focus();
+      return;
+    }
+
+    const matchedProd =
+      quickSelectedProduct && quickSelectedProduct.name === cleanName
+        ? quickSelectedProduct
+        : products.find((p) => p.name.trim() === cleanName);
+
+    const qtyNum = Math.max(1, Number(quickQty) || 1);
+    const fallbackPrice = matchedProd
+      ? Number(matchedProd.costPrice) > 0
+        ? Number(matchedProd.costPrice)
+        : Number(matchedProd.price) || 0
+      : 0;
+    const priceNum =
+      quickPrice.trim() !== '' ? Math.max(0, Number(quickPrice) || 0) : fallbackPrice;
+    const defaultRowVat = vatEnabled ? Math.max(0, Math.min(50, Number(vatPercent) || 0)) : 0;
+
+    setRows((prev) => {
+      const existingIdx = matchedProd
+        ? prev.findIndex((r) => r.productId === matchedProd.id && r.price === priceNum)
+        : -1;
+      if (existingIdx >= 0) {
+        const next = prev.map((r, i) =>
+          i === existingIdx ? { ...r, qty: round3(r.qty + qtyNum) } : r,
+        );
+        setSelectedRowIdx(existingIdx);
+        return next;
+      }
+      const nextRow: SahlLineRow = {
+        uid: makeUid(),
+        productId: matchedProd?.id || '',
+        sku: matchedProd
+          ? generateSmartProductCode(matchedProd.name, matchedProd.brand)
+          : generateSmartProductCode(cleanName),
+        name: matchedProd ? matchedProd.name : cleanName,
+        unit: 'قطعة',
+        available: matchedProd ? matchedProd.stockQty : 0,
+        qty: qtyNum,
+        price: priceNum,
+        discount: 0,
+        taxPercent: defaultRowVat,
+      };
+      const next = [...prev, nextRow];
+      setSelectedRowIdx(next.length - 1);
+      return next;
+    });
+
+    setQuickQuery('');
+    setQuickSelectedProduct(null);
+    setQuickQty('1');
+    setQuickPrice('');
+    setQuickDropdownOpen(false);
+    window.setTimeout(() => searchInputRef.current?.focus(), 10);
+  }, [quickQuery, quickSelectedProduct, products, quickQty, quickPrice, vatEnabled, vatPercent, onNotify]);
+
+  // Update a row field
+  const updateRow = (idx: number, patch: Partial<SahlLineRow>) => {
+    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  };
+
+  // Delete selected row (F8)
+  const handleDeleteSelectedRow = useCallback(() => {
+    if (selectedRowIdx < 0 || selectedRowIdx >= rows.length) {
+      onNotify('حدد صفاً من الجدول أولاً للحذف.', 'info');
+      return;
+    }
+    setRows((prev) => {
+      const next = prev.filter((_, i) => i !== selectedRowIdx);
+      setSelectedRowIdx(next.length === 0 ? -1 : Math.min(selectedRowIdx, next.length - 1));
+      return next;
+    });
+  }, [selectedRowIdx, rows.length, onNotify]);
+
+  // Addition % <-> Amount sync
+  const handleAdditionAmountChange = (val: string) => {
+    setAdditionAmount(val);
+    const num = Math.max(0, Number(val) || 0);
+    if (computed.sumRowFinal > 0) {
+      setAdditionPercent(String(Number(((num / computed.sumRowFinal) * 100).toFixed(2))));
+    }
+  };
+  const handleAdditionPercentChange = (val: string) => {
+    setAdditionPercent(val);
+    const pct = Math.max(0, Number(val) || 0);
+    setAdditionAmount(String(round3((computed.sumRowFinal * pct) / 100)));
+  };
+
+  // Invoice Discount % <-> Amount sync
+  const handleDiscountAmountChange = (val: string) => {
+    setInvoiceDiscountAmount(val);
+    const num = Math.max(0, Number(val) || 0);
+    if (computed.sumRowFinal > 0) {
+      setInvoiceDiscountPercent(String(Number(((num / computed.sumRowFinal) * 100).toFixed(2))));
+    }
+  };
+  const handleDiscountPercentChange = (val: string) => {
+    setInvoiceDiscountPercent(val);
+    const pct = Math.max(0, Number(val) || 0);
+    setInvoiceDiscountAmount(String(round3((computed.sumRowFinal * pct) / 100)));
+  };
+
+  // Round-off fractions ("خصم الفكة")
+  const handleRoundOffDiscount = () => {
+    const baseTotal = round3(computed.grandTotal + (Number(invoiceDiscountAmount) || 0));
+    const floored = Math.floor(baseTotal);
+    const fraction = round3(baseTotal - floored);
+    if (fraction > 0) {
+      handleDiscountAmountChange(String(fraction));
+      onNotify(`تم خصم الفكة (${formatOMR(fraction)}) ليصبح الإجمالي ${formatOMR(floored)}`, 'info');
+    } else {
+      onNotify('الإجمالي عدد صحيح بالفعل ولا توجد فكة لخصمها.', 'info');
+    }
+  };
+
+  // Save current purchase invoice to Firestore (F12)
+  const handleSaveInvoice = useCallback(
+    async (startNewAfter = false) => {
+      if (rows.length === 0) {
+        onNotify('أضف صنفاً واحداً على الأقل قبل حفظ فاتورة الشراء.', 'warning');
+        searchInputRef.current?.focus();
+        return;
+      }
+      const cleanSupplier = supplierName.trim() || 'مورد نقدي';
+      const supObj =
+        suppliers.find((s) => s.id === supplierId) ||
+        suppliers.find((s) => s.name.trim() === cleanSupplier);
+
+      const cleanCodeRaw = purchaseCode.trim().slice(0, 24);
+      const safePurchaseCode = cleanCodeRaw.length >= 3 ? cleanCodeRaw : generateCode('PUR');
+
+      const purchaseItems: PurchaseItem[] = rows.map((r) => ({
+        ...(r.productId ? { productId: r.productId } : {}),
+        ...(r.sku ? { sku: r.sku } : {}),
+        name: r.name.trim().slice(0, 140),
+        unit: r.unit,
+        qty: Math.max(1, Number(r.qty) || 1),
+        unitCost: Math.max(0, Number(r.price) || 0),
+        discount: Math.max(0, Number(r.discount) || 0),
+        taxPercent: vatEnabled ? Math.max(0, Number(r.taxPercent) || 0) : 0,
+      }));
+
+      const extraNotes: string[] = [];
+      if (notes.trim()) extraNotes.push(notes.trim());
+      if (computed.shipAmt > 0) extraNotes.push(`شحن: ${computed.shipAmt.toFixed(3)}`);
+      if (computed.addAmt > 0) extraNotes.push(`${additionType}: ${computed.addAmt.toFixed(3)}`);
+      if (computed.invDiscAmt > 0) extraNotes.push(`خصم فاتورة: ${computed.invDiscAmt.toFixed(3)}`);
+      const finalNotes = extraNotes.join(' | ').slice(0, 380);
+
+      if (!activePurchaseId && !allowPurNew) {
+        onNotify('ليست لديك صلاحية إنشاء فاتورة مشتريات جديدة.', 'error');
+        return;
+      }
+      if (activePurchaseId && !allowPurEdit) {
+        onNotify('ليست لديك صلاحية تعديل فاتورة مشتريات محفوظة.', 'error');
+        return;
+      }
+      if (paymentChoice !== 'credit' && !allowPurCash) {
+        onNotify('ليست لديك صلاحية الشراء النقدي.', 'error');
+        return;
+      }
+      if (paymentChoice === 'credit' && !allowPurCredit) {
+        onNotify('ليست لديك صلاحية الشراء الآجل.', 'error');
+        return;
+      }
+
+      setSaving(true);
+      try {
+        const existingPurchase = activePurchaseId
+          ? purchases.find((p) => p.id === activePurchaseId)
+          : undefined;
+
+        if (existingPurchase && onUpdatePurchase) {
+          await onUpdatePurchase(
+            existingPurchase.id,
+            {
+              supplierId: supObj?.id || supplierId || '',
+              supplierName: supObj?.name || cleanSupplier,
+              supplierPhone: supObj?.phone || existingPurchase.supplierPhone || '',
+              items: purchaseItems,
+              subtotal: computed.totalNet,
+              taxPercent: computed.globalVatPct,
+              taxAmount: computed.totalVat,
+              totalAmount: computed.grandTotal,
+              paidAmount: computed.paidVal,
+              paymentAccount: resolvedTreasury,
+              notes: finalNotes,
+            },
+            existingPurchase,
+          );
+        } else if (onRecordPurchase) {
+          await onRecordPurchase({
+            purchaseCode: safePurchaseCode,
+            supplierId: supObj?.id || '',
+            supplierName: supObj?.name || cleanSupplier,
+            supplierPhone: supObj?.phone || '',
+            items: purchaseItems,
+            subtotal: computed.totalNet,
+            taxPercent: computed.globalVatPct,
+            taxAmount: computed.totalVat,
+            totalAmount: computed.grandTotal,
+            paidAmount: computed.paidVal,
+            paymentAccount: resolvedTreasury,
+            notes: finalNotes,
+            createdBy: actorId,
+            createdByName: actorName,
+          });
+        }
+
+        if (startNewAfter) {
+          handleNewInvoice();
+        }
+      } catch (err) {
+        console.error('Sahl purchase save error:', err);
+        onNotify('تعذّر حفظ فاتورة الشراء، تحقق من الصلاحيات والاتصال.', 'error');
+      } finally {
+        setSaving(false);
+      }
+    },
+    [
+      rows,
+      supplierName,
+      suppliers,
+      supplierId,
+      purchaseCode,
+      notes,
+      computed,
+      additionType,
+      vatEnabled,
+      activePurchaseId,
+      purchases,
+      onUpdatePurchase,
+      onRecordPurchase,
+      resolvedTreasury,
+      actorId,
+      actorName,
+      handleNewInvoice,
+      onNotify,
+    ],
+  );
+
+  // Invoice Navigation (First, Prev, Next, Last)
+  const currentPurchaseIdx = useMemo(
+    () => (activePurchaseId ? purchases.findIndex((p) => p.id === activePurchaseId) : -1),
+    [purchases, activePurchaseId],
+  );
+
+  const goFirst = () => {
+    if (purchases.length === 0) return onNotify('لا توجد فواتير شراء محفوظة بعد.', 'info');
+    loadPurchaseIntoEditor(purchases[purchases.length - 1]);
+  };
+  const goLast = () => {
+    if (purchases.length === 0) return onNotify('لا توجد فواتير شراء محفوظة بعد.', 'info');
+    loadPurchaseIntoEditor(purchases[0]);
+  };
+  const goPrev = () => {
+    if (purchases.length === 0) return onNotify('لا توجد فواتير شراء محفوظة بعد.', 'info');
+    if (currentPurchaseIdx < 0) return loadPurchaseIntoEditor(purchases[0]);
+    const nextIdx = Math.min(purchases.length - 1, currentPurchaseIdx + 1);
+    loadPurchaseIntoEditor(purchases[nextIdx]);
+  };
+  const goNext = () => {
+    if (purchases.length === 0) return onNotify('لا توجد فواتير شراء محفوظة بعد.', 'info');
+    if (currentPurchaseIdx <= 0) return handleNewInvoice();
+    loadPurchaseIntoEditor(purchases[currentPurchaseIdx - 1]);
+  };
+
+  // Focus helpers for F5 / F6
+  const focusSelectedRowField = useCallback(
+    (field: 'qty' | 'price') => {
+      if (selectedRowIdx < 0 || !rows[selectedRowIdx]) {
+        onNotify('حدد صفاً من الجدول أولاً.', 'info');
+        return;
+      }
+      const uid = rows[selectedRowIdx].uid;
+      const el = field === 'qty' ? rowQtyRefs.current[uid] : rowPriceRefs.current[uid];
+      el?.focus();
+      el?.select();
+    },
+    [selectedRowIdx, rows, onNotify],
+  );
+
+  // Global Keyboard Shortcuts (F4, F5, F6, F7, F8, F10, F12 + ArrowUp/ArrowDown)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F4') {
+        e.preventDefault();
+        setPrintPreviewOpen(true);
+      } else if (e.key === 'F5') {
+        e.preventDefault();
+        focusSelectedRowField('qty');
+      } else if (e.key === 'F6') {
+        e.preventDefault();
+        focusSelectedRowField('price');
+      } else if (e.key === 'F7') {
+        e.preventDefault();
+        if (selectedRowIdx >= 0 && rows[selectedRowIdx]) {
+          setMoreRowModalOpen(true);
+        } else {
+          onNotify('حدد صفاً من الجدول أولاً لعرض المزيد.', 'info');
+        }
+      } else if (e.key === 'F8') {
+        e.preventDefault();
+        handleDeleteSelectedRow();
+      } else if (e.key === 'F10') {
+        e.preventDefault();
+        handleNewInvoice();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveInvoice(false);
+      } else if (e.key === 'F12') {
+        e.preventDefault();
+        handleSaveInvoice(true);
+      } else if (
+        (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+        !quickDropdownOpen &&
+        !supplierDropdownOpen &&
+        document.activeElement?.tagName !== 'SELECT' &&
+        document.activeElement?.tagName !== 'INPUT'
+      ) {
+        if (rows.length > 0) {
+          e.preventDefault();
+          setSelectedRowIdx((prev) => {
+            if (prev < 0) return 0;
+            return e.key === 'ArrowUp'
+              ? Math.max(0, prev - 1)
+              : Math.min(rows.length - 1, prev + 1);
+          });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    focusSelectedRowField,
+    selectedRowIdx,
+    rows,
+    handleDeleteSelectedRow,
+    handleSaveInvoice,
+    handleNewInvoice,
+    quickDropdownOpen,
+    supplierDropdownOpen,
+    onNotify,
+  ]);
+
+  // Build printable Invoice payload so Purchase uses ALL 10 official designs identically to Sales
+  const printablePurchaseAsInvoice = useMemo<Invoice | null>(() => {
+    if (!printPreviewOpen) return null;
+    const supObj =
+      suppliers.find((s) => s.id === supplierId) ||
+      suppliers.find((s) => s.name.trim() === supplierName.trim());
+    const saved = activePurchaseId ? purchases.find((p) => p.id === activePurchaseId) : undefined;
+    const printItems =
+      rows.length > 0
+        ? rows.map((r, i) => ({
+            ...(r.productId ? { productId: r.productId } : {}),
+            description: `${r.name}${r.unit && r.unit !== 'قطعة' ? ` (${r.unit})` : ''}`,
+            qty: r.qty,
+            unitPrice:
+              taxInclusive && computed.rowCalcs[i].rowVatPct > 0
+                ? round3(r.price / (1 + computed.rowCalcs[i].rowVatPct / 100))
+                : r.price,
+            unitCost: r.price,
+          }))
+        : [{ description: 'بنود فاتورة مشتريات', qty: 1, unitPrice: 0 }];
+
+    return {
+      id: activePurchaseId || `pur-preview-${Date.now()}`,
+      invoiceCode: purchaseCode.trim() || generateCode('PUR'),
+      linkedType: 'none',
+      linkedId: '',
+      linkedCode: '',
+      customerName: supplierName.trim() || 'مورد نقدي',
+      customerPhone: supObj?.phone || saved?.supplierPhone || '',
+      items: printItems,
+      subtotal: computed.totalNet,
+      discount: round3(computed.sumRowDisc + computed.invDiscAmt),
+      taxPercent: computed.globalVatPct,
+      taxAmount: computed.totalVat,
+      totalAmount: computed.grandTotal,
+      paymentMethod:
+        paymentChoice === 'credit' ? 'cod' : resolvedTreasury === 'cash' ? 'cash' : 'transfer',
+      paymentAccount: resolvedTreasury,
+      templateId: 'classic_blue',
+      status: paymentChoice === 'credit' ? 'issued' : 'paid',
+      warrantyPeriod: '',
+      notes: notes.trim(),
+      staffSignature: approvedStaffSignature || undefined,
+      staffSignedName: actorName || 'إدارة المشتريات',
+      createdBy: actorId,
+      createdByName: actorName || 'إدارة المشتريات',
+      createdAt: saved?.createdAt ?? null,
+      updatedAt: saved?.updatedAt ?? null,
+    };
+  }, [
+    printPreviewOpen,
+    suppliers,
+    supplierId,
+    supplierName,
+    activePurchaseId,
+    purchases,
+    rows,
+    taxInclusive,
+    computed,
+    purchaseCode,
+    paymentChoice,
+    resolvedTreasury,
+    notes,
+    approvedStaffSignature,
+    actorName,
+    actorId,
+  ]);
+
+  const dateStr = `${nowClock.getFullYear()}/${pad2(nowClock.getMonth() + 1)}/${pad2(nowClock.getDate())}`;
+  const timeStr = `${pad2(nowClock.getHours())}:${pad2(nowClock.getMinutes())}`;
+  const selectedRow = selectedRowIdx >= 0 ? rows[selectedRowIdx] : null;
+
+  // Render dynamic cell per visible column ID
+  const renderCell = (colId: InvoiceColumnId, row: SahlLineRow, idx: number) => {
+    const calc = computed.rowCalcs[idx];
+    const prodRef = row.productId ? productById.get(row.productId) : undefined;
+    switch (colId) {
+      case 'sku':
+        return (
+          <td
+            key={colId}
+            className="px-1.5 py-2 border-l border-slate-200 text-center font-mono text-xs text-slate-600 tabular-nums truncate"
+          >
+            {row.sku}
+          </td>
+        );
+      case 'name':
+        return (
+          <td key={colId} className="px-2.5 py-1 border-l border-slate-200">
+            <input
+              type="text"
+              dir="auto"
+              value={row.name}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) => updateRow(idx, { name: e.target.value })}
+              className="w-full bg-transparent text-sm font-bold text-slate-900 focus:bg-white focus:px-1.5 focus:outline-none focus:ring-1 focus:ring-rose-500 rounded-sm py-0.5"
+            />
+          </td>
+        );
+      case 'unit':
+        return (
+          <td key={colId} className="px-1 py-2 border-l border-slate-200 text-center">
+            <select
+              value={row.unit}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) => updateRow(idx, { unit: e.target.value })}
+              className="w-full bg-transparent text-center text-xs font-semibold text-slate-700 focus:bg-white focus:outline-none"
+            >
+              {UNIT_PRESETS.map((u) => (
+                <option key={u} value={u}>
+                  {u}
+                </option>
+              ))}
+            </select>
+          </td>
+        );
+      case 'available':
+        return (
+          <td
+            key={colId}
+            className="px-1.5 py-2 border-l border-slate-200 text-center font-mono text-xs font-bold text-slate-700 tabular-nums"
+          >
+            {row.available}
+          </td>
+        );
+      case 'refPrice':
+        return (
+          <td
+            key={colId}
+            className="px-1.5 py-2 border-l border-slate-200 text-center font-mono text-xs font-semibold text-emerald-800 tabular-nums"
+          >
+            {prodRef ? prodRef.price.toFixed(3) : '—'}
+          </td>
+        );
+      case 'qty':
+        return (
+          <td key={colId} className="px-1 py-1.5 border-l border-slate-200">
+            <input
+              ref={(el) => {
+                rowQtyRefs.current[row.uid] = el;
+              }}
+              type="number"
+              min="0.1"
+              step="any"
+              dir="auto"
+              value={row.qty}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) =>
+                updateRow(idx, { qty: Math.max(0, Number(e.target.value) || 0) })
+              }
+              className="w-full h-8 rounded-md bg-transparent text-center text-sm font-extrabold text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-1 focus:ring-rose-500"
+            />
+          </td>
+        );
+      case 'price':
+        return (
+          <td key={colId} className="px-1 py-1.5 border-l border-slate-200">
+            <input
+              ref={(el) => {
+                rowPriceRefs.current[row.uid] = el;
+              }}
+              type="number"
+              min="0"
+              step="0.001"
+              dir="auto"
+              value={row.price}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) =>
+                updateRow(idx, { price: Math.max(0, Number(e.target.value) || 0) })
+              }
+              className="w-full h-8 rounded-md bg-transparent text-center text-sm font-bold text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-1 focus:ring-rose-500"
+            />
+          </td>
+        );
+      case 'gross':
+        return (
+          <td
+            key={colId}
+            className="px-1.5 py-2 border-l border-slate-200 text-center font-mono text-xs font-semibold text-slate-700 tabular-nums"
+          >
+            {calc.gross.toFixed(3)}
+          </td>
+        );
+      case 'discount':
+        return (
+          <td key={colId} className="px-1 py-1.5 border-l border-slate-200">
+            <input
+              type="number"
+              min="0"
+              step="0.001"
+              dir="auto"
+              value={row.discount}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) =>
+                updateRow(idx, { discount: Math.max(0, Number(e.target.value) || 0) })
+              }
+              className="w-full h-8 rounded-md bg-transparent text-center text-xs font-semibold text-slate-800 tabular-nums focus:bg-white focus:outline-none focus:ring-1 focus:ring-rose-500"
+            />
+          </td>
+        );
+      case 'taxPercent':
+        return (
+          <td key={colId} className="px-1 py-1.5 border-l border-slate-200">
+            <input
+              type="number"
+              min="0"
+              max="50"
+              step="0.5"
+              dir="auto"
+              disabled={!vatEnabled || !allowPurEditTax}
+              value={vatEnabled ? row.taxPercent : 0}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) =>
+                updateRow(idx, {
+                  taxPercent: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
+                })
+              }
+              className="w-full h-8 rounded-md bg-transparent text-center text-xs font-semibold text-slate-700 tabular-nums focus:bg-white focus:outline-none focus:ring-1 focus:ring-rose-500 disabled:opacity-40"
+            />
+          </td>
+        );
+      case 'vatAmt':
+        return (
+          <td
+            key={colId}
+            className="px-1.5 py-2 border-l border-slate-200 text-center font-mono text-xs text-slate-700 tabular-nums"
+          >
+            {calc.vatAmt.toFixed(3)}
+          </td>
+        );
+      case 'finalTotal':
+        return (
+          <td
+            key={colId}
+            className="px-1.5 py-2 text-center font-mono text-sm font-extrabold text-rose-950 tabular-nums"
+          >
+            {calc.finalTotal.toFixed(3)}
+          </td>
+        );
+    }
+  };
+
+  const renderFooterCell = (colId: InvoiceColumnId) => {
+    switch (colId) {
+      case 'name':
+        return (
+          <td key={colId} className="px-2.5 py-2 border-l border-rose-200 text-right">
+            إجمالي الجدول ({rows.length} صنف)
+          </td>
+        );
+      case 'qty':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-rose-200 text-center font-mono text-sm">
+            {computed.totalQty}
+          </td>
+        );
+      case 'gross':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-rose-200 text-center font-mono">
+            {computed.sumGross.toFixed(3)}
+          </td>
+        );
+      case 'discount':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-rose-200 text-center font-mono">
+            {computed.sumRowDisc.toFixed(3)}
+          </td>
+        );
+      case 'taxPercent':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-rose-200 text-center font-mono">
+            {computed.globalVatPct}%
+          </td>
+        );
+      case 'vatAmt':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-rose-200 text-center font-mono">
+            {computed.sumRowVat.toFixed(3)}
+          </td>
+        );
+      case 'finalTotal':
+        return (
+          <td key={colId} className="px-1.5 py-2 text-center font-mono text-sm text-rose-950">
+            {computed.sumRowFinal.toFixed(3)}
+          </td>
+        );
+      default:
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-rose-200 text-center text-slate-400">
+            —
+          </td>
+        );
+    }
+  };
+
+  return (
+    <div
+      dir="rtl"
+      className="h-[calc(100vh-134px)] min-h-[600px] w-full overflow-hidden flex flex-col rounded-xl border border-rose-200/90 border-t-4 border-t-rose-700 bg-slate-100 text-slate-900 shadow-sm"
+    >
+      {/* MAIN 3-COLUMN WORKSPACE */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* 1. RIGHT NARROW COLUMN: Main Purchase Invoice Actions */}
+        <aside className="w-[158px] shrink-0 bg-white border-l border-slate-300 flex flex-col justify-between p-2 gap-2 overflow-y-auto">
+          <div className="space-y-1.5">
+            {/* Clean Invoice Type Header */}
+            <div className="rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1.5 text-center">
+              <span className="text-sm font-extrabold text-rose-900">
+                شراء | {activePurchaseId ? 'تعديل' : 'جديد'}
+              </span>
+            </div>
+
+            {/* Primary Save | New (F12) */}
+            <button
+              type="button"
+              disabled={saving || (!activePurchaseId && !allowPurNew) || (Boolean(activePurchaseId) && !allowPurEdit)}
+              onClick={() => handleSaveInvoice(true)}
+              className="w-full min-h-[42px] rounded-xl border border-rose-800 bg-rose-700 px-2 py-1.5 text-center text-white hover:bg-rose-800 active:scale-[0.99] transition-all shadow-xs disabled:opacity-50"
+            >
+              <span className="block text-[13px] font-extrabold leading-tight">
+                {saving ? 'جاري الحفظ...' : 'حفظ | جديد'}
+              </span>
+              <span className="mt-0.5 block text-[10px] font-mono text-rose-100">(F12)</span>
+            </button>
+
+            {/* Clean Print (F4) */}
+            <button
+              type="button"
+              onClick={() => setPrintPreviewOpen(true)}
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg border border-rose-300 bg-rose-50/70 px-2 py-1 text-[11.5px] font-extrabold text-rose-900 hover:bg-rose-100 transition-colors"
+            >
+              <Printer className="h-3.5 w-3.5 text-rose-700" />
+              طباعة <span className="font-mono text-[10px] text-rose-600">(F4)</span>
+            </button>
+
+            {/* Delete Saved Invoice */}
+            {activePurchaseId && allowPurDelete && onDeletePurchase && (
+              confirmDeleteOpen ? (
+                <div className="rounded-lg border border-rose-300 bg-rose-50 p-1.5 space-y-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onDeletePurchase(activePurchaseId);
+                      handleNewInvoice();
+                    }}
+                    className="w-full rounded-md bg-rose-700 px-2 py-1 text-xs font-bold text-white hover:bg-rose-800"
+                  >
+                    تأكيد الحذف
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteOpen(false)}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-white px-2 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  حذف الفاتورة
+                </button>
+              )
+            )}
+          </div>
+
+          {/* Search & Navigation Buttons directly ABOVE Compact Payment Summary */}
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => setSearchInvoiceModalOpen(true)}
+              className="w-full h-8 inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50/80 px-2 text-xs font-extrabold text-rose-900 hover:bg-rose-100 whitespace-nowrap"
+            >
+              <Search className="h-3.5 w-3.5 text-rose-700" />
+              بحث الفواتير
+            </button>
+
+            <div className="grid grid-cols-4 gap-1">
+              <button
+                type="button"
+                title="الأول"
+                onClick={goFirst}
+                className="flex h-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-800"
+              >
+                <ChevronFirst className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="السابق"
+                onClick={goPrev}
+                className="flex h-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-800"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="التالي"
+                onClick={goNext}
+                className="flex h-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-800"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="الأخير"
+                onClick={goLast}
+                className="flex h-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-800"
+              >
+                <ChevronLast className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Compact Payment Summary */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs space-y-1 tabular-nums">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">الأصناف:</span>
+                <strong className="text-slate-900">{rows.length}</strong>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">المدفوع:</span>
+                <strong className="text-emerald-700">{formatOMR(computed.paidVal)}</strong>
+              </div>
+              <div className="flex items-center justify-between border-t border-slate-200 pt-1">
+                <span className="text-slate-600">المتبقي:</span>
+                <strong className="text-rose-800">{formatOMR(computed.remaining)}</strong>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        {/* 2. CENTER WIDE AREA: Compressed Top Entry + Resizable Table */}
+        <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-50">
+          {/* COMPRESSED TOP INPUT AREA (relative container for full-width 70%/30% product dropdown!) */}
+          <section className="relative shrink-0 bg-white border-b border-slate-300 p-1.5 flex flex-col lg:flex-row items-stretch gap-2">
+            {/* Right/Main 2 Compressed Input Rows */}
+            <div className="flex-1 min-w-0 space-y-1.5">
+              {/* Row 1: Unified Product Search + Qty + Purchase Price + Add */}
+              <div className="grid grid-cols-12 gap-1.5 items-center">
+                <div className="col-span-12 sm:col-span-6 flex items-center gap-1.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-rose-600/80" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      dir="auto"
+                      value={quickQuery}
+                      onFocus={() => setQuickDropdownOpen(true)}
+                      onClick={() => setQuickDropdownOpen(true)}
+                      onBlur={() => window.setTimeout(() => setQuickDropdownOpen(false), 180)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQuickQuery(val);
+                        setQuickDropdownOpen(true);
+                        setQuickHighlightIdx(0);
+                        const exact = products.find((p) => p.name.trim() === val.trim());
+                        if (exact) {
+                          setQuickSelectedProduct(exact);
+                          const autoCost =
+                            Number(exact.costPrice) > 0
+                              ? Number(exact.costPrice)
+                              : Number(exact.price) || 0;
+                          setQuickPrice(String(autoCost));
+                        } else {
+                          setQuickSelectedProduct(null);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (quickDropdownOpen && filteredQuickProducts.length > 0) {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setQuickHighlightIdx((p) => (p + 1) % filteredQuickProducts.length);
+                            return;
+                          }
+                          if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setQuickHighlightIdx(
+                              (p) =>
+                                (p - 1 + filteredQuickProducts.length) %
+                                filteredQuickProducts.length,
+                            );
+                            return;
+                          }
+                          if (e.key === 'Enter' && !quickSelectedProduct) {
+                            e.preventDefault();
+                            handlePickQuickProduct(filteredQuickProducts[quickHighlightIdx]);
+                            return;
+                          }
+                        }
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddQuickItem();
+                        } else if (e.key === 'Escape') {
+                          setQuickDropdownOpen(false);
+                        }
+                      }}
+                      placeholder="ابحث واستعلم عن الصنف بالاسم أو الكود..."
+                      className="w-full h-9 rounded-lg border border-slate-300 bg-white pr-8 pl-2.5 text-sm font-semibold text-slate-900 focus:border-rose-600 focus:outline-none"
+                    />
+                  </div>
+                  {onSaveProduct && (
+                    <button
+                      type="button"
+                      onClick={() => setQuickNewProductOpen(true)}
+                      title="إضافة صنف جديد"
+                      className="h-9 shrink-0 inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-gradient-to-l from-sky-50 to-teal-50 px-2.5 text-xs font-extrabold text-sky-800 hover:from-sky-100 hover:to-teal-100 hover:border-sky-400 active:scale-[0.99] transition-all whitespace-nowrap"
+                    >
+                      <PackagePlus className="h-3.5 w-3.5 text-sky-600" />
+                      <span>صنف جديد</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Quantity */}
+                <div className="col-span-4 sm:col-span-2">
+                  <input
+                    ref={quickQtyRef}
+                    type="number"
+                    min="0.1"
+                    step="any"
+                    dir="auto"
+                    value={quickQty}
+                    onChange={(e) => setQuickQty(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        quickPriceRef.current?.focus();
+                        quickPriceRef.current?.select();
+                      }
+                    }}
+                    placeholder="الكمية"
+                    title="الكمية"
+                    className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2 text-center text-sm font-bold text-slate-900 tabular-nums focus:border-rose-600 focus:outline-none"
+                  />
+                </div>
+
+                {/* Purchase Price */}
+                <div className="col-span-4 sm:col-span-2">
+                  <input
+                    ref={quickPriceRef}
+                    type="number"
+                    min="0"
+                    step="0.001"
+                    dir="auto"
+                    value={quickPrice}
+                    onChange={(e) => setQuickPrice(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddQuickItem();
+                      }
+                    }}
+                    placeholder="سعر الشراء"
+                    title="سعر الشراء"
+                    className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2 text-center text-sm font-bold text-slate-900 tabular-nums focus:border-rose-600 focus:outline-none"
+                  />
+                </div>
+
+                {/* Add Button */}
+                <div className="col-span-4 sm:col-span-2">
+                  <button
+                    type="button"
+                    onClick={handleAddQuickItem}
+                    className="w-full h-9 inline-flex items-center justify-center gap-1 rounded-lg border border-rose-800 bg-rose-700 px-2.5 text-sm font-extrabold text-white hover:bg-rose-800 active:scale-[0.99]"
+                  >
+                    <Plus className="h-4 w-4" />
+                    أضف
+                  </button>
+                </div>
+              </div>
+
+              {/* Row 2: Notes (directly under Product Name) + Direct 4 Payment Buttons (كاش · آجل · بنك عمان · بنك مسقط) + Supplier */}
+              <div className="grid grid-cols-12 gap-1.5 items-center">
+                {/* Notes directly beneath Product Search */}
+                <div className="col-span-12 sm:col-span-3">
+                  <input
+                    type="text"
+                    dir="auto"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="ملاحظات الفاتورة..."
+                    className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 focus:border-rose-600 focus:outline-none"
+                  />
+                </div>
+
+                {/* 4 Direct Payment Buttons right beside Notes */}
+                <div className="col-span-12 sm:col-span-5 grid grid-cols-4 gap-1 h-9 rounded-lg border border-slate-300 bg-slate-100 p-0.5">
+                  {DIRECT_PAYMENT_OPTIONS.map((opt) => {
+                    const isBlocked = opt.id === 'credit' ? !allowPurCredit : !allowPurCash;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={isBlocked}
+                        onClick={() => setPaymentChoice(opt.id)}
+                        className={`rounded-md px-1 text-xs font-extrabold transition-colors whitespace-nowrap truncate disabled:opacity-35 disabled:cursor-not-allowed ${
+                          paymentChoice === opt.id
+                            ? opt.id === 'credit'
+                              ? 'bg-slate-800 text-white shadow-xs'
+                              : 'bg-rose-700 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Supplier (Account) */}
+                <div className="col-span-12 sm:col-span-4 relative">
+                  <div className="flex items-center gap-1">
+                    <label className="text-xs font-bold text-slate-600 shrink-0">المورد:</label>
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type="text"
+                        dir="auto"
+                        value={supplierName}
+                        onFocus={() => setSupplierDropdownOpen(true)}
+                        onBlur={() => window.setTimeout(() => setSupplierDropdownOpen(false), 180)}
+                        onChange={(e) => {
+                          setSupplierName(e.target.value);
+                          setSupplierId('');
+                          setSupplierDropdownOpen(true);
+                        }}
+                        placeholder="اختر المورد أو مورد نقدي..."
+                        className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-900 focus:border-rose-600 focus:outline-none"
+                      />
+                      {supplierDropdownOpen && filteredSuppliers.length > 0 && (
+                        <div className="absolute right-0 left-0 top-full z-40 mt-1 max-h-48 overflow-y-auto rounded-lg border border-slate-300 bg-white shadow-xl divide-y divide-slate-100">
+                          {filteredSuppliers.map((sup) => (
+                            <button
+                              key={sup.id}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setSupplierId(sup.id);
+                                setSupplierName(sup.name);
+                                setSupplierDropdownOpen(false);
+                              }}
+                              className="w-full px-3 py-2 text-start hover:bg-rose-50 text-xs flex items-center justify-between gap-2"
+                            >
+                              <span className="font-bold text-slate-900 truncate">{sup.name}</span>
+                              {sup.phone && (
+                                <span dir="ltr" className="font-mono text-slate-500 shrink-0">
+                                  {sup.phone}
+                                </span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Compact Left Total Card with Inline Editable Invoice Number */}
+            <div className="lg:w-[188px] shrink-0 rounded-lg border border-rose-200 bg-rose-50/50 px-2 py-1.5 flex flex-col justify-between gap-0.5">
+              <div className="flex items-center justify-between gap-1 border-b border-rose-200/80 pb-0.5">
+                <span className="text-[11px] font-bold text-rose-800 shrink-0">ف رقم:</span>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={purchaseCode}
+                  onChange={(e) => setPurchaseCode(e.target.value)}
+                  aria-label="رقم فاتورة الشراء"
+                  className="w-full min-w-0 bg-transparent text-left font-mono text-xs font-extrabold text-slate-950 border-b border-dashed border-rose-300 focus:border-rose-700 focus:bg-white focus:px-1 rounded-xs focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center justify-between text-[10.5px] text-slate-600 tabular-nums">
+                <span dir="ltr" className="font-mono">
+                  {dateStr}
+                </span>
+                <span dir="ltr" className="font-mono">
+                  {timeStr}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="text-[11px] font-bold text-rose-900">الإجمالي</span>
+                <span className="text-lg font-black tracking-tight text-rose-950 tabular-nums leading-none">
+                  {formatOMR(computed.grandTotal)}
+                </span>
+              </div>
+            </div>
+
+            {/* Full-Width Split Product Search + 30% Live Product Details Dropdown */}
+            {quickDropdownOpen && (
+              <ProductSearchSplitDropdown
+                products={filteredQuickProducts}
+                highlightIdx={quickHighlightIdx}
+                accent="rose"
+                mode="purchase"
+                onHighlight={setQuickHighlightIdx}
+                onSelect={handlePickQuickProduct}
+              />
+            )}
+          </section>
+
+          {/* COMPACT TABLE TOOLBAR: Column Visibility Picker + Drag-Resize Hint */}
+          <div className="shrink-0 flex items-center justify-between gap-2 bg-slate-100/90 border-b border-slate-200 px-2.5 py-1 text-[11px]">
+            <span className="font-bold text-slate-600">
+              جدول أصناف الشراء — اسحب حدود الأعمدة لتوسيع أو تضييق أي عمود
+            </span>
+            <ColumnPickerButton
+              columnDefs={columnDefs}
+              visible={visible}
+              accent="rose"
+              onToggle={toggleColumn}
+              onReset={resetColumns}
+            />
+          </div>
+
+          {/* RESIZABLE & CONFIGURABLE ITEMS TABLE */}
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-white">
+            <div className="flex-1 min-h-0 overflow-auto">
+              <table
+                style={{ width: `${totalTableWidth}px`, minWidth: '100%' }}
+                className="table-fixed border-collapse text-sm"
+              >
+                <colgroup>
+                  {visibleColumns.map((col) => (
+                    <col key={col.id} style={{ width: `${widths[col.id]}px` }} />
+                  ))}
+                </colgroup>
+                <thead className="sticky top-0 z-20 bg-rose-50/90 text-rose-950 border-b border-rose-200 shadow-2xs select-none">
+                  <tr className="text-xs font-extrabold">
+                    {visibleColumns.map((col) => (
+                      <th
+                        key={col.id}
+                        className={`relative px-2 py-2 border-l border-slate-200 ${
+                          col.id === 'name' ? 'text-right' : 'text-center'
+                        }`}
+                      >
+                        <span className="block truncate">{col.label}</span>
+                        {/* RTL Drag-to-Resize Handle on Left Edge */}
+                        <span
+                          role="separator"
+                          aria-orientation="vertical"
+                          title={`سحب لتوسيع أو تضييق عمود ${col.label}`}
+                          onMouseDown={(e) => startResize(col.id, e)}
+                          className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-rose-500/60 active:bg-rose-600 transition-colors"
+                        />
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-sm">
+                  {rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={visibleColumns.length} className="py-16 text-center text-slate-400">
+                        <p className="text-base font-bold text-slate-500">
+                          لا توجد أصناف في فاتورة الشراء بعد
+                        </p>
+                        <p className="mt-1.5 text-xs">
+                          اضغط داخل خانة البحث بالأعلى لاختيار الصنف من جميع الأصناف المتاحة.
+                        </p>
+                      </td>
+                    </tr>
+                  ) : (
+                    rows.map((row, idx) => {
+                      const isSelected = idx === selectedRowIdx;
+                      return (
+                        <tr
+                          key={row.uid}
+                          onClick={() => setSelectedRowIdx(idx)}
+                          className={`cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-rose-50/90 ring-1 ring-inset ring-rose-300'
+                              : idx % 2 === 0
+                                ? 'bg-white hover:bg-slate-50'
+                                : 'bg-slate-50/50 hover:bg-slate-100/70'
+                          }`}
+                        >
+                          {visibleColumns.map((col) => renderCell(col.id, row, idx))}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+                {/* Sticky Totals Footer */}
+                <tfoot className="sticky bottom-0 z-20 bg-rose-50/95 border-t-2 border-rose-300 text-rose-950 font-extrabold text-xs tabular-nums">
+                  <tr>{visibleColumns.map((col) => renderFooterCell(col.id))}</tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </main>
+
+        {/* 3. LEFT NARROW COLUMN: Selected Row Actions + Up/Down Arrows */}
+        <aside className="w-[98px] shrink-0 bg-white border-r border-slate-300 flex flex-col justify-between p-1.5 gap-1.5">
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-extrabold text-slate-600 text-center pb-1 border-b border-slate-200">
+              الصنف المحدد
+            </p>
+            <button
+              type="button"
+              onClick={() => focusSelectedRowField('qty')}
+              className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-slate-50 px-1 py-1 text-center hover:bg-rose-50 hover:border-rose-300"
+            >
+              <span className="block text-xs font-extrabold text-slate-900">الكمية</span>
+              <span className="block text-[10px] font-mono text-slate-500">(F5)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => focusSelectedRowField('price')}
+              className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-slate-50 px-1 py-1 text-center hover:bg-rose-50 hover:border-rose-300"
+            >
+              <span className="block text-xs font-extrabold text-slate-900">السعر</span>
+              <span className="block text-[10px] font-mono text-slate-500">(F6)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!selectedRow) {
+                  onNotify('حدد صفاً من الجدول أولاً لعرض المزيد.', 'info');
+                  return;
+                }
+                setMoreRowModalOpen(true);
+              }}
+              className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-slate-50 px-1 py-1 text-center hover:bg-rose-50 hover:border-rose-300"
+            >
+              <span className="block text-xs font-extrabold text-slate-900">المزيد</span>
+              <span className="block text-[10px] font-mono text-slate-500">(F7)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelectedRow}
+              className="w-full min-h-[42px] rounded-lg border border-rose-200 bg-rose-50/70 px-1 py-1 text-center hover:bg-rose-100"
+            >
+              <span className="block text-xs font-extrabold text-rose-900">حذف</span>
+              <span className="block text-[10px] font-mono text-rose-700">(F8)</span>
+            </button>
+          </div>
+
+          {/* Up / Down Item Reorder Arrows */}
+          <div className="space-y-1 pt-1.5 border-t border-slate-200">
+            <p className="text-[10px] font-bold text-slate-400 text-center">ترتيب الصنف</p>
+            <button
+              type="button"
+              title="رفع الصنف لأعلى"
+              disabled={rows.length < 2 || selectedRowIdx <= 0}
+              onClick={() => {
+                if (selectedRowIdx <= 0 || selectedRowIdx >= rows.length) return;
+                setRows((prev) => {
+                  const next = [...prev];
+                  const [moved] = next.splice(selectedRowIdx, 1);
+                  next.splice(selectedRowIdx - 1, 0, moved);
+                  return next;
+                });
+                setSelectedRowIdx((p) => p - 1);
+              }}
+              className="w-full h-9 flex items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-rose-50 hover:border-rose-300 disabled:opacity-40"
+            >
+              <ArrowUp className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              title="خفض الصنف لأسفل"
+              disabled={rows.length < 2 || selectedRowIdx < 0 || selectedRowIdx >= rows.length - 1}
+              onClick={() => {
+                if (selectedRowIdx < 0 || selectedRowIdx >= rows.length - 1) return;
+                setRows((prev) => {
+                  const next = [...prev];
+                  const [moved] = next.splice(selectedRowIdx, 1);
+                  next.splice(selectedRowIdx + 1, 0, moved);
+                  return next;
+                });
+                setSelectedRowIdx((p) => p + 1);
+              }}
+              className="w-full h-9 flex items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-rose-50 hover:border-rose-300 disabled:opacity-40"
+            >
+              <ArrowDown className="h-4 w-4" />
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      {/* SINGLE CLEAN BOTTOM BAR: Final Calculations */}
+      <section className="shrink-0 bg-white border-t border-slate-300 px-2.5 py-1.5 flex flex-wrap items-center gap-2 text-xs">
+
+        <div className="flex items-center gap-1">
+          <label className="font-bold text-slate-600">إضافة:</label>
+          <input
+            type="number"
+            min="0"
+            step="0.001"
+            dir="auto"
+            value={additionAmount}
+            onChange={(e) => handleAdditionAmountChange(e.target.value)}
+            className="h-7 w-[64px] rounded-md border border-slate-300 bg-white px-1.5 text-center font-mono text-xs tabular-nums focus:border-rose-600 focus:outline-none"
+          />
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            dir="auto"
+            value={additionPercent}
+            onChange={(e) => handleAdditionPercentChange(e.target.value)}
+            className="h-7 w-[46px] rounded-md border border-slate-300 bg-white px-1 text-center font-mono text-xs tabular-nums focus:border-rose-600 focus:outline-none"
+          />
+          <span className="text-slate-500">%</span>
+          <select
+            value={additionType}
+            onChange={(e) => setAdditionType(e.target.value)}
+            className="h-7 rounded-md border border-slate-300 bg-slate-50 px-1.5 text-xs font-semibold text-slate-700 focus:border-rose-600 focus:outline-none"
+          >
+            {ADDITION_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <label className="font-bold text-slate-600">الشحن:</label>
+          <input
+            type="number"
+            min="0"
+            step="0.001"
+            dir="auto"
+            value={shippingAmount}
+            onChange={(e) => setShippingAmount(e.target.value)}
+            className="h-7 w-[64px] rounded-md border border-slate-300 bg-white px-1.5 text-center font-mono text-xs tabular-nums focus:border-rose-600 focus:outline-none"
+          />
+        </div>
+
+        <div className="flex items-center gap-1">
+          <label className="font-bold text-slate-600">خصم:</label>
+          <input
+            type="number"
+            min="0"
+            step="0.001"
+            dir="auto"
+            value={invoiceDiscountAmount}
+            onChange={(e) => handleDiscountAmountChange(e.target.value)}
+            className="h-7 w-[64px] rounded-md border border-slate-300 bg-white px-1.5 text-center font-mono text-xs tabular-nums focus:border-rose-600 focus:outline-none"
+          />
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            dir="auto"
+            value={invoiceDiscountPercent}
+            onChange={(e) => handleDiscountPercentChange(e.target.value)}
+            className="h-7 w-[46px] rounded-md border border-slate-300 bg-white px-1 text-center font-mono text-xs tabular-nums focus:border-rose-600 focus:outline-none"
+          />
+          <span className="text-slate-500">%</span>
+          <button
+            type="button"
+            onClick={handleRoundOffDiscount}
+            className="h-7 rounded-md border border-slate-300 bg-slate-100 px-2 text-xs font-bold text-slate-800 hover:bg-slate-200 whitespace-nowrap"
+          >
+            خصم الفكة
+          </button>
+        </div>
+
+        <label className="inline-flex items-center gap-1 font-bold text-slate-700 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            disabled={!allowPurEditTax}
+            checked={taxInclusive}
+            onChange={(e) => setTaxInclusive(e.target.checked)}
+            className="h-3.5 w-3.5 accent-rose-700 disabled:opacity-40"
+          />
+          شامل الضريبة
+        </label>
+
+        <div className="flex items-center gap-1.5 mr-auto">
+          <label className="inline-flex items-center gap-1 font-bold text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              disabled={!allowPurEditTax}
+              checked={vatEnabled}
+              onChange={(e) => setVatEnabled(e.target.checked)}
+              className="h-3.5 w-3.5 accent-rose-700 disabled:opacity-40"
+            />
+            ض. القيمة المضافة:
+          </label>
+          <input
+            type="number"
+            min="0"
+            max="50"
+            step="0.5"
+            dir="auto"
+            disabled={!vatEnabled || !allowPurEditTax}
+            value={vatPercent}
+            onChange={(e) => {
+              const val = e.target.value;
+              setVatPercent(val);
+              const num = Math.max(0, Math.min(50, Number(val) || 0));
+              setRows((prev) => prev.map((r) => ({ ...r, taxPercent: num })));
+            }}
+            className="h-7 w-[46px] rounded-md border border-slate-300 bg-white px-1 text-center font-mono text-xs tabular-nums disabled:opacity-40"
+          />
+          <span className="text-slate-500">%</span>
+          <span className="rounded-md bg-rose-50 border border-rose-200 px-2 py-0.5 font-mono text-xs font-extrabold text-rose-900 tabular-nums">
+            {formatOMR(computed.totalVat)}
+          </span>
+        </div>
+      </section>
+
+      {/* ==================== CLEAN MODALS ==================== */}
+
+      {/* 1. Search Saved Purchase Invoices Modal */}
+      {searchInvoiceModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={() => setSearchInvoiceModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-xl border border-slate-300 bg-white shadow-2xl overflow-hidden flex flex-col max-h-[80vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+              <h3 className="text-sm font-extrabold text-slate-900">بحث فواتير الشراء المحفوظة</h3>
+              <button
+                type="button"
+                onClick={() => setSearchInvoiceModalOpen(false)}
+                className="rounded-md p-1 text-slate-500 hover:bg-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-slate-200">
+              <input
+                type="search"
+                autoFocus
+                dir="auto"
+                value={searchInvoiceQuery}
+                onChange={(e) => setSearchInvoiceQuery(e.target.value)}
+                placeholder="ابحث برقم الفاتورة أو اسم المورد أو الصنف..."
+                className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm focus:border-rose-600 focus:outline-none"
+              />
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+              {purchases
+                .filter((p) =>
+                  !searchInvoiceQuery.trim()
+                    ? true
+                    : smartMatch(
+                        searchInvoiceQuery,
+                        p.purchaseCode,
+                        p.supplierName,
+                        p.notes,
+                        p.items.map((i) => i.name).join(' '),
+                      ),
+                )
+                .map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      loadPurchaseIntoEditor(p);
+                      setSearchInvoiceModalOpen(false);
+                    }}
+                    className="w-full px-4 py-2.5 text-start hover:bg-rose-50/70 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono font-extrabold text-rose-900">{p.purchaseCode}</span>
+                      <span className="mx-2 font-bold text-slate-800">{p.supplierName}</span>
+                      <span className="text-slate-500">({p.items.length} أصناف)</span>
+                    </div>
+                    <div className="shrink-0 font-mono font-extrabold text-slate-900 tabular-nums">
+                      {formatOMR(p.totalAmount)}
+                    </div>
+                  </button>
+                ))}
+              {purchases.length === 0 && (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  لا توجد فواتير شراء محفوظة بعد.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. Selected Row More Details Modal (F7) */}
+      {moreRowModalOpen && selectedRow && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={() => setMoreRowModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-300 bg-white shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+              <h3 className="text-sm font-extrabold text-slate-900">تفاصيل الصنف المحدد (F7)</h3>
+              <button
+                type="button"
+                onClick={() => setMoreRowModalOpen(false)}
+                className="rounded-md p-1 text-slate-500 hover:bg-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">اسم الصنف</label>
+                <input
+                  type="text"
+                  dir="auto"
+                  value={selectedRow.name}
+                  onChange={(e) => updateRow(selectedRowIdx, { name: e.target.value })}
+                  className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-sm font-bold"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">رقم الصنف / SKU</label>
+                  <input
+                    type="text"
+                    dir="auto"
+                    value={selectedRow.sku}
+                    onChange={(e) => updateRow(selectedRowIdx, { sku: e.target.value })}
+                    className="w-full h-9 rounded-lg border border-slate-300 px-2.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">الوحدة</label>
+                  <select
+                    value={selectedRow.unit}
+                    onChange={(e) => updateRow(selectedRowIdx, { unit: e.target.value })}
+                    className="w-full h-9 rounded-lg border border-slate-300 px-2"
+                  >
+                    {UNIT_PRESETS.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">الكمية</label>
+                  <input
+                    type="number"
+                    min="0.1"
+                    step="any"
+                    dir="auto"
+                    value={selectedRow.qty}
+                    onChange={(e) =>
+                      updateRow(selectedRowIdx, { qty: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="w-full h-9 rounded-lg border border-slate-300 px-2 text-center font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">السعر</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.001"
+                    dir="auto"
+                    value={selectedRow.price}
+                    onChange={(e) =>
+                      updateRow(selectedRowIdx, {
+                        price: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className="w-full h-9 rounded-lg border border-slate-300 px-2 text-center font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">الخصم</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.001"
+                    dir="auto"
+                    value={selectedRow.discount}
+                    onChange={(e) =>
+                      updateRow(selectedRowIdx, {
+                        discount: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className="w-full h-9 rounded-lg border border-slate-300 px-2 text-center font-mono font-bold"
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoreRowModalOpen(false)}
+                className="w-full h-10 rounded-lg bg-rose-700 text-white font-bold hover:bg-rose-800"
+              >
+                تم
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. Official 10-Template Purchase Print Preview Modal */}
+      <InvoicePreviewModal
+        invoice={printablePurchaseAsInvoice}
+        documentKind="purchase"
+        paidAmountOverride={computed.paidVal}
+        viewerRole="admin"
+        actorName={actorName}
+        approvedStaffSignature={approvedStaffSignature}
+        onToast={onNotify}
+        onClose={() => setPrintPreviewOpen(false)}
+      />
+
+      {/* 4. Quick Add New Product Modal directly from Purchase Screen */}
+      {onSaveProduct && (
+        <ProductQuickModal
+          open={quickNewProductOpen}
+          accent="rose"
+          initialName={quickSelectedProduct ? '' : quickQuery.trim()}
+          customCategories={customCategories}
+          canViewCost={true}
+          onAddStoreCategory={onAddStoreCategory}
+          onSaveProduct={onSaveProduct}
+          onSaved={(created) => {
+            handlePickQuickProduct(created);
+          }}
+          onClose={() => setQuickNewProductOpen(false)}
+          onNotify={onNotify}
+        />
+      )}
+    </div>
+  );
+});

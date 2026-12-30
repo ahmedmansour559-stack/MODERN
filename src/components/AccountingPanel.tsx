@@ -3,12 +3,17 @@ import {
   ArrowLeftRight,
   ArrowUpDown,
   Building2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Coins,
   Download,
+  FileSpreadsheet,
   Landmark,
+  MessageCircle,
   Plus,
+  Printer,
   Receipt,
   RotateCcw,
   Search,
@@ -21,6 +26,7 @@ import {
 } from 'lucide-react';
 import {
   downloadExcelTemplate,
+  exportTableToExcel,
   loadExcelWorkbook,
   type ImportedPartyRow,
   type LoadedExcelWorkbook,
@@ -32,6 +38,7 @@ import {
   type BulkSaveResult,
 } from './ExcelImportModal';
 import { SearchableEntitySelect, type EntityOption } from './SearchableEntitySelect';
+import { VoucherPrintModal, type PrintableVoucher } from './VoucherPrintModal';
 import {
   formatOMR,
   formatShortDate,
@@ -41,8 +48,11 @@ import {
   type CustomerReceiptRecord,
   type ExpenseRecord,
   type Invoice,
+  type MaintenanceTicket,
+  type OrderRecord,
   type Product,
   type PurchaseRecord,
+  type Quotation,
   type ReturnRecord,
   type Supplier,
   type TreasuryAccount,
@@ -57,11 +67,17 @@ interface AccountingPanelProps {
   canDeleteRecords?: boolean;
   canViewTotals?: boolean;
   showSummaries?: boolean;
+  lockedView?: 'receipts' | 'expenses' | 'customers' | 'suppliers' | 'treasury';
   isOwner: boolean;
+  granularPermissions?: Record<string, boolean>;
   actorUid: string;
   actorName: string;
+  approvedStaffSignature?: string;
   products: Product[];
   invoices: Invoice[];
+  orders?: OrderRecord[];
+  tickets?: MaintenanceTicket[];
+  quotations?: Quotation[];
   suppliers: Supplier[];
   customersLedger: CustomerLedger[];
   purchases: PurchaseRecord[];
@@ -106,6 +122,8 @@ const EXPENSE_CATEGORIES = [
   'تسويق وإعلانات',
   'مصروفات إدارية أخرى',
 ];
+
+const CUSTOM_EXPENSE_CATS_KEY = 'mtc_custom_expense_categories_v1';
 
 export function computeTreasuryBalances(params: {
   invoices: Invoice[];
@@ -172,11 +190,17 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   canDeleteRecords = false,
   canViewTotals,
   showSummaries = true,
+  lockedView,
   isOwner,
+  granularPermissions,
   actorUid,
   actorName,
+  approvedStaffSignature = '',
   products,
   invoices,
+  orders = [],
+  tickets = [],
+  quotations = [],
   suppliers,
   customersLedger,
   purchases,
@@ -200,11 +224,164 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   onToast,
 }) => {
   const allowDelete = isOwner || canDeleteRecords;
+  const allowDeleteCustomer = allowDelete && (isOwner || granularPermissions?.acc_customers_delete !== false);
+  const allowDeleteSupplier = allowDelete && (isOwner || granularPermissions?.acc_suppliers_delete !== false);
+  const allowAddCustomer = isOwner || granularPermissions?.acc_customers_new !== false;
+  const allowAddSupplier = isOwner || granularPermissions?.acc_suppliers_new !== false;
   const allowSummaries = (canViewTotals ?? isOwner) && showSummaries;
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
-  const [subTab, setSubTab] = useState<AccSubTab>(
-    canManageAccounting ? 'treasury' : 'suppliers',
-  );
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState<Set<string>>(() => new Set());
+  const [selectedSupplierIds, setSelectedSupplierIds] = useState<Set<string>>(() => new Set());
+  const [quickExpSupplierId, setQuickExpSupplierId] = useState<string | null>(null);
+  const [quickExpAmount, setQuickExpAmount] = useState('');
+  const [quickExpAccount, setQuickExpAccount] = useState<TreasuryAccount>('cash');
+  const [quickExpNotes, setQuickExpNotes] = useState('');
+  const [showAddCustomerForm, setShowAddCustomerForm] = useState(false);
+  const [showAddSupplierForm, setShowAddSupplierForm] = useState(false);
+
+  const normalizePartyPhone = (p?: string) => (p || '').replace(/\D/g, '').slice(-8);
+
+  const getCustomerTransactionCount = (c: CustomerLedger): number => {
+    const cleanName = c.name.trim().toLowerCase();
+    const cleanPhone = normalizePartyPhone(c.phone);
+    let count = 0;
+    for (const inv of invoices) {
+      if (
+        inv.customerName.trim().toLowerCase() === cleanName ||
+        (cleanPhone.length >= 7 && normalizePartyPhone(inv.customerPhone) === cleanPhone)
+      ) {
+        count++;
+      }
+    }
+    for (const r of receipts) {
+      if (
+        r.customerId === c.id ||
+        r.customerName.trim().toLowerCase() === cleanName ||
+        (cleanPhone.length >= 7 && normalizePartyPhone(r.customerPhone) === cleanPhone)
+      ) {
+        count++;
+      }
+    }
+    for (const o of orders) {
+      if (
+        o.customerName.trim().toLowerCase() === cleanName ||
+        (cleanPhone.length >= 7 && normalizePartyPhone(o.customerPhone) === cleanPhone)
+      ) {
+        count++;
+      }
+    }
+    for (const t of tickets) {
+      if (
+        t.customerName.trim().toLowerCase() === cleanName ||
+        (cleanPhone.length >= 7 && normalizePartyPhone(t.customerPhone) === cleanPhone)
+      ) {
+        count++;
+      }
+    }
+    for (const q of quotations) {
+      if (
+        q.customerName.trim().toLowerCase() === cleanName ||
+        (cleanPhone.length >= 7 && normalizePartyPhone(q.customerPhone) === cleanPhone)
+      ) {
+        count++;
+      }
+    }
+    for (const ret of returnsLedger) {
+      if (ret.returnType === 'sales' && ret.partyName.trim().toLowerCase() === cleanName) {
+        count++;
+      }
+    }
+    return count;
+  };
+
+  const getSupplierTransactionCount = (s: Supplier): number => {
+    const cleanName = s.name.trim().toLowerCase();
+    let count = 0;
+    for (const p of purchases) {
+      if (p.supplierId === s.id || p.supplierName.trim().toLowerCase() === cleanName) count++;
+    }
+    for (const e of expenses) {
+      if (e.supplierId === s.id || (e.supplierName || '').trim().toLowerCase() === cleanName) count++;
+    }
+    for (const ret of returnsLedger) {
+      if (ret.returnType === 'purchase' && ret.partyName.trim().toLowerCase() === cleanName) count++;
+    }
+    return count;
+  };
+
+  const handleSafeDeleteCustomers = async (targets: CustomerLedger[]) => {
+    if (!allowDeleteCustomer) {
+      onToast('ليست لديك صلاحية حذف العملاء.', 'error');
+      return;
+    }
+    const blocked: string[] = [];
+    const deletable: CustomerLedger[] = [];
+    for (const c of targets) {
+      const txCount = getCustomerTransactionCount(c);
+      if (txCount > 0) {
+        blocked.push(`${c.name} (${txCount} معاملة)`);
+      } else {
+        deletable.push(c);
+      }
+    }
+    if (blocked.length > 0) {
+      onToast(
+        `لا يمكن حذف عميل لديه فواتير أو معاملات مسجلة: ${blocked.slice(0, 3).join('، ')}`,
+        'error',
+      );
+    }
+    for (const c of deletable) {
+      await onDeleteCustomerLedger(c.id);
+    }
+    if (deletable.length > 0) {
+      setSelectedCustomerIds(new Set());
+    }
+  };
+
+  const handleSafeDeleteSuppliers = async (targets: Supplier[]) => {
+    if (!allowDeleteSupplier) {
+      onToast('ليست لديك صلاحية حذف الموردين.', 'error');
+      return;
+    }
+    const blocked: string[] = [];
+    const deletable: Supplier[] = [];
+    for (const s of targets) {
+      const txCount = getSupplierTransactionCount(s);
+      if (txCount > 0) {
+        blocked.push(`${s.name} (${txCount} معاملة)`);
+      } else {
+        deletable.push(s);
+      }
+    }
+    if (blocked.length > 0) {
+      onToast(
+        `لا يمكن حذف مورد لديه فواتير شراء أو معاملات مسجلة: ${blocked.slice(0, 3).join('، ')}`,
+        'error',
+      );
+    }
+    for (const s of deletable) {
+      await onDeleteSupplier(s.id);
+    }
+    if (deletable.length > 0) {
+      setSelectedSupplierIds(new Set());
+    }
+  };
+
+  const initialAccTab: AccSubTab =
+    lockedView === 'receipts'
+      ? 'receipts'
+      : lockedView === 'expenses'
+        ? 'expenses'
+        : lockedView === 'customers'
+          ? 'receivables'
+          : lockedView === 'suppliers'
+            ? 'suppliers'
+            : lockedView === 'treasury'
+              ? 'treasury'
+              : canManageAccounting
+                ? 'treasury'
+                : 'suppliers';
+  const [subTab, setSubTab] = useState<AccSubTab>(initialAccTab);
 
   const supplierOptions = useMemo<EntityOption[]>(
     () =>
@@ -306,8 +483,62 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     setRecPage(1);
   };
 
-  // Expense form & filter
+  // Printable voucher modal (Payment Voucher 3 designs / Compact Receipt Voucher)
+  const [printableVoucher, setPrintableVoucher] = useState<PrintableVoucher | null>(null);
+
+  // Custom expense categories persisted locally + inline add
+  const [customExpenseCategories, setCustomExpenseCategories] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(CUSTOM_EXPENSE_CATS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
+  const [newExpenseCategoryInput, setNewExpenseCategoryInput] = useState('');
+
+  const allExpenseCategories = useMemo(() => {
+    const merged = [...EXPENSE_CATEGORIES];
+    customExpenseCategories.forEach((cat) => {
+      if (!merged.includes(cat)) merged.push(cat);
+    });
+    return merged;
+  }, [customExpenseCategories]);
+
+  const handleAddCustomExpenseCategory = () => {
+    const cleaned = newExpenseCategoryInput.trim().slice(0, 60);
+    if (!cleaned) {
+      onToast('أدخل اسم بند الصرف الجديد أولاً.', 'warning');
+      return;
+    }
+    if (!allExpenseCategories.includes(cleaned)) {
+      const next = [...customExpenseCategories, cleaned];
+      setCustomExpenseCategories(next);
+      try {
+        localStorage.setItem(CUSTOM_EXPENSE_CATS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+    }
+    setExpIsSupplierPayment(false);
+    setExpSupplierId('');
+    setExpSupplierName('');
+    setExpCategory(cleaned);
+    setNewExpenseCategoryInput('');
+    onToast(`تمت إضافة بند الصرف «${cleaned}» إلى القائمة`, 'success');
+  };
+
+  // Expense form & filter (with optional Supplier Debt Payment mode)
   const [expCategory, setExpCategory] = useState(EXPENSE_CATEGORIES[0]);
+  const [expIsSupplierPayment, setExpIsSupplierPayment] = useState(false);
+  const [expSupplierId, setExpSupplierId] = useState('');
+  const [expSupplierName, setExpSupplierName] = useState('');
   const [expTitle, setExpTitle] = useState('');
   const [expAmount, setExpAmount] = useState('');
   const [expAccount, setExpAccount] = useState<TreasuryAccount>('cash');
@@ -319,6 +550,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const [custName, setCustName] = useState('');
   const [custPhone, setCustPhone] = useState('');
   const [custCompany, setCustCompany] = useState('');
+  const [custTaxNumber, setCustTaxNumber] = useState('');
   const [custOpening, setCustOpening] = useState('0');
   const custExcelRef = useRef<HTMLInputElement | null>(null);
 
@@ -329,6 +561,8 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const [recAccount, setRecAccount] = useState<TreasuryAccount>('cash');
   const [recRefInvoice, setRecRefInvoice] = useState('');
   const [recNotes, setRecNotes] = useState('');
+  const [recShowStamp, setRecShowStamp] = useState(true);
+  const [mobileRecExtraOpen, setMobileRecExtraOpen] = useState(false);
   const [recSearch, setRecSearch] = useState('');
   const [recAccountFilter, setRecAccountFilter] = useState<'all' | TreasuryAccount>('all');
 
@@ -441,18 +675,42 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     return customerBalances.find((c) => c.ledger.id === quickRecCustomerId) || null;
   }, [customerBalances, quickRecCustomerId]);
 
-  // Compute live supplier payables
+  // Compute live supplier payables (openingBalance + purchases - purchase paidAmounts - supplier debt payment vouchers)
   const supplierBalances = useMemo(() => {
     return suppliers.map((s) => {
-      const related = purchases.filter(
-        (p) => p.supplierId === s.id || p.supplierName.trim() === s.name.trim(),
+      const normName = s.name.trim().toLowerCase();
+      const relatedPurchases = purchases.filter(
+        (p) => p.supplierId === s.id || p.supplierName.trim().toLowerCase() === normName,
       );
-      const totalBought = related.reduce((sum, p) => sum + (Number(p.totalAmount) || 0), 0);
-      const totalPaid = related.reduce((sum, p) => sum + (Number(p.paidAmount) || 0), 0);
-      const netPayable = (Number(s.openingBalance) || 0) + (totalBought - totalPaid);
-      return { supplier: s, totalBought, totalPaid, netPayable };
+      const relatedVouchers = expenses.filter(
+        (e) =>
+          e.isSupplierPayment &&
+          ((e.supplierId && e.supplierId === s.id) ||
+            (e.supplierName && e.supplierName.trim().toLowerCase() === normName)),
+      );
+      const totalBought = relatedPurchases.reduce((sum, p) => sum + (Number(p.totalAmount) || 0), 0);
+      const paidOnPurchases = relatedPurchases.reduce(
+        (sum, p) => sum + (Number(p.paidAmount) || 0),
+        0,
+      );
+      const paidViaVouchers = relatedVouchers.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+      const totalPaid = paidOnPurchases + paidViaVouchers;
+      const netPayable = Number(((Number(s.openingBalance) || 0) + (totalBought - totalPaid)).toFixed(3));
+      return { supplier: s, totalBought, totalPaid, paidViaVouchers, netPayable };
     });
-  }, [suppliers, purchases]);
+  }, [suppliers, purchases, expenses]);
+
+  const selectedExpSupplierBalance = useMemo(() => {
+    if (!expSupplierId && !expSupplierName.trim()) return null;
+    const norm = expSupplierName.trim().toLowerCase();
+    return (
+      supplierBalances.find(
+        (sb) =>
+          (expSupplierId && sb.supplier.id === expSupplierId) ||
+          sb.supplier.name.trim().toLowerCase() === norm,
+      ) || null
+    );
+  }, [supplierBalances, expSupplierId, expSupplierName]);
 
   // Summary totals for Suppliers & Customers
   const suppliersSummary = useMemo(() => {
@@ -534,6 +792,24 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     [customerBalances],
   );
 
+  // Enrich supplier options with live balance badge for Payment Voucher supplier-debt dropdown
+  const supplierOptionsWithBalance = useMemo<EntityOption[]>(
+    () =>
+      supplierBalances.map(({ supplier, netPayable }) => ({
+        id: supplier.id,
+        label: supplier.name,
+        sublabel: [supplier.phone, supplier.company].filter(Boolean).join(' · ') || undefined,
+        badge:
+          netPayable > 0
+            ? `دائن ${formatOMR(netPayable)}`
+            : netPayable < 0
+              ? `مدين ${formatOMR(Math.abs(netPayable))}`
+              : 'متزن',
+        searchText: `${supplier.phone || ''} ${supplier.company || ''} ${supplier.notes || ''}`,
+      })),
+    [supplierBalances],
+  );
+
   // Filtered Expenses & Totals
   const filteredExpenses = useMemo(() => {
     return expenses.filter((exp) => {
@@ -542,8 +818,10 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       }
       return smartMatch(
         expSearch,
+        exp.voucherCode,
         exp.title,
         exp.category,
+        exp.supplierName,
         exp.notes,
         exp.createdByName,
         TREASURY_ACCOUNT_LABELS[exp.paymentAccount || 'cash'].ar,
@@ -768,102 +1046,169 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Section Header & Sub-tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-            <Landmark className="h-5 w-5 text-indigo-600" />
-            النظام المحاسبي والموردون والخزينة والبنوك
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            مخصّص لمدير النظام والمصرّح لهم فقط — لا يظهر للعملاء نهائياً.
-          </p>
+    <div className="space-y-4">
+      {/* Section Header & Sub-tabs (Contextual per lockedView) */}
+      {lockedView === 'receipts' ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 rounded-xl bg-white border border-emerald-200/90 border-t-4 border-t-emerald-600 px-3 sm:px-4 py-2 sm:py-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 shrink-0">
+              <Receipt className="h-4 w-4 sm:h-5 sm:w-5" />
+            </span>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-emerald-950">
+                <span className="sm:hidden">سند قبض ({receipts.length})</span>
+                <span className="hidden sm:inline">سند قبض — تحصيل مقبوضات العملاء ({receipts.length})</span>
+              </h3>
+              <p className="hidden sm:block text-xs text-slate-500">
+                يُضاف المبلغ تلقائياً إلى الخزينة أو البنك ويُخصم من رصيد مديونية العميل.
+              </p>
+            </div>
+          </div>
         </div>
+      ) : lockedView === 'expenses' ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white border border-rose-200/90 border-t-4 border-t-rose-700 px-4 py-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-rose-50 border border-rose-200 text-rose-700 shrink-0">
+              <Coins className="h-5 w-5" />
+            </span>
+            <div>
+              <h3 className="text-base font-extrabold text-rose-950">
+                سند صرف — المصروفات والمدفوعات ({expenses.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                يُخصم المبلغ تلقائياً من رصيد الخزينة النقدية أو الحساب البنكي المحدد.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : lockedView === 'customers' ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white border border-emerald-200/90 border-t-4 border-t-emerald-600 px-4 py-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 shrink-0">
+              <Users className="h-5 w-5" />
+            </span>
+            <div>
+              <h3 className="text-base font-extrabold text-emerald-950">
+                دليل العملاء والمديونيات ({customersLedger.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                إدارة حسابات العملاء، الأرصدة المدينة، سندات القبض، وكشوف الحسابات.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : lockedView === 'suppliers' ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white border border-rose-200/90 border-t-4 border-t-rose-700 px-4 py-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-rose-50 border border-rose-200 text-rose-700 shrink-0">
+              <Truck className="h-5 w-5" />
+            </span>
+            <div>
+              <h3 className="text-base font-extrabold text-rose-950">
+                دليل الموردين والديون ({suppliers.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                إدارة حسابات الموردين، فواتير المشتريات، والمدفوعات المستحقة.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : lockedView === 'treasury' ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white border border-slate-200 px-4 py-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <Wallet className="h-5 w-5 text-indigo-700 shrink-0" />
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                الخزينة والبنوك والتحويلات المالية
+              </h3>
+              <p className="text-xs text-slate-500">متابعة الأرصدة النقدية والبنكية والتحويلات المالية.</p>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+              <Landmark className="h-5 w-5 text-indigo-600" />
+              النظام المحاسبي والموردون والخزينة والبنوك
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              مخصّص لمدير النظام والمصرّح لهم فقط — لا يظهر للعملاء نهائياً.
+            </p>
+          </div>
 
-        <div className="flex flex-wrap gap-2">
-          {canManageAccounting && (
-            <button
-              type="button"
-              onClick={() => setSubTab('treasury')}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
-                subTab === 'treasury'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <Wallet className="h-4 w-4" />
-              الخزينة والبنوك
-            </button>
-          )}
-          {(canManageSuppliers || isOwner) && (
-            <button
-              type="button"
-              onClick={() => setSubTab('suppliers')}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
-                subTab === 'suppliers'
-                  ? 'bg-sky-600 text-white'
-                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <Truck className="h-4 w-4" />
-              الموردون والديون ({suppliers.length})
-            </button>
-          )}
-          {canManageAccounting && (
-            <>
+          <div className="flex flex-wrap gap-2">
+            {canManageAccounting && (
               <button
                 type="button"
-                onClick={() => setSubTab('expenses')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
-                  subTab === 'expenses'
-                    ? 'bg-rose-600 text-white'
+                onClick={() => setSubTab('treasury')}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 min-h-[40px] text-xs font-bold transition-colors ${
+                  subTab === 'treasury'
+                    ? 'bg-indigo-600 text-white'
                     : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <Coins className="h-4 w-4" />
-                المصروفات ({expenses.length})
+                <Wallet className="h-4 w-4" />
+                الخزينة والبنوك
               </button>
+            )}
+            {(canManageSuppliers || isOwner) && (
               <button
                 type="button"
-                onClick={() => setSubTab('receipts')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
-                  subTab === 'receipts'
-                    ? 'bg-emerald-600 text-white'
+                onClick={() => setSubTab('suppliers')}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 min-h-[40px] text-xs font-bold transition-colors ${
+                  subTab === 'suppliers'
+                    ? 'bg-sky-600 text-white'
                     : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <Receipt className="h-4 w-4" />
-                سندات القبض ({receipts.length})
+                <Truck className="h-4 w-4" />
+                الموردون والديون ({suppliers.length})
               </button>
-              <button
-                type="button"
-                onClick={() => setSubTab('receivables')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
-                  subTab === 'receivables'
-                    ? 'bg-teal-600 text-white'
-                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <Users className="h-4 w-4" />
-                العملاء والمديونيات ({customersLedger.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setSubTab('returns')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
-                  subTab === 'returns'
-                    ? 'bg-amber-600 text-white'
-                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <RotateCcw className="h-4 w-4" />
-                المرتجعات
-              </button>
-            </>
-          )}
+            )}
+            {canManageAccounting && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('expenses')}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 min-h-[40px] text-xs font-bold transition-colors ${
+                    subTab === 'expenses'
+                      ? 'bg-rose-700 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Coins className="h-4 w-4" />
+                  سند صرف ({expenses.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('receipts')}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 min-h-[40px] text-xs font-bold transition-colors ${
+                    subTab === 'receipts'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Receipt className="h-4 w-4" />
+                  سند قبض ({receipts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('receivables')}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 min-h-[40px] text-xs font-bold transition-colors ${
+                    subTab === 'receivables'
+                      ? 'bg-teal-600 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Users className="h-4 w-4" />
+                  العملاء والمديونيات ({customersLedger.length})
+                </button>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* 1. TREASURY & BANKS TAB */}
       {subTab === 'treasury' && canManageAccounting && (
@@ -1038,30 +1383,40 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
 
       {/* 2. SUPPLIERS & PURCHASES TAB */}
       {subTab === 'suppliers' && (canManageSuppliers || isOwner) && (
-        <div className="space-y-5">
-          {/* Add Supplier + Excel Import */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+        <div className="space-y-3">
+          <div className="rounded-2xl border border-rose-200/90 border-r-4 border-r-rose-700 bg-white p-3.5 space-y-3">
+            {/* Top Bar: Title + Add/Import + Selection Action Buttons */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Building2 className="h-4 w-4 text-sky-600" />
-                إضافة مورد جديد أو استيراد من إكسل
+              <h4 className="text-sm font-extrabold text-rose-950 flex items-center gap-2">
+                <Building2 className="h-4 w-4 text-rose-700" />
+                دليل الموردين والديون ({suppliers.length})
               </h4>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {allowAddSupplier && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSupplierForm((p) => !p)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-800"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    مورد جديد
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => downloadExcelTemplate('suppliers')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  قالب Excel للموردين
+                  قالب
                 </button>
                 <button
                   type="button"
                   onClick={() => supExcelRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  استيراد موردين (Excel)
+                  استيراد
                 </button>
                 <input
                   ref={supExcelRef}
@@ -1077,176 +1432,334 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
               </div>
             </div>
 
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!supName.trim()) return;
-                setBusy(true);
-                try {
-                  await onAddSupplier({
-                    name: supName.trim(),
-                    phone: supPhone.trim(),
-                    company: supCompany.trim(),
-                    openingBalance: Number(supBalance) || 0,
-                  });
-                  setSupName('');
-                  setSupPhone('');
-                  setSupCompany('');
-                  setSupBalance('0');
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="grid grid-cols-1 sm:grid-cols-5 gap-2.5"
-            >
-              <input
-                type="text"
-                required
-                placeholder="اسم المورد *"
-                value={supName}
-                onChange={(e) => setSupName(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-              <input
-                type="tel"
-                placeholder="رقم الهاتف"
-                value={supPhone}
-                onChange={(e) => setSupPhone(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-              <input
-                type="text"
-                placeholder="الشركة"
-                value={supCompany}
-                onChange={(e) => setSupCompany(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-              <input
-                type="number"
-                step="0.01"
-                placeholder="رصيد افتتاحي له"
-                value={supBalance}
-                onChange={(e) => setSupBalance(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white hover:bg-sky-700"
+            {showAddSupplierForm && allowAddSupplier && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!supName.trim()) return;
+                  setBusy(true);
+                  try {
+                    await onAddSupplier({
+                      name: supName.trim(),
+                      phone: supPhone.trim(),
+                      company: supCompany.trim(),
+                      openingBalance: Number(supBalance) || 0,
+                    });
+                    setSupName('');
+                    setSupPhone('');
+                    setSupCompany('');
+                    setSupBalance('0');
+                    setShowAddSupplierForm(false);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="grid grid-cols-1 sm:grid-cols-5 gap-2 rounded-xl border border-rose-200 bg-rose-50/40 p-2.5"
               >
-                + حفظ المورد
-              </button>
-            </form>
+                <input
+                  type="text"
+                  required
+                  placeholder="اسم المورد *"
+                  value={supName}
+                  onChange={(e) => setSupName(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="tel"
+                  placeholder="رقم الهاتف"
+                  value={supPhone}
+                  onChange={(e) => setSupPhone(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="الشركة"
+                  value={supCompany}
+                  onChange={(e) => setSupCompany(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="رصيد افتتاحي له"
+                  value={supBalance}
+                  onChange={(e) => setSupBalance(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-800"
+                >
+                  حفظ المورد
+                </button>
+              </form>
+            )}
+
+            {/* Action Toolbar for Selected Suppliers */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={selectedSupplierIds.size !== 1}
+                  onClick={() => {
+                    const id = Array.from(selectedSupplierIds)[0];
+                    const found = supplierBalances.find((x) => x.supplier.id === id);
+                    if (!found) return;
+                    setQuickExpSupplierId(id);
+                    setQuickExpAmount(found.netPayable > 0 ? String(Number(found.netPayable.toFixed(3))) : '');
+                    setQuickExpNotes('');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-2.5 py-1.5 font-bold text-white hover:bg-rose-800 disabled:opacity-40"
+                >
+                  <Coins className="h-3.5 w-3.5" />
+                  سند صرف
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chosen = supplierBalances.filter((x) => selectedSupplierIds.has(x.supplier.id));
+                    const target = chosen.length > 0 ? chosen : sortedSuppliers;
+                    if (target.length === 0) return onToast('لا يوجد موردون للتصدير.', 'warning');
+                    exportTableToExcel({
+                      fileName: `suppliers-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                      sheetName: 'الموردون',
+                      headers: ['الاسم', 'الهاتف', 'الشركة', 'المشتريات', 'صافي الرصيد (ر.ع.)'],
+                      rows: target.map((x) => [
+                        x.supplier.name,
+                        x.supplier.phone || '',
+                        x.supplier.company || '',
+                        Number(x.totalBought.toFixed(3)),
+                        Number(x.netPayable.toFixed(3)),
+                      ]),
+                    });
+                    onToast(`تم تصدير ${target.length} مورد إلى Excel`, 'success');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-bold text-emerald-800 hover:bg-emerald-100"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  تصدير Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chosen = supplierBalances.filter((x) => selectedSupplierIds.has(x.supplier.id));
+                    const target = chosen.length > 0 ? chosen : pagedSuppliers;
+                    const text = target
+                      .map((x, i) => `${i + 1}. ${x.supplier.name} (${x.supplier.phone || '—'}) — الرصيد: ${formatOMR(x.netPayable)}`)
+                      .join('\n');
+                    navigator.clipboard?.writeText(text).then(() => onToast('تم نسخ بيانات الموردين للمشاركة.', 'success'));
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1.5 font-bold text-sky-800 hover:bg-sky-100"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  مشاركة
+                </button>
+                {allowDeleteSupplier && (
+                  <button
+                    type="button"
+                    disabled={selectedSupplierIds.size === 0}
+                    onClick={() => {
+                      const targets = suppliers.filter((s) => selectedSupplierIds.has(s.id));
+                      void handleSafeDeleteSuppliers(targets);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    حذف ({selectedSupplierIds.size})
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                {(
+                  [
+                    { id: 'name', label: 'الاسم' },
+                    { id: 'amount', label: 'المبلغ' },
+                    { id: 'status', label: 'الحالة' },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => toggleSupSort(s.id)}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-semibold ${
+                      supSortBy === s.id
+                        ? 'bg-rose-700 text-white'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <ArrowUpDown className="h-3 w-3" />
+                    {s.label}
+                  </button>
+                ))}
+                <select
+                  value={supStatusFilter}
+                  onChange={(e) => {
+                    setSupStatusFilter(e.target.value as 'all' | 'credit' | 'debit' | 'zero');
+                    setSupPage(1);
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+                >
+                  <option value="all">الكل ({supplierBalances.length})</option>
+                  <option value="credit">دائن (له)</option>
+                  <option value="debit">مدين (لنا)</option>
+                  <option value="zero">متزن</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Inline Quick Payment Voucher for Selected Supplier */}
+            {quickExpSupplierId && (() => {
+              const entry = supplierBalances.find((x) => x.supplier.id === quickExpSupplierId);
+              if (!entry) return null;
+              return (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const amt = Number(quickExpAmount) || 0;
+                    if (amt <= 0) return onToast('أدخل مبلغ سند الصرف بشكل صحيح.', 'warning');
+                    setBusy(true);
+                    try {
+                      await onRecordExpense({
+                        title: `دفعة للمورد: ${entry.supplier.name}`,
+                        category: 'دفعات موردين',
+                        amount: amt,
+                        paymentAccount: quickExpAccount,
+                        supplierId: entry.supplier.id,
+                        supplierName: entry.supplier.name,
+                        notes: quickExpNotes.trim().slice(0, 250),
+                        createdBy: actorUid,
+                        createdByName: actorName,
+                      });
+                      setQuickExpSupplierId(null);
+                      setQuickExpAmount('');
+                      setQuickExpNotes('');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="rounded-xl border-2 border-rose-300 bg-rose-50/70 p-3 space-y-2 text-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold text-rose-950">
+                      سند صرف مباشر للمورد: {entry.supplier.name} (الرصيد: {formatOMR(entry.netPayable)})
+                    </span>
+                    <button type="button" onClick={() => setQuickExpSupplierId(null)} className="rounded p-1 bg-white text-slate-500">
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <input
+                      type="number"
+                      step="0.001"
+                      min="0.001"
+                      required
+                      placeholder="المبلغ المصروف (ر.ع.) *"
+                      value={quickExpAmount}
+                      onChange={(e) => setQuickExpAmount(e.target.value)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-bold"
+                    />
+                    <select
+                      value={quickExpAccount}
+                      onChange={(e) => setQuickExpAccount(e.target.value as TreasuryAccount)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold"
+                    >
+                      {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
+                        <option key={acc} value={acc}>{TREASURY_ACCOUNT_LABELS[acc].ar}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="ملاحظات سند الصرف..."
+                      value={quickExpNotes}
+                      onChange={(e) => setQuickExpNotes(e.target.value)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                    />
+                    <button type="submit" disabled={busy} className="rounded-lg bg-rose-700 px-3 py-1.5 font-bold text-white hover:bg-rose-800">
+                      حفظ سند الصرف
+                    </button>
+                  </div>
+                </form>
+              );
+            })()}
 
             {supplierBalances.length > 0 && (
               <div className="space-y-2">
-                {/* Suppliers Totals & Balances Summary Strip */}
-                {allowSummaries && (
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex items-center justify-between">
-                      <span className="text-slate-600 font-semibold">إجمالي الموردين</span>
-                      <strong className="text-slate-900 tabular-nums">{suppliersSummary.count}</strong>
-                    </div>
-                    <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 flex items-center justify-between gap-1">
-                      <span className="text-rose-700 font-semibold">دائن (مستحق لهم · {suppliersSummary.creditCount})</span>
-                      <strong className="text-rose-800 tabular-nums">{formatOMR(suppliersSummary.totalCredit)}</strong>
-                    </div>
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 flex items-center justify-between gap-1">
-                      <span className="text-emerald-700 font-semibold">مدين (لنا عندهم · {suppliersSummary.debitCount})</span>
-                      <strong className="text-emerald-800 tabular-nums">{formatOMR(suppliersSummary.totalDebit)}</strong>
-                    </div>
-                    <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 flex items-center justify-between gap-1">
-                      <span className="text-sky-800 font-semibold">صافي الأرصدة</span>
-                      <strong className="text-sky-900 tabular-nums">
-                        {suppliersSummary.netTotal > 0 ? 'له ' : suppliersSummary.netTotal < 0 ? 'لنا ' : ''}
-                        {formatOMR(Math.abs(suppliersSummary.netTotal))}
-                      </strong>
-                    </div>
-                  </div>
-                )}
-
-                {/* Compact Sort & Filter Toolbar */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5">
-                  <div className="relative flex-1 min-w-[160px]">
-                    <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-                    <input
-                      type="search"
-                      value={supSearch}
-                      onChange={(e) => {
-                        setSupSearch(e.target.value);
-                        setSupPage(1);
-                      }}
-                      placeholder="بحث في الموردين..."
-                      className="w-full rounded-lg border border-slate-200 bg-white pr-8 pl-2.5 py-1 text-xs"
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1 text-[11px]">
-                    <span className="text-slate-500 font-semibold ml-1">ترتيب:</span>
-                    {(
-                      [
-                        { id: 'name', label: 'الاسم' },
-                        { id: 'amount', label: 'المبلغ' },
-                        { id: 'status', label: 'الحالة (دائن/مدين)' },
-                      ] as const
-                    ).map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => toggleSupSort(s.id)}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-semibold transition-colors ${
-                          supSortBy === s.id
-                            ? 'bg-sky-600 text-white'
-                            : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <ArrowUpDown className="h-3 w-3" />
-                        {s.label}
-                        {supSortBy === s.id && (supSortDir === 'asc' ? ' ↑' : ' ↓')}
-                      </button>
-                    ))}
-                    <select
-                      value={supStatusFilter}
-                      onChange={(e) => {
-                        setSupStatusFilter(e.target.value as 'all' | 'credit' | 'debit' | 'zero');
-                        setSupPage(1);
-                      }}
-                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
-                    >
-                      <option value="all">الكل ({supplierBalances.length})</option>
-                      <option value="credit">دائن (له مستحق)</option>
-                      <option value="debit">مدين (لنا عنده)</option>
-                      <option value="zero">متزن (صفر)</option>
-                    </select>
-                  </div>
+                {/* Smart Search directly ABOVE Supplier Names */}
+                <div className="relative">
+                  <Search className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-rose-600" />
+                  <input
+                    type="search"
+                    value={supSearch}
+                    onChange={(e) => {
+                      setSupSearch(e.target.value);
+                      setSupPage(1);
+                    }}
+                    placeholder="بحث ذكي بأي جزء من اسم المورد أو الهاتف أو الشركة..."
+                    className="w-full h-9 rounded-xl border-2 border-rose-200 bg-white pr-9 pl-3 text-xs font-bold focus:border-rose-600 focus:outline-none"
+                  />
                 </div>
 
                 <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+                  <div className="px-3 py-1.5 bg-rose-50/70 flex items-center justify-between text-[11px] font-extrabold text-rose-950">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pagedSuppliers.length > 0 && pagedSuppliers.every((x) => selectedSupplierIds.has(x.supplier.id))}
+                        onChange={(e) => {
+                          if (e.target.checked) setSelectedSupplierIds(new Set(pagedSuppliers.map((x) => x.supplier.id)));
+                          else setSelectedSupplierIds(new Set());
+                        }}
+                      />
+                      اسم المورد
+                    </label>
+                    <span>الرصيد</span>
+                  </div>
                   {pagedSuppliers.length === 0 ? (
                     <div className="p-4 text-center text-xs text-slate-500">لا توجد نتائج مطابقة.</div>
                   ) : (
                     pagedSuppliers.map(({ supplier, totalBought, netPayable }) => {
-                      const statusLabel =
-                        netPayable > 0 ? 'دائن' : netPayable < 0 ? 'مدين' : 'متزن';
+                      const statusLabel = netPayable > 0 ? 'دائن' : netPayable < 0 ? 'مدين' : 'متزن';
                       const statusCls =
                         netPayable > 0
                           ? 'bg-rose-50 text-rose-700 border-rose-200'
                           : netPayable < 0
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                             : 'bg-slate-100 text-slate-600 border-slate-200';
+                      const isChecked = selectedSupplierIds.has(supplier.id);
                       return (
                         <div
                           key={supplier.id}
-                          className="px-3 py-1.5 bg-white hover:bg-slate-50/70 flex items-center justify-between gap-2 text-xs"
+                          onClick={() =>
+                            setSelectedSupplierIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(supplier.id)) next.delete(supplier.id);
+                              else next.add(supplier.id);
+                              return next;
+                            })
+                          }
+                          className={`px-3 py-1.5 cursor-pointer flex items-center justify-between gap-2 text-xs transition-colors ${
+                            isChecked ? 'bg-rose-50/80' : 'bg-white hover:bg-slate-50/70'
+                          }`}
                         >
                           <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() =>
+                                setSelectedSupplierIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(supplier.id)) next.delete(supplier.id);
+                                  else next.add(supplier.id);
+                                  return next;
+                                })
+                              }
+                            />
                             <span className="font-bold text-slate-900 shrink-0">{supplier.name}</span>
-                            <span dir="ltr" className="text-[11px] text-slate-500 shrink-0">
-                              {supplier.phone}
-                            </span>
+                            <span dir="ltr" className="text-[11px] text-slate-500 shrink-0">{supplier.phone}</span>
                             {supplier.company && (
-                              <span className="hidden sm:inline text-slate-500 truncate">
-                                · {supplier.company}
-                              </span>
+                              <span className="hidden sm:inline text-slate-500 truncate">· {supplier.company}</span>
                             )}
                             <span className="hidden md:inline text-slate-500 shrink-0 tabular-nums">
                               · مشتريات: <strong className="text-slate-700">{formatOMR(totalBought)}</strong>
@@ -1267,38 +1780,6 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                             >
                               {formatOMR(Math.abs(netPayable))}
                             </span>
-                            {allowDelete && (
-                              confirmDeleteKey === `sup-${supplier.id}` ? (
-                                <span className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setConfirmDeleteKey(null);
-                                      onDeleteSupplier(supplier.id);
-                                    }}
-                                    className="rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-rose-700"
-                                  >
-                                    تأكيد
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteKey(null)}
-                                    className="rounded-md border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600"
-                                  >
-                                    إلغاء
-                                  </button>
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  title="حذف المورد"
-                                  onClick={() => setConfirmDeleteKey(`sup-${supplier.id}`)}
-                                  className="rounded-lg p-1 text-rose-500 hover:bg-rose-50"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              )
-                            )}
                           </div>
                         </div>
                       );
@@ -1348,105 +1829,323 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
         </div>
       )}
 
-      {/* 3. EXPENSES TAB */}
+      {/* 3. EXPENSES TAB (سند الصرف + سداد دين مورد + إضافة بند جديد + 3 تصاميم طباعة) */}
       {subTab === 'expenses' && canManageAccounting && (
         <div className="space-y-5">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
+          {(() => {
+            const handleSubmitExpense = async (printAfter: boolean) => {
               const amt = Number(expAmount) || 0;
-              if (!expTitle.trim() || amt <= 0) {
-                onToast('أدخل بيان المصروف والمبلغ بشكل صحيح.', 'warning');
+              if (amt <= 0) {
+                onToast('أدخل مبلغ سند الصرف بشكل صحيح.', 'warning');
                 return;
               }
+              if (expIsSupplierPayment && !expSupplierName.trim()) {
+                onToast('اختر اسم المورد لسداد الدين من قائمة الموردين.', 'warning');
+                return;
+              }
+              const effectiveTitle = expIsSupplierPayment
+                ? (expTitle.trim() || `سداد دين للمورد ${expSupplierName.trim()}`).slice(0, 140)
+                : expTitle.trim().slice(0, 140);
+              if (!effectiveTitle) {
+                onToast('أدخل بيان سند الصرف بشكل صحيح.', 'warning');
+                return;
+              }
+              const voucherCode = generateCode('PAY');
+              const payload: Omit<ExpenseRecord, 'id' | 'createdAt'> = {
+                voucherCode,
+                category: expIsSupplierPayment ? 'سداد دين مورد' : expCategory,
+                title: effectiveTitle,
+                amount: amt,
+                paymentAccount: expAccount,
+                notes: expNotes.trim().slice(0, 250),
+                createdBy: actorUid,
+                createdByName: actorName,
+                ...(expIsSupplierPayment
+                  ? {
+                      isSupplierPayment: true,
+                      supplierId: expSupplierId,
+                      supplierName: expSupplierName.trim().slice(0, 120),
+                    }
+                  : {}),
+              };
               setBusy(true);
               try {
-                await onRecordExpense({
-                  category: expCategory,
-                  title: expTitle.trim().slice(0, 140),
-                  amount: amt,
-                  paymentAccount: expAccount,
-                  notes: expNotes.trim().slice(0, 250),
-                  createdBy: actorUid,
-                  createdByName: actorName,
-                });
+                await onRecordExpense(payload);
+                if (printAfter) {
+                  setPrintableVoucher({
+                    kind: 'payment',
+                    record: { id: voucherCode, ...payload, createdAt: null },
+                  });
+                }
                 setExpTitle('');
                 setExpAmount('');
                 setExpNotes('');
+                if (expIsSupplierPayment) {
+                  setExpSupplierId('');
+                  setExpSupplierName('');
+                  setExpIsSupplierPayment(false);
+                }
               } finally {
                 setBusy(false);
               }
-            }}
-            className="rounded-2xl border border-rose-200 bg-rose-50/40 p-5 space-y-3"
-          >
-            <h4 className="text-sm font-bold text-rose-950">
-              تسجيل مصروف جديد (يُخصم تلقائياً من رصيد الخزينة أو البنك المحدد)
-            </h4>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <select
-                value={expCategory}
-                onChange={(e) => setExpCategory(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
+            };
+
+            return (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSubmitExpense(false);
+                }}
+                className="rounded-xl border border-rose-200 border-r-4 border-r-rose-700 bg-rose-50/40 p-5 space-y-3"
               >
-                {EXPENSE_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                required
-                placeholder="بيان المصروف *"
-                value={expTitle}
-                onChange={(e) => setExpTitle(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-              />
-              <input
-                type="number"
-                step="0.01"
-                min={0.01}
-                required
-                placeholder="المبلغ (ر.ع.) *"
-                value={expAmount}
-                onChange={(e) => setExpAmount(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-              />
-              <select
-                value={expAccount}
-                onChange={(e) => setExpAccount(e.target.value as TreasuryAccount)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-              >
-                {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
-                  <option key={acc} value={acc}>
-                    خصم من: {TREASURY_ACCOUNT_LABELS[acc].ar}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="flex flex-col sm:flex-row gap-3">
-              <input
-                type="text"
-                placeholder="ملاحظات إضافية (اختياري)"
-                value={expNotes}
-                onChange={(e) => setExpNotes(e.target.value)}
-                className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-              />
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-xl bg-rose-600 px-6 py-2.5 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-60"
-              >
-                حفظ المصروف وخصمه من الرصيد
-              </button>
-            </div>
-          </form>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-extrabold text-rose-950 flex items-center gap-2">
+                    <Coins className="h-4 w-4 text-rose-700" />
+                    تسجيل سند صرف / مصروف أو سداد دين مورد (يُخصم تلقائياً من الرصيد المحدد)
+                  </h4>
+                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={expIsSupplierPayment}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setExpIsSupplierPayment(checked);
+                        if (!checked) {
+                          setExpSupplierId('');
+                          setExpSupplierName('');
+                        }
+                      }}
+                      className="h-3.5 w-3.5 rounded accent-amber-600"
+                    />
+                    تفعيل سداد دين مورد
+                  </label>
+                </div>
+
+                {/* Row 1: Expense Category (+ inline Add New Category below it) BESIDE Supplier Debt Payment selector */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {/* Expense Category + Add New Item under list */}
+                  <div className="rounded-xl border border-rose-200/80 bg-white/90 p-3 space-y-2">
+                    <label className="block text-[11px] font-bold text-slate-700">
+                      بند حساب المصروف
+                    </label>
+                    <select
+                      value={expCategory}
+                      disabled={expIsSupplierPayment}
+                      onChange={(e) => setExpCategory(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 min-h-[40px] text-sm font-semibold disabled:bg-slate-100 disabled:text-slate-400"
+                    >
+                      {allExpenseCategories.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <input
+                        type="text"
+                        value={newExpenseCategoryInput}
+                        onChange={(e) => setNewExpenseCategoryInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCustomExpenseCategory();
+                          }
+                        }}
+                        placeholder="أضف بند صرف جديد أسفل القائمة (مثلاً: ضيافة، صيانة مركبة...)"
+                        className="flex-1 rounded-lg border border-dashed border-rose-300 bg-rose-50/40 px-2.5 py-1.5 text-xs focus:bg-white focus:border-rose-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddCustomExpenseCategory}
+                        className="inline-flex items-center gap-1 rounded-lg bg-rose-100 border border-rose-300 px-2.5 py-1.5 text-xs font-bold text-rose-900 hover:bg-rose-200 shrink-0"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        إضافة بند
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Beside Expense Category: Supplier Debt Payment linked to Suppliers list */}
+                  <div
+                    className={`rounded-xl border p-3 space-y-2 transition-colors ${
+                      expIsSupplierPayment
+                        ? 'border-amber-400 bg-amber-50/60'
+                        : 'border-slate-200 bg-white/90'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-bold text-amber-950 flex items-center gap-1.5">
+                        <Truck className="h-3.5 w-3.5 text-amber-700" />
+                        سداد دين مورد (مرتبط بقائمة الموردين)
+                      </label>
+                      {expSupplierName && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpIsSupplierPayment(false);
+                            setExpSupplierId('');
+                            setExpSupplierName('');
+                          }}
+                          className="text-[10px] font-bold text-rose-700 hover:underline"
+                        >
+                          إلغاء ربط المورد
+                        </button>
+                      )}
+                    </div>
+                    <SearchableEntitySelect
+                      placeholder="اختر المورد لسداد دينه (يخصم تلقائياً من رصيد المورد)..."
+                      emptyLabel="لا يوجد موردون مسجّلون بعد"
+                      value={expSupplierName}
+                      onChange={(val) => {
+                        setExpSupplierName(val);
+                        if (val.trim()) {
+                          setExpIsSupplierPayment(true);
+                          const matched = suppliers.find((s) => s.name === val);
+                          setExpSupplierId(matched?.id || '');
+                        } else {
+                          setExpSupplierId('');
+                          setExpIsSupplierPayment(false);
+                        }
+                      }}
+                      options={supplierOptionsWithBalance}
+                      inputClassName="py-2 text-xs min-h-[40px]"
+                      onSelectOption={(opt) => {
+                        const sp = suppliers.find((s) => s.id === opt.id);
+                        setExpIsSupplierPayment(true);
+                        setExpSupplierId(opt.id);
+                        const spName = sp ? sp.name : opt.label;
+                        setExpSupplierName(spName);
+                        if (!expTitle.trim() || expTitle.startsWith('سداد دين للمورد')) {
+                          setExpTitle(`سداد دين للمورد ${spName}`);
+                        }
+                      }}
+                    />
+                    {selectedExpSupplierBalance ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-slate-600">
+                            الرصيد المستحق:{' '}
+                            <strong
+                              className={`tabular-nums ${
+                                selectedExpSupplierBalance.netPayable > 0
+                                  ? 'text-rose-700'
+                                  : 'text-emerald-700'
+                              }`}
+                            >
+                              {selectedExpSupplierBalance.netPayable > 0
+                                ? `دائن ${formatOMR(selectedExpSupplierBalance.netPayable)}`
+                                : selectedExpSupplierBalance.netPayable < 0
+                                  ? `مدين لنا ${formatOMR(Math.abs(selectedExpSupplierBalance.netPayable))}`
+                                  : 'متزن (0.000 ر.ع.)'}
+                            </strong>
+                          </span>
+                          {(Number(expAmount) || 0) > 0 && (
+                            <span className="text-slate-600">
+                              المتبقي بعد السداد:{' '}
+                              <strong className="text-indigo-800 tabular-nums">
+                                {formatOMR(
+                                  Math.abs(
+                                    selectedExpSupplierBalance.netPayable - (Number(expAmount) || 0),
+                                  ),
+                                )}
+                              </strong>
+                            </span>
+                          )}
+                        </div>
+                        {selectedExpSupplierBalance.netPayable > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpAmount(
+                                String(Number(selectedExpSupplierBalance.netPayable.toFixed(3))),
+                              )
+                            }
+                            className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-200"
+                          >
+                            تعبئة كامل الدين ({formatOMR(selectedExpSupplierBalance.netPayable)})
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500">
+                        اختر مورداً لتحويل السند إلى «سداد دين مورد» وتحديث حسابه تلقائياً.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Row 2: Title, Amount, Payment Account */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    required={!expIsSupplierPayment}
+                    placeholder={
+                      expIsSupplierPayment
+                        ? `بيان السداد (افتراضي: سداد دين للمورد ${expSupplierName || '...'})`
+                        : 'بيان سند الصرف *'
+                    }
+                    value={expTitle}
+                    onChange={(e) => setExpTitle(e.target.value)}
+                    className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 min-h-[42px] text-sm"
+                  />
+                  <input
+                    type="number"
+                    step="0.001"
+                    min={0.001}
+                    required
+                    placeholder="المبلغ (ر.ع.) *"
+                    value={expAmount}
+                    onChange={(e) => setExpAmount(e.target.value)}
+                    className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 min-h-[42px] text-sm font-bold tabular-nums"
+                  />
+                  <select
+                    value={expAccount}
+                    onChange={(e) => setExpAccount(e.target.value as TreasuryAccount)}
+                    className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 min-h-[42px] text-sm font-semibold"
+                  >
+                    {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
+                      <option key={acc} value={acc}>
+                        خصم من: {TREASURY_ACCOUNT_LABELS[acc].ar}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Row 3: Notes + Save + Save & Print */}
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="text"
+                    placeholder="ملاحظات إضافية (اختياري)"
+                    value={expNotes}
+                    onChange={(e) => setExpNotes(e.target.value)}
+                    className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 min-h-[42px] text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-xl bg-rose-700 px-5 py-2.5 min-h-[42px] text-sm font-bold text-white hover:bg-rose-800 shadow-xs disabled:opacity-60"
+                  >
+                    {expIsSupplierPayment ? 'حفظ سداد دين المورد' : 'حفظ سند الصرف'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleSubmitExpense(true)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 min-h-[42px] text-sm font-bold text-white hover:bg-slate-800 shadow-xs disabled:opacity-60"
+                  >
+                    <Printer className="h-4 w-4" />
+                    حفظ وطباعة
+                  </button>
+                </div>
+              </form>
+            );
+          })()}
 
           {/* Expenses Totals Breakdown Strip */}
           {allowSummaries && (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
               <div className="rounded-xl border border-rose-200 bg-rose-50/80 px-3 py-2 flex items-center justify-between">
-                <span className="font-bold text-rose-800">إجمالي المصروفات ({expenses.length})</span>
+                <span className="font-bold text-rose-800">إجمالي سندات الصرف ({expenses.length})</span>
                 <strong className="text-sm font-extrabold text-rose-900 tabular-nums">
                   -{formatOMR(expensesSummary.total)}
                 </strong>
@@ -1468,7 +2167,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
           <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-sm font-bold text-slate-900">
-                سجل المصروفات ({filteredExpenses.length}
+                سجل سندات الصرف والمصروفات ({filteredExpenses.length}
                 {filteredExpenses.length !== expenses.length ? ` من ${expenses.length}` : ''})
               </h4>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1478,7 +2177,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     type="search"
                     value={expSearch}
                     onChange={(e) => setExpSearch(e.target.value)}
-                    placeholder="بحث ذكي في المصروفات..."
+                    placeholder="بحث ذكي في سندات الصرف..."
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 pr-8 pl-2.5 py-1 text-xs"
                   />
                 </div>
@@ -1501,26 +2200,46 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
             </div>
             {filteredExpenses.length === 0 ? (
               <p className="text-xs text-slate-500 py-4 text-center">
-                {expenses.length === 0 ? 'لا توجد مصروفات مسجلة بعد.' : 'لا توجد مصروفات مطابقة للبحث.'}
+                {expenses.length === 0 ? 'لا توجد سندات صرف مسجلة بعد.' : 'لا توجد سندات مطابقة للبحث.'}
               </p>
             ) : (
               <div className="divide-y divide-slate-100">
                 {filteredExpenses.map((exp) => (
                   <div key={exp.id} className="py-2 flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                      {exp.voucherCode && (
+                        <span className="font-mono font-bold text-rose-700 shrink-0">
+                          {exp.voucherCode}
+                        </span>
+                      )}
                       <span className="font-bold text-slate-900 truncate">{exp.title}</span>
-                      <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 shrink-0">
-                        {exp.category}
-                      </span>
+                      {exp.isSupplierPayment ? (
+                        <span className="rounded-md bg-amber-100 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 shrink-0">
+                          سداد مورد: {exp.supplierName || 'مورد'}
+                        </span>
+                      ) : (
+                        <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 shrink-0">
+                          {exp.category}
+                        </span>
+                      )}
                       <span className="hidden sm:inline text-slate-500 truncate">
                         · {TREASURY_ACCOUNT_LABELS[exp.paymentAccount || 'cash'].ar} ·{' '}
                         {exp.createdByName} · {formatShortDate(exp.createdAt)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <span className="font-extrabold text-rose-700 tabular-nums">
                         -{formatOMR(exp.amount)}
                       </span>
+                      <button
+                        type="button"
+                        title="طباعة سند الصرف (3 تصاميم)"
+                        onClick={() => setPrintableVoucher({ kind: 'payment', record: exp })}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-900 hover:text-white transition-colors"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">طباعة</span>
+                      </button>
                       {allowDelete && (
                         confirmDeleteKey === `exp-${exp.id}` ? (
                           <span className="inline-flex items-center gap-1">
@@ -1545,7 +2264,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                         ) : (
                           <button
                             type="button"
-                            title="حذف المصروف"
+                            title="حذف سند الصرف"
                             onClick={() => setConfirmDeleteKey(`exp-${exp.id}`)}
                             className="rounded-lg p-1 text-rose-500 hover:bg-rose-50"
                           >
@@ -1562,167 +2281,232 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
         </div>
       )}
 
-      {/* 3B. DEDICATED RECEIPTS TAB (المقبوضات — مثل شاشة المصروفات) */}
+      {/* 3B. DEDICATED RECEIPTS TAB (سند القبض + اختيار الختم + طباعة نموذج مختصر) */}
       {subTab === 'receipts' && canManageAccounting && (
         <div className="space-y-4">
-          {/* Record Customer Receipt (المقبوضات) */}
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
+          {(() => {
+            const handleSubmitReceipt = async (printAfter: boolean) => {
               const amt = Number(recAmount) || 0;
               if (!recCustomerName.trim() || amt <= 0) {
                 onToast('اختر العميل وأدخل مبلغ القبض بشكل صحيح.', 'warning');
                 return;
               }
+              const receiptCode = generateCode('REC');
+              const payload: Omit<CustomerReceiptRecord, 'id' | 'createdAt'> = {
+                receiptCode,
+                customerId: recCustomerId,
+                customerName: recCustomerName.trim(),
+                customerPhone: recCustomerPhone.trim() || '99000000',
+                amount: amt,
+                paymentAccount: recAccount,
+                referenceInvoiceCode: recRefInvoice.trim(),
+                notes: recNotes.trim().slice(0, 250),
+                createdBy: actorUid,
+                createdByName: actorName,
+              };
               setBusy(true);
               try {
-                await onRecordReceipt({
-                  receiptCode: generateCode('REC'),
-                  customerId: recCustomerId,
-                  customerName: recCustomerName.trim(),
-                  customerPhone: recCustomerPhone.trim() || '99000000',
-                  amount: amt,
-                  paymentAccount: recAccount,
-                  referenceInvoiceCode: recRefInvoice.trim(),
-                  notes: recNotes.trim().slice(0, 250),
-                  createdBy: actorUid,
-                  createdByName: actorName,
-                });
+                await onRecordReceipt(payload);
+                if (printAfter) {
+                  setPrintableVoucher({
+                    kind: 'receipt',
+                    record: { id: receiptCode, ...payload, createdAt: null },
+                    initialShowStamp: recShowStamp,
+                  });
+                }
                 setRecAmount('');
                 setRecRefInvoice('');
                 setRecNotes('');
               } finally {
                 setBusy(false);
               }
-            }}
-            className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-5 space-y-3"
-          >
-            <h4 className="text-sm font-bold text-emerald-950 flex items-center gap-2">
-              <Receipt className="h-4 w-4 text-emerald-600" />
-              تسجيل سند قبض جديد (يُخصم تلقائياً من رصيد العميل ويُضاف للخزينة أو البنك المحدد)
-            </h4>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <SearchableEntitySelect
-                required
-                className="sm:col-span-2"
-                placeholder="اختر اسم العميل من القائمة *"
-                emptyLabel="لا يوجد عملاء مسجّلون في الدليل بعد"
-                value={recCustomerName}
-                onChange={(val) => {
-                  setRecCustomerName(val);
-                  const matched = customersLedger.find((x) => x.name === val);
-                  setRecCustomerId(matched?.id || '');
-                  if (matched) setRecCustomerPhone(matched.phone || '');
-                }}
-                options={customerOptionsWithBalance}
-                inputClassName="py-2.5"
-                onSelectOption={(opt) => {
-                  const c = customersLedger.find((x) => x.id === opt.id);
-                  setRecCustomerId(opt.id);
-                  setRecCustomerName(c ? c.name : opt.label);
-                  if (c) setRecCustomerPhone(c.phone || '');
-                }}
-              />
-              <input
-                type="number"
-                step="0.01"
-                min={0.01}
-                required
-                placeholder="المبلغ المقبوض (ر.ع.) *"
-                value={recAmount}
-                onChange={(e) => setRecAmount(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-              />
-              <select
-                value={recAccount}
-                onChange={(e) => setRecAccount(e.target.value as TreasuryAccount)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-              >
-                {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
-                  <option key={acc} value={acc}>
-                    إيداع في: {TREASURY_ACCOUNT_LABELS[acc].ar}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {selectedRecCustomerBalance && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3.5 py-2 text-xs">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="text-slate-600">
-                    المديونية الحالية:{' '}
-                    <strong
-                      className={`tabular-nums ${
-                        selectedRecCustomerBalance.netDebt > 0
-                          ? 'text-rose-700'
-                          : selectedRecCustomerBalance.netDebt < 0
-                            ? 'text-emerald-700'
-                            : 'text-slate-700'
-                      }`}
-                    >
-                      {selectedRecCustomerBalance.netDebt > 0
-                        ? `مدين ${formatOMR(selectedRecCustomerBalance.netDebt)}`
-                        : selectedRecCustomerBalance.netDebt < 0
-                          ? `دائن ${formatOMR(Math.abs(selectedRecCustomerBalance.netDebt))}`
-                          : 'متزن (0.000 ر.ع.)'}
-                    </strong>
-                  </span>
-                  {(Number(recAmount) || 0) > 0 && (
-                    <span className="text-slate-600">
-                      المتبقي بعد السند:{' '}
-                      <strong className="text-indigo-800 tabular-nums">
-                        {formatOMR(
-                          Math.abs(selectedRecCustomerBalance.netDebt - (Number(recAmount) || 0)),
-                        )}{' '}
-                        {selectedRecCustomerBalance.netDebt - (Number(recAmount) || 0) > 0
-                          ? '(مدين)'
-                          : selectedRecCustomerBalance.netDebt - (Number(recAmount) || 0) < 0
-                            ? '(دائن)'
-                            : '(مسدد بالكامل)'}
-                      </strong>
-                    </span>
-                  )}
-                </div>
-                {selectedRecCustomerBalance.netDebt > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRecAmount(String(Number(selectedRecCustomerBalance.netDebt.toFixed(3))))
-                    }
-                    className="rounded-lg bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-200"
-                  >
-                    تعبئة كامل المديونية ({formatOMR(selectedRecCustomerBalance.netDebt)})
-                  </button>
-                )}
-              </div>
-            )}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input
-                type="text"
-                placeholder="رقم الفاتورة المرجعية (اختياري)"
-                value={recRefInvoice}
-                onChange={(e) => setRecRefInvoice(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-              />
-              <input
-                type="text"
-                placeholder="ملاحظات سند القبض (اختياري)"
-                value={recNotes}
-                onChange={(e) => setRecNotes(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-              />
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
-              >
-                حفظ سند القبض وإضافته للرصيد
-              </button>
-            </div>
-          </form>
+            };
 
-          {/* Receipts Totals Breakdown Strip */}
+            return (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSubmitReceipt(false);
+                }}
+                className="rounded-xl border border-emerald-200 border-r-4 border-r-emerald-600 bg-emerald-50/40 p-3 sm:p-5 space-y-2.5 sm:space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-extrabold text-emerald-950 flex items-center gap-2">
+                    <Receipt className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <span className="sm:hidden">تسجيل سند قبض جديد</span>
+                    <span className="hidden sm:inline">
+                      تسجيل سند قبض جديد (يُخصم تلقائياً من رصيد العميل ويُضاف للخزينة أو البنك المحدد)
+                    </span>
+                  </h4>
+                  <label className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-bold text-emerald-900 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={recShowStamp}
+                      onChange={(e) => setRecShowStamp(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded accent-emerald-600"
+                    />
+                    إضافة الختم عند الطباعة
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                  <SearchableEntitySelect
+                    required
+                    className="sm:col-span-2"
+                    placeholder="اختر اسم العميل *"
+                    emptyLabel="لا يوجد عملاء مسجّلون في الدليل بعد"
+                    value={recCustomerName}
+                    onChange={(val) => {
+                      setRecCustomerName(val);
+                      const matched = customersLedger.find((x) => x.name === val);
+                      setRecCustomerId(matched?.id || '');
+                      if (matched) setRecCustomerPhone(matched.phone || '');
+                    }}
+                    options={customerOptionsWithBalance}
+                    inputClassName="py-2.5"
+                    onSelectOption={(opt) => {
+                      const c = customersLedger.find((x) => x.id === opt.id);
+                      setRecCustomerId(opt.id);
+                      setRecCustomerName(c ? c.name : opt.label);
+                      if (c) setRecCustomerPhone(c.phone || '');
+                    }}
+                  />
+                  <div className="grid grid-cols-2 sm:contents gap-2">
+                    <input
+                      type="number"
+                      step="0.001"
+                      min={0.001}
+                      required
+                      placeholder="المبلغ (ر.ع.) *"
+                      value={recAmount}
+                      onChange={(e) => setRecAmount(e.target.value)}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-bold tabular-nums"
+                    />
+                    <select
+                      value={recAccount}
+                      onChange={(e) => setRecAccount(e.target.value as TreasuryAccount)}
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 py-2.5 text-xs sm:text-sm font-semibold"
+                    >
+                      {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
+                        <option key={acc} value={acc}>
+                          {TREASURY_ACCOUNT_LABELS[acc].ar}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {selectedRecCustomerBalance && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="text-slate-600">
+                        الرصيد:{' '}
+                        <strong
+                          className={`tabular-nums ${
+                            selectedRecCustomerBalance.netDebt > 0
+                              ? 'text-rose-700'
+                              : selectedRecCustomerBalance.netDebt < 0
+                                ? 'text-emerald-700'
+                                : 'text-slate-700'
+                          }`}
+                        >
+                          {selectedRecCustomerBalance.netDebt > 0
+                            ? `مدين ${formatOMR(selectedRecCustomerBalance.netDebt)}`
+                            : selectedRecCustomerBalance.netDebt < 0
+                              ? `دائن ${formatOMR(Math.abs(selectedRecCustomerBalance.netDebt))}`
+                              : 'متزن'}
+                        </strong>
+                      </span>
+                      {(Number(recAmount) || 0) > 0 && (
+                        <span className="text-slate-600">
+                          المتبقي:{' '}
+                          <strong className="text-indigo-800 tabular-nums">
+                            {formatOMR(
+                              Math.abs(selectedRecCustomerBalance.netDebt - (Number(recAmount) || 0)),
+                            )}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                    {selectedRecCustomerBalance.netDebt > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRecAmount(String(Number(selectedRecCustomerBalance.netDebt.toFixed(3))))
+                        }
+                        className="rounded-lg bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-200"
+                      >
+                        تعبئة المبلغ ({formatOMR(selectedRecCustomerBalance.netDebt)})
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Mobile Optional Details Toggle (Ref Invoice, Notes, Stamp) */}
+                <button
+                  type="button"
+                  onClick={() => setMobileRecExtraOpen((p) => !p)}
+                  className="sm:hidden w-full flex items-center justify-between rounded-xl border border-emerald-200/80 bg-white px-3 py-2 text-xs font-bold text-slate-600"
+                >
+                  <span>تفاصيل اختيارية (مرجع الفاتورة / ملاحظات / الختم)</span>
+                  {mobileRecExtraOpen ? (
+                    <ChevronUp className="h-4 w-4 text-slate-400" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-slate-400" />
+                  )}
+                </button>
+
+                <div className="flex flex-col sm:flex-row gap-2 sm:gap-2.5">
+                  <input
+                    type="text"
+                    placeholder="رقم الفاتورة المرجعية (اختياري)"
+                    value={recRefInvoice}
+                    onChange={(e) => setRecRefInvoice(e.target.value)}
+                    className={`${mobileRecExtraOpen ? 'block' : 'hidden'} sm:block sm:w-52 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm`}
+                  />
+                  <input
+                    type="text"
+                    placeholder="ملاحظات سند القبض (اختياري)"
+                    value={recNotes}
+                    onChange={(e) => setRecNotes(e.target.value)}
+                    className={`${mobileRecExtraOpen ? 'block' : 'hidden'} sm:block flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm`}
+                  />
+                  {mobileRecExtraOpen && (
+                    <label className="sm:hidden inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs font-bold text-emerald-900">
+                      <input
+                        type="checkbox"
+                        checked={recShowStamp}
+                        onChange={(e) => setRecShowStamp(e.target.checked)}
+                        className="h-4 w-4 rounded accent-emerald-600"
+                      />
+                      إضافة الختم عند الطباعة
+                    </label>
+                  )}
+                  <div className="grid grid-cols-2 sm:flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="rounded-xl bg-emerald-600 px-4 sm:px-5 py-2.5 min-h-[44px] text-xs sm:text-sm font-bold text-white hover:bg-emerald-700 shadow-xs disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <span className="sm:hidden">حفظ السند</span>
+                      <span className="hidden sm:inline">حفظ سند القبض</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSubmitReceipt(true)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 sm:px-4 py-2.5 min-h-[44px] text-xs sm:text-sm font-bold text-white hover:bg-slate-800 shadow-xs disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <Printer className="h-4 w-4" />
+                      حفظ وطباعة
+                    </button>
+                  </div>
+                </div>
+              </form>
+            );
+          })()}
+
+          {/* Receipts Totals Breakdown Strip (Single Total Card on Mobile, Full 4-Card Breakdown on Desktop) */}
           {allowSummaries && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 flex items-center justify-between">
                 <span className="font-bold text-emerald-800">إجمالي المقبوضات ({receipts.length})</span>
                 <strong className="text-sm font-extrabold text-emerald-900 tabular-nums">
@@ -1732,7 +2516,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
               {(['cash', 'bank_muscat', 'oman_arab_bank'] as TreasuryAccount[]).map((acc) => (
                 <div
                   key={acc}
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 flex items-center justify-between"
+                  className="hidden sm:flex rounded-xl border border-slate-200 bg-white px-3 py-2 items-center justify-between"
                 >
                   <span className="text-slate-600 font-semibold">{TREASURY_ACCOUNT_LABELS[acc].ar}</span>
                   <strong className="text-emerald-700 tabular-nums">
@@ -1743,15 +2527,15 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
             </div>
           )}
 
-          {/* Receipts List (20 rows/page + Search & Sort) */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5">
+          {/* Receipts List (Streamlined on Mobile, Full Sort/Filter Controls on Desktop) */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-sm font-bold text-slate-900">
                 سجل سندات القبض ({filteredReceipts.length}
                 {filteredReceipts.length !== receipts.length ? ` من ${receipts.length}` : ''})
               </h4>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div className="relative w-44 sm:w-56">
+              <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+                <div className="relative flex-1 sm:flex-none sm:w-56 min-w-[150px]">
                   <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                   <input
                     type="search"
@@ -1760,8 +2544,8 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       setRecSearch(e.target.value);
                       setRecPage(1);
                     }}
-                    placeholder="بحث ذكي في سندات القبض..."
-                    className="w-full rounded-lg border border-slate-200 bg-slate-50 pr-8 pl-2.5 py-1 text-xs"
+                    placeholder="بحث في سندات القبض..."
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 pr-8 pl-2.5 py-1.5 sm:py-1 text-xs"
                   />
                 </div>
                 {(
@@ -1775,7 +2559,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     key={s.id}
                     type="button"
                     onClick={() => toggleRecSort(s.id)}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
+                    className={`hidden sm:inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
                       recSortBy === s.id
                         ? 'bg-emerald-600 text-white'
                         : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
@@ -1792,7 +2576,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     setRecAccountFilter(e.target.value as 'all' | TreasuryAccount);
                     setRecPage(1);
                   }}
-                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700"
+                  className="hidden sm:block rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700"
                 >
                   <option value="all">كل الحسابات</option>
                   {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
@@ -1801,8 +2585,8 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     </option>
                   ))}
                 </select>
-                <span className="text-xs font-extrabold text-emerald-700 tabular-nums bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1">
-                  الإجمالي: {formatOMR(receiptsSummary.filteredTotal)}
+                <span className="text-xs font-extrabold text-emerald-700 tabular-nums bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1 whitespace-nowrap">
+                  {formatOMR(receiptsSummary.filteredTotal)}
                 </span>
               </div>
             </div>
@@ -1814,19 +2598,39 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
               <div className="divide-y divide-slate-100">
                 {pagedReceipts.map((r) => (
                   <div key={r.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
-                      <span className="font-mono font-bold text-emerald-700 shrink-0">{r.receiptCode}</span>
-                      <span className="font-bold text-slate-900 shrink-0">{r.customerName}</span>
-                      <span className="hidden sm:inline text-slate-500 truncate">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
+                      <span className="font-bold text-slate-900 truncate sm:order-2">{r.customerName}</span>
+                      <span className="font-mono text-[11px] sm:text-xs font-bold text-emerald-700 shrink-0 sm:order-1">
+                        {r.receiptCode}
+                        <span className="sm:hidden font-sans font-normal text-slate-400 mr-1.5">
+                          · {formatShortDate(r.createdAt)}
+                        </span>
+                      </span>
+                      <span className="hidden sm:inline sm:order-3 text-slate-500 truncate">
                         · {TREASURY_ACCOUNT_LABELS[r.paymentAccount || 'cash'].ar}
                         {r.referenceInvoiceCode ? ` · مرجع: ${r.referenceInvoiceCode}` : ''}
                         {r.notes ? ` · ${r.notes}` : ''} · {formatShortDate(r.createdAt)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <span className="font-extrabold text-emerald-700 tabular-nums">
                         +{formatOMR(r.amount)}
                       </span>
+                      <button
+                        type="button"
+                        title="طباعة سند القبض (نموذج مختصر)"
+                        onClick={() =>
+                          setPrintableVoucher({
+                            kind: 'receipt',
+                            record: r,
+                            initialShowStamp: recShowStamp,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1.5 sm:py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-700 hover:text-white transition-colors"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">طباعة</span>
+                      </button>
                       {allowDelete && onDeleteReceipt && (
                         confirmDeleteKey === `rec-${r.id}` ? (
                           <span className="inline-flex items-center gap-1">
@@ -1836,14 +2640,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                 setConfirmDeleteKey(null);
                                 onDeleteReceipt(r.id);
                               }}
-                              className="rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-rose-700"
+                              className="rounded-md bg-rose-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-rose-700"
                             >
                               تأكيد
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteKey(null)}
-                              className="rounded-md border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600"
+                              className="rounded-md border border-slate-200 px-1.5 py-1 text-[10px] text-slate-600"
                             >
                               إلغاء
                             </button>
@@ -1853,7 +2657,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                             type="button"
                             title="حذف سند القبض"
                             onClick={() => setConfirmDeleteKey(`rec-${r.id}`)}
-                            className="rounded-lg p-1 text-rose-500 hover:bg-rose-50"
+                            className="rounded-lg p-1.5 sm:p-1 text-rose-500 hover:bg-rose-50"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -1903,29 +2707,39 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
 
       {/* 4. CUSTOMERS, RECEIVABLES & RECEIPTS TAB */}
       {subTab === 'receivables' && canManageAccounting && (
-        <div className="space-y-5">
-          {/* Add Customer + Excel Import */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+        <div className="space-y-3">
+          <div className="rounded-2xl border border-emerald-200/90 border-r-4 border-r-emerald-600 bg-white p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-sm font-bold text-slate-900">
-                دليل العملاء ومديونياتهم (مع استيراد Excel)
+              <h4 className="text-sm font-extrabold text-emerald-950 flex items-center gap-2">
+                <Users className="h-4 w-4 text-emerald-600" />
+                دليل العملاء ومديونياتهم ({customersLedger.length})
               </h4>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {allowAddCustomer && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddCustomerForm((p) => !p)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    عميل جديد
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => downloadExcelTemplate('customers')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  قالب Excel للعملاء
+                  قالب
                 </button>
                 <button
                   type="button"
                   onClick={() => custExcelRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  استيراد عملاء (Excel)
+                  استيراد
                 </button>
                 <input
                   ref={custExcelRef}
@@ -1941,154 +2755,201 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
               </div>
             </div>
 
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!custName.trim()) return;
-                setBusy(true);
-                try {
-                  await onAddCustomerLedger({
-                    name: custName.trim(),
-                    phone: custPhone.trim(),
-                    company: custCompany.trim(),
-                    openingBalance: Number(custOpening) || 0,
-                  });
-                  setCustName('');
-                  setCustPhone('');
-                  setCustCompany('');
-                  setCustOpening('0');
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="grid grid-cols-1 sm:grid-cols-5 gap-2.5"
-            >
-              <input
-                type="text"
-                required
-                placeholder="اسم العميل *"
-                value={custName}
-                onChange={(e) => setCustName(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-              <input
-                type="tel"
-                placeholder="رقم الهاتف"
-                value={custPhone}
-                onChange={(e) => setCustPhone(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-              <input
-                type="text"
-                placeholder="الجهة / الشركة"
-                value={custCompany}
-                onChange={(e) => setCustCompany(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-              <input
-                type="number"
-                step="0.01"
-                placeholder="المديونية الافتتاحية"
-                value={custOpening}
-                onChange={(e) => setCustOpening(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700"
+            {showAddCustomerForm && allowAddCustomer && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!custName.trim()) return;
+                  setBusy(true);
+                  try {
+                    await onAddCustomerLedger({
+                      name: custName.trim(),
+                      phone: custPhone.trim(),
+                      company: custCompany.trim(),
+                      ...(custTaxNumber.trim()
+                        ? { taxNumber: custTaxNumber.trim().slice(0, 40) }
+                        : {}),
+                      openingBalance: Number(custOpening) || 0,
+                    });
+                    setCustName('');
+                    setCustPhone('');
+                    setCustCompany('');
+                    setCustTaxNumber('');
+                    setCustOpening('0');
+                    setShowAddCustomerForm(false);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="grid grid-cols-1 sm:grid-cols-6 gap-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5"
               >
-                + إضافة عميل
-              </button>
-            </form>
+                <input
+                  type="text"
+                  required
+                  placeholder="اسم العميل *"
+                  value={custName}
+                  onChange={(e) => setCustName(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="tel"
+                  placeholder="رقم الهاتف"
+                  value={custPhone}
+                  onChange={(e) => setCustPhone(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="الجهة / الشركة"
+                  value={custCompany}
+                  onChange={(e) => setCustCompany(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  dir="auto"
+                  placeholder="الرقم الضريبي (اختياري)"
+                  value={custTaxNumber}
+                  onChange={(e) => setCustTaxNumber(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="المديونية الافتتاحية"
+                  value={custOpening}
+                  onChange={(e) => setCustOpening(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                >
+                  حفظ العميل
+                </button>
+              </form>
+            )}
+
+            {/* Selection Action Toolbar for Customers */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={selectedCustomerIds.size !== 1}
+                  onClick={() => {
+                    const id = Array.from(selectedCustomerIds)[0];
+                    const found = customerBalances.find((x) => x.ledger.id === id);
+                    if (!found) return;
+                    setQuickRecCustomerId(id);
+                    setQuickRecAmount(found.netDebt > 0 ? String(Number(found.netDebt.toFixed(3))) : '');
+                    setQuickRecRefInvoice('');
+                    setQuickRecNotes('');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-bold text-white hover:bg-emerald-700 disabled:opacity-40"
+                >
+                  <Receipt className="h-3.5 w-3.5" />
+                  سند قبض
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chosen = customerBalances.filter((x) => selectedCustomerIds.has(x.ledger.id));
+                    const target = chosen.length > 0 ? chosen : sortedCustomers;
+                    if (target.length === 0) return onToast('لا يوجد عملاء للتصدير.', 'warning');
+                    exportTableToExcel({
+                      fileName: `customers-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                      sheetName: 'العملاء',
+                      headers: ['الاسم', 'الهاتف', 'الشركة', 'الرقم الضريبي', 'الآجل', 'المقبوضات', 'صافي الرصيد (ر.ع.)'],
+                      rows: target.map((x) => [
+                        x.ledger.name,
+                        x.ledger.phone || '',
+                        x.ledger.company || '',
+                        x.ledger.taxNumber || '',
+                        Number(x.invoiced.toFixed(3)),
+                        Number(x.paidReceipts.toFixed(3)),
+                        Number(x.netDebt.toFixed(3)),
+                      ]),
+                    });
+                    onToast(`تم تصدير ${target.length} عميل إلى Excel`, 'success');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-bold text-emerald-800 hover:bg-emerald-100"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  تصدير Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chosen = customerBalances.filter((x) => selectedCustomerIds.has(x.ledger.id));
+                    const target = chosen.length > 0 ? chosen : pagedCustomers;
+                    const text = target
+                      .map((x, i) => `${i + 1}. ${x.ledger.name} (${x.ledger.phone || '—'}) — الرصيد: ${formatOMR(x.netDebt)}`)
+                      .join('\n');
+                    navigator.clipboard?.writeText(text).then(() => onToast('تم نسخ بيانات العملاء للمشاركة.', 'success'));
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1.5 font-bold text-sky-800 hover:bg-sky-100"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  مشاركة
+                </button>
+                {allowDeleteCustomer && (
+                  <button
+                    type="button"
+                    disabled={selectedCustomerIds.size === 0}
+                    onClick={() => {
+                      const targets = customersLedger.filter((c) => selectedCustomerIds.has(c.id));
+                      void handleSafeDeleteCustomers(targets);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    حذف ({selectedCustomerIds.size})
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                {(
+                  [
+                    { id: 'name', label: 'الاسم' },
+                    { id: 'amount', label: 'المبلغ' },
+                    { id: 'status', label: 'الحالة' },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => toggleCustSort(s.id)}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-semibold ${
+                      custSortBy === s.id
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <ArrowUpDown className="h-3 w-3" />
+                    {s.label}
+                  </button>
+                ))}
+                <select
+                  value={custStatusFilter}
+                  onChange={(e) => {
+                    setCustStatusFilter(e.target.value as 'all' | 'debit' | 'credit' | 'zero');
+                    setCustPage(1);
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+                >
+                  <option value="all">الكل ({customerBalances.length})</option>
+                  <option value="debit">مدين (عليه)</option>
+                  <option value="credit">دائن (له)</option>
+                  <option value="zero">متزن</option>
+                </select>
+              </div>
+            </div>
 
             {customerBalances.length > 0 && (
               <div className="space-y-2">
-                {/* Customers Totals & Balances Summary Strip */}
-                {allowSummaries && (
-                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex items-center justify-between">
-                      <span className="text-slate-600 font-semibold">إجمالي العملاء</span>
-                      <strong className="text-slate-900 tabular-nums">{customersSummary.count}</strong>
-                    </div>
-                    <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 flex items-center justify-between gap-1">
-                      <span className="text-rose-700 font-semibold">مدين (لنا · {customersSummary.debitCount})</span>
-                      <strong className="text-rose-800 tabular-nums">{formatOMR(customersSummary.totalDebit)}</strong>
-                    </div>
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 flex items-center justify-between gap-1">
-                      <span className="text-emerald-700 font-semibold">دائن (لهم · {customersSummary.creditCount})</span>
-                      <strong className="text-emerald-800 tabular-nums">{formatOMR(customersSummary.totalCredit)}</strong>
-                    </div>
-                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 flex items-center justify-between gap-1">
-                      <span className="text-indigo-800 font-semibold">صافي الأرصدة</span>
-                      <strong className="text-indigo-950 tabular-nums">
-                        {customersSummary.netTotal > 0 ? 'لنا ' : customersSummary.netTotal < 0 ? 'لهم ' : ''}
-                        {formatOMR(Math.abs(customersSummary.netTotal))}
-                      </strong>
-                    </div>
-                    <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-3 py-2 flex items-center justify-between gap-1 col-span-2 lg:col-span-1">
-                      <span className="text-teal-800 font-semibold">المقبوضات</span>
-                      <strong className="text-teal-900 tabular-nums">{formatOMR(customersSummary.totalReceiptsAll)}</strong>
-                    </div>
-                  </div>
-                )}
-
-                {/* Compact Sort & Filter Toolbar */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5">
-                  <div className="relative flex-1 min-w-[160px]">
-                    <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-                    <input
-                      type="search"
-                      value={custSearch}
-                      onChange={(e) => {
-                        setCustSearch(e.target.value);
-                        setCustPage(1);
-                      }}
-                      placeholder="بحث ذكي بأي جزء من اسم العميل أو الهاتف..."
-                      className="w-full rounded-lg border border-slate-200 bg-white pr-8 pl-2.5 py-1 text-xs"
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1 text-[11px]">
-                    <span className="text-slate-500 font-semibold ml-1">ترتيب:</span>
-                    {(
-                      [
-                        { id: 'name', label: 'الاسم' },
-                        { id: 'amount', label: 'المبلغ' },
-                        { id: 'status', label: 'الحالة (مدين/دائن)' },
-                      ] as const
-                    ).map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => toggleCustSort(s.id)}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-semibold transition-colors ${
-                          custSortBy === s.id
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <ArrowUpDown className="h-3 w-3" />
-                        {s.label}
-                        {custSortBy === s.id && (custSortDir === 'asc' ? ' ↑' : ' ↓')}
-                      </button>
-                    ))}
-                    <select
-                      value={custStatusFilter}
-                      onChange={(e) => {
-                        setCustStatusFilter(e.target.value as 'all' | 'debit' | 'credit' | 'zero');
-                        setCustPage(1);
-                      }}
-                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
-                    >
-                      <option value="all">الكل ({customerBalances.length})</option>
-                      <option value="debit">مدين (عليه)</option>
-                      <option value="credit">دائن (له)</option>
-                      <option value="zero">متزن (صفر)</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Inline Quick Receipt Voucher linked directly from a customer's debt row */}
+                {/* Inline Quick Receipt Voucher linked directly from a selected customer */}
                 {quickReceiptEntry && (
                   <form
                     onSubmit={async (e) => {
@@ -2120,7 +2981,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                         setBusy(false);
                       }
                     }}
-                    className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/70 p-4 space-y-3 shadow-xs"
+                    className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/70 p-3.5 space-y-2.5 shadow-xs"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-xs">
@@ -2129,28 +2990,18 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                           سند قبض مباشر للعميل: {quickReceiptEntry.ledger.name}
                         </span>
                         <span className="rounded-md bg-white border border-rose-200 px-2 py-0.5 text-[11px] font-bold text-rose-700 tabular-nums">
-                          الرصيد الحالي: {quickReceiptEntry.netDebt > 0 ? 'مدين ' : quickReceiptEntry.netDebt < 0 ? 'دائن ' : ''}
-                          {formatOMR(Math.abs(quickReceiptEntry.netDebt))}
+                          الرصيد الحالي: {formatOMR(Math.abs(quickReceiptEntry.netDebt))}
                         </span>
-                        {(Number(quickRecAmount) || 0) > 0 && (
-                          <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5 text-[11px] font-bold text-indigo-800 tabular-nums">
-                            المتبقي بعد السند:{' '}
-                            {formatOMR(
-                              Math.abs(quickReceiptEntry.netDebt - (Number(quickRecAmount) || 0)),
-                            )}
-                          </span>
-                        )}
                       </div>
                       <button
                         type="button"
                         onClick={() => setQuickRecCustomerId(null)}
-                        aria-label="إغلاق سند القبض السريع"
                         className="rounded-lg border border-emerald-200 bg-white p-1 text-slate-500 hover:text-slate-900"
                       >
                         <X className="h-4 w-4" />
                       </button>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                       <input
                         type="number"
                         step="0.001"
@@ -2159,12 +3010,12 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                         placeholder="المبلغ المقبوض (ر.ع.) *"
                         value={quickRecAmount}
                         onChange={(e) => setQuickRecAmount(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold"
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold"
                       />
                       <select
                         value={quickRecAccount}
                         onChange={(e) => setQuickRecAccount(e.target.value as TreasuryAccount)}
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold"
                       >
                         {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
                           <option key={acc} value={acc}>
@@ -2177,45 +3028,49 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                         placeholder="رقم فاتورة مرجعية (اختياري)"
                         value={quickRecRefInvoice}
                         onChange={(e) => setQuickRecRefInvoice(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
                       />
-                      <input
-                        type="text"
-                        placeholder="ملاحظات سند القبض (اختياري)"
-                        value={quickRecNotes}
-                        onChange={(e) => setQuickRecNotes(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRecCustomerId(quickReceiptEntry.ledger.id);
-                          setRecCustomerName(quickReceiptEntry.ledger.name);
-                          setRecCustomerPhone(quickReceiptEntry.ledger.phone || '');
-                          setRecAmount(quickRecAmount);
-                          setRecSearch(quickReceiptEntry.ledger.name);
-                          setRecPage(1);
-                          setQuickRecCustomerId(null);
-                          setSubTab('receipts');
-                        }}
-                        className="rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-50"
-                      >
-                        عرض كل سندات العميل في شاشة المقبوضات
-                      </button>
                       <button
                         type="submit"
                         disabled={busy}
-                        className="rounded-xl bg-emerald-600 px-5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                        className="rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
                       >
-                        حفظ سند القبض وتحديث المديونية فوراً
+                        حفظ سند القبض
                       </button>
                     </div>
                   </form>
                 )}
 
+                {/* Smart Search directly ABOVE Customer Names */}
+                <div className="relative">
+                  <Search className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-emerald-600" />
+                  <input
+                    type="search"
+                    value={custSearch}
+                    onChange={(e) => {
+                      setCustSearch(e.target.value);
+                      setCustPage(1);
+                    }}
+                    placeholder="بحث ذكي بأي جزء من اسم العميل أو الهاتف أو الشركة..."
+                    className="w-full h-9 rounded-xl border-2 border-emerald-200 bg-white pr-9 pl-3 text-xs font-bold focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
                 <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+                  <div className="px-3 py-1.5 bg-emerald-50/70 flex items-center justify-between text-[11px] font-extrabold text-emerald-950">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pagedCustomers.length > 0 && pagedCustomers.every((x) => selectedCustomerIds.has(x.ledger.id))}
+                        onChange={(e) => {
+                          if (e.target.checked) setSelectedCustomerIds(new Set(pagedCustomers.map((x) => x.ledger.id)));
+                          else setSelectedCustomerIds(new Set());
+                        }}
+                      />
+                      اسم العميل
+                    </label>
+                    <span>الرصيد</span>
+                  </div>
                   {pagedCustomers.length === 0 ? (
                     <div className="p-4 text-center text-xs text-slate-500">لا توجد نتائج مطابقة.</div>
                   ) : (
@@ -2227,12 +3082,36 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                           : netDebt < 0
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                             : 'bg-slate-100 text-slate-600 border-slate-200';
+                      const isChecked = selectedCustomerIds.has(ledger.id);
                       return (
                         <div
                           key={ledger.id}
-                          className="px-3 py-1.5 bg-white hover:bg-slate-50/70 flex items-center justify-between gap-2 text-xs"
+                          onClick={() =>
+                            setSelectedCustomerIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(ledger.id)) next.delete(ledger.id);
+                              else next.add(ledger.id);
+                              return next;
+                            })
+                          }
+                          className={`px-3 py-1.5 cursor-pointer flex items-center justify-between gap-2 text-xs transition-colors ${
+                            isChecked ? 'bg-emerald-50/80' : 'bg-white hover:bg-slate-50/70'
+                          }`}
                         >
                           <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() =>
+                                setSelectedCustomerIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(ledger.id)) next.delete(ledger.id);
+                                  else next.add(ledger.id);
+                                  return next;
+                                })
+                              }
+                            />
                             <span className="font-bold text-slate-900 shrink-0">{ledger.name}</span>
                             <span dir="ltr" className="text-[11px] text-slate-500 shrink-0">
                               {ledger.phone}
@@ -2242,22 +3121,21 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                 · {ledger.company}
                               </span>
                             )}
+                            {ledger.taxNumber && (
+                              <span
+                                dir="ltr"
+                                className="hidden md:inline-block rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-700 shrink-0"
+                              >
+                                VAT: {ledger.taxNumber}
+                              </span>
+                            )}
                             <span className="hidden lg:inline text-slate-500 shrink-0 tabular-nums">
                               · آجل: {formatOMR(invoiced)} · قبض: {formatOMR(paidReceipts)}
                             </span>
                             {receiptCount > 0 && (
-                              <button
-                                type="button"
-                                title="عرض سندات القبض المرتبطة بهذا العميل"
-                                onClick={() => {
-                                  setRecSearch(ledger.name);
-                                  setRecPage(1);
-                                  setSubTab('receipts');
-                                }}
-                                className="hidden md:inline-flex items-center gap-0.5 rounded-md bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[10px] font-bold text-teal-800 hover:bg-teal-100 shrink-0"
-                              >
+                              <span className="hidden md:inline-flex items-center rounded-md bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[10px] font-bold text-teal-800 shrink-0">
                                 {receiptCount} سند
-                              </button>
+                              </span>
                             )}
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -2275,52 +3153,6 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                             >
                               {formatOMR(Math.abs(netDebt))}
                             </span>
-                            <button
-                              type="button"
-                              title="إصدار سند قبض مرتبط مباشرة بهذا العميل"
-                              onClick={() => {
-                                setQuickRecCustomerId(ledger.id);
-                                setQuickRecAmount(netDebt > 0 ? String(Number(netDebt.toFixed(3))) : '');
-                                setQuickRecRefInvoice('');
-                                setQuickRecNotes('');
-                              }}
-                              className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
-                            >
-                              <Receipt className="h-3 w-3" />
-                              سند قبض
-                            </button>
-                            {allowDelete && (
-                              confirmDeleteKey === `cust-${ledger.id}` ? (
-                                <span className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setConfirmDeleteKey(null);
-                                      onDeleteCustomerLedger(ledger.id);
-                                    }}
-                                    className="rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-rose-700"
-                                  >
-                                    تأكيد
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteKey(null)}
-                                    className="rounded-md border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600"
-                                  >
-                                    إلغاء
-                                  </button>
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  title="حذف العميل"
-                                  onClick={() => setConfirmDeleteKey(`cust-${ledger.id}`)}
-                                  className="rounded-lg p-1 text-rose-500 hover:bg-rose-50"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              )
-                            )}
                           </div>
                         </div>
                       );
@@ -2582,6 +3414,11 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
           onConfirmParties={handleConfirmPartyImport}
         />
       )}
+      <VoucherPrintModal
+        voucher={printableVoucher}
+        approvedStaffSignature={approvedStaffSignature}
+        onClose={() => setPrintableVoucher(null)}
+      />
     </div>
   );
 };

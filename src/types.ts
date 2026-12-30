@@ -109,6 +109,8 @@ export interface UserPermissions {
   deleteRecords?: boolean;
 }
 
+export type GranularPermissions = Record<string, boolean>;
+
 export interface UserProfile {
   id: string;
   uid: string;
@@ -118,8 +120,10 @@ export interface UserProfile {
   phone: string;
   role: UserRole;
   permissions: UserPermissions;
+  granularPermissions?: GranularPermissions;
   approvedSignature?: string;
   maxDiscountPercent?: number;
+  maxDiscountAmount?: number;
   allowedDiscountCustomer?: string;
   maxPrintCount?: number;
   active: boolean;
@@ -135,8 +139,10 @@ export interface StaffInvite {
   phone: string;
   role: UserRole;
   permissions: UserPermissions;
+  granularPermissions?: GranularPermissions;
   approvedSignature?: string;
   maxDiscountPercent?: number;
+  maxDiscountAmount?: number;
   allowedDiscountCustomer?: string;
   maxPrintCount?: number;
   active: boolean;
@@ -180,6 +186,7 @@ export interface Product {
   price: number;
   costPrice?: number;
   stockQty: number;
+  isService?: boolean;
   status: ProductStatus;
   warranty: string;
   specs: string;
@@ -235,6 +242,7 @@ export interface MaintenanceTicket {
   customerName: string;
   customerPhone: string;
   serviceMode: ServiceMode;
+  source?: 'online' | 'admin';
   deviceType: string;
   deviceBrand: string;
   issueSummary: string;
@@ -287,6 +295,7 @@ export interface Invoice {
   quotationCode?: string;
   customerName: string;
   customerPhone: string;
+  customerTaxNumber?: string;
   items: InvoiceItem[];
   subtotal: number;
   discount: number;
@@ -351,6 +360,7 @@ export interface Supplier {
   name: string;
   phone: string;
   company?: string;
+  taxNumber?: string;
   email?: string;
   address?: string;
   openingBalance: number;
@@ -364,6 +374,7 @@ export interface CustomerLedger {
   name: string;
   phone: string;
   company?: string;
+  taxNumber?: string;
   email?: string;
   address?: string;
   openingBalance: number;
@@ -374,9 +385,13 @@ export interface CustomerLedger {
 
 export interface PurchaseItem {
   productId?: string;
+  sku?: string;
   name: string;
+  unit?: string;
   qty: number;
   unitCost: number;
+  discount?: number;
+  taxPercent?: number;
 }
 
 export interface PurchaseRecord {
@@ -386,6 +401,9 @@ export interface PurchaseRecord {
   supplierName: string;
   supplierPhone?: string;
   items: PurchaseItem[];
+  subtotal?: number;
+  taxPercent?: number;
+  taxAmount?: number;
   totalAmount: number;
   paidAmount: number;
   paymentAccount: TreasuryAccount;
@@ -393,14 +411,19 @@ export interface PurchaseRecord {
   createdBy: string;
   createdByName: string;
   createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export interface ExpenseRecord {
   id: string;
+  voucherCode?: string;
   category: string;
   title: string;
   amount: number;
   paymentAccount: TreasuryAccount;
+  supplierId?: string;
+  supplierName?: string;
+  isSupplierPayment?: boolean;
   notes?: string;
   createdBy: string;
   createdByName: string;
@@ -475,6 +498,21 @@ export interface DailyActivityLog {
   actorName: string;
   summary: string;
   createdAt?: Timestamp | null;
+}
+
+export interface ShortageItem {
+  id: string;
+  name: string;
+  productId?: string;
+  qty: number;
+  priority: 'urgent' | 'normal';
+  supplierName?: string;
+  notes?: string;
+  status: 'open' | 'ordered' | 'done';
+  createdBy: string;
+  createdByName: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export type AppView = 'home' | 'store' | 'maintenance' | 'tracking' | 'admin';
@@ -692,14 +730,39 @@ export function formatOMR(amount: number): string {
 }
 
 export function formatShortDate(ts?: Timestamp | null): string {
-  if (!ts) return 'الآن';
-  const date = ts.toDate();
+  const date = ts && typeof ts.toDate === 'function' ? ts.toDate() : new Date();
   return date.toLocaleDateString('ar-OM-u-nu-latn', {
     day: 'numeric',
     month: 'short',
+    year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+export function formatCalendarDate(ts?: Timestamp | null): string {
+  const date = ts && typeof ts.toDate === 'function' ? ts.toDate() : new Date();
+  return date.toLocaleDateString('ar-OM-u-nu-latn', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+}
+
+const SERVICE_KEYWORDS_REGEX =
+  /service|install|repair|maintenance|setup|format|خدمة|خدمه|خدمات|تركيب|صيانة|صيانه|تمديد|برمجة|برمجه|فورمات|فحص|أجور|اجور/i;
+
+export function isServiceProduct(item?: {
+  isService?: boolean;
+  category?: string;
+  name?: string;
+  description?: string;
+} | null): boolean {
+  if (!item) return false;
+  if (item.isService === true) return true;
+  if (item.category === 'service' || item.category === 'services') return true;
+  const text = `${item.name || ''} ${item.description || ''}`;
+  return SERVICE_KEYWORDS_REGEX.test(text);
 }
 
 export function getTodayDayKey(): string {
@@ -711,7 +774,7 @@ export function getTodayDayKey(): string {
 }
 
 export function generateCode(
-  prefix: 'ORD' | 'MTC' | 'INV' | 'QUO' | 'PUR' | 'REC' | 'RET',
+  prefix: 'ORD' | 'MTC' | 'INV' | 'QUO' | 'PUR' | 'REC' | 'RET' | 'SRET' | 'PRET' | 'PAY',
 ): string {
   const num = Math.floor(100000 + Math.random() * 899999);
   return `${prefix}-${num}`;

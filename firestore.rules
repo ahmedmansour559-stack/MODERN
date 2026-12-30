@@ -43,8 +43,15 @@ service cloud.firestore {
         );
     }
 
+    function isPhoneCustomerDomain() {
+      return isSignedIn()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.lower().matches('^phone_[0-9]{7,15}@customer\\.mtc-salalah\\.com$');
+    }
+
     function isVerifiedUser() {
-      return isVerifiedEmailOrInternal() || isProvisionedActiveStaff();
+      return isVerifiedEmailOrInternal() || isProvisionedActiveStaff() || isPhoneCustomerDomain();
     }
 
     function isOwnerAdmin() {
@@ -213,11 +220,15 @@ service cloud.firestore {
         && (!('deleteRecords' in perms) || perms.deleteRecords == false);
     }
 
+    function isValidGranularPermissions(gp) {
+      return gp is map && gp.size() <= 140;
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'phone', 'role', 'permissions', 'active', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'uid', 'email', 'username', 'displayName', 'phone', 'role', 'permissions',
-          'approvedSignature', 'maxDiscountPercent', 'allowedDiscountCustomer', 'maxPrintCount',
+          'uid', 'email', 'username', 'displayName', 'phone', 'role', 'permissions', 'granularPermissions',
+          'approvedSignature', 'maxDiscountPercent', 'maxDiscountAmount', 'allowedDiscountCustomer', 'maxPrintCount',
           'active', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
@@ -227,8 +238,10 @@ service cloud.firestore {
         && data.phone is string && data.phone.size() <= 24
         && data.role in ['customer', 'technician', 'sales', 'manager', 'admin']
         && isValidPermissions(data.permissions)
+        && (!('granularPermissions' in data) || isValidGranularPermissions(data.granularPermissions))
         && (!('approvedSignature' in data) || isValidSignatureUrl(data.approvedSignature))
         && (!('maxDiscountPercent' in data) || (data.maxDiscountPercent is number && data.maxDiscountPercent >= 0 && data.maxDiscountPercent <= 100))
+        && (!('maxDiscountAmount' in data) || (data.maxDiscountAmount is number && data.maxDiscountAmount >= 0 && data.maxDiscountAmount <= 50000))
         && (!('allowedDiscountCustomer' in data) || (data.allowedDiscountCustomer is string && data.allowedDiscountCustomer.size() <= 100))
         && (!('maxPrintCount' in data) || (data.maxPrintCount is number && data.maxPrintCount >= 0 && data.maxPrintCount <= 999))
         && data.active is bool
@@ -239,8 +252,8 @@ service cloud.firestore {
     function isValidStaffInvite(data) {
       return data.keys().hasAll(['email', 'displayName', 'phone', 'role', 'permissions', 'active', 'invitedBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'email', 'username', 'displayName', 'phone', 'role', 'permissions',
-          'approvedSignature', 'maxDiscountPercent', 'allowedDiscountCustomer', 'maxPrintCount',
+          'email', 'username', 'displayName', 'phone', 'role', 'permissions', 'granularPermissions',
+          'approvedSignature', 'maxDiscountPercent', 'maxDiscountAmount', 'allowedDiscountCustomer', 'maxPrintCount',
           'active', 'invitedBy', 'createdAt', 'updatedAt'
         ])
         && isValidEmailKey(data.email)
@@ -249,8 +262,10 @@ service cloud.firestore {
         && data.phone is string && data.phone.size() <= 24
         && data.role in ['customer', 'technician', 'sales', 'manager', 'admin']
         && isValidPermissions(data.permissions)
+        && (!('granularPermissions' in data) || isValidGranularPermissions(data.granularPermissions))
         && (!('approvedSignature' in data) || isValidSignatureUrl(data.approvedSignature))
         && (!('maxDiscountPercent' in data) || (data.maxDiscountPercent is number && data.maxDiscountPercent >= 0 && data.maxDiscountPercent <= 100))
+        && (!('maxDiscountAmount' in data) || (data.maxDiscountAmount is number && data.maxDiscountAmount >= 0 && data.maxDiscountAmount <= 50000))
         && (!('allowedDiscountCustomer' in data) || (data.allowedDiscountCustomer is string && data.allowedDiscountCustomer.size() <= 100))
         && (!('maxPrintCount' in data) || (data.maxPrintCount is number && data.maxPrintCount >= 0 && data.maxPrintCount <= 999))
         && data.active is bool
@@ -314,7 +329,7 @@ service cloud.firestore {
           'warranty', 'specs', 'imageUrl', 'featured', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'name', 'category', 'brand', 'price', 'costPrice', 'stockQty', 'status',
+          'name', 'category', 'brand', 'price', 'costPrice', 'stockQty', 'isService', 'status',
           'warranty', 'specs', 'imageUrl', 'featured', 'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
@@ -323,6 +338,7 @@ service cloud.firestore {
         && data.price is number && data.price >= 0 && data.price <= 50000
         && (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 50000))
         && data.stockQty is int && data.stockQty >= 0 && data.stockQty <= 9999
+        && (!('isService' in data) || data.isService is bool)
         && data.status in ['in_stock', 'low_stock', 'out_of_stock']
         && data.warranty is string && data.warranty.size() >= 1 && data.warranty.size() <= 80
         && data.specs is string && data.specs.size() >= 2 && data.specs.size() <= 400
@@ -391,7 +407,7 @@ service cloud.firestore {
           'preferredSlot', 'status', 'quoteAmount', 'quoteNote', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ticketCode', 'ownerId', 'customerName', 'customerPhone', 'serviceMode',
+          'ticketCode', 'ownerId', 'customerName', 'customerPhone', 'serviceMode', 'source',
           'deviceType', 'deviceBrand', 'issueSummary', 'area', 'address',
           'preferredSlot', 'status', 'quoteAmount', 'quoteNote',
           'assignedTechId', 'assignedTechName', 'partsUsed',
@@ -404,9 +420,10 @@ service cloud.firestore {
         && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
         && data.customerPhone is string && data.customerPhone.size() <= 24
         && data.serviceMode in ['in_shop', 'on_site']
+        && (!('source' in data) || data.source in ['online', 'admin'])
         && data.deviceType is string && data.deviceType.size() >= 2 && data.deviceType.size() <= 80
         && data.deviceBrand is string && data.deviceBrand.size() >= 1 && data.deviceBrand.size() <= 80
-        && data.issueSummary is string && data.issueSummary.size() >= 4 && data.issueSummary.size() <= 1000
+        && data.issueSummary is string && data.issueSummary.size() >= 2 && data.issueSummary.size() <= 1000
         && data.area is string && data.area.size() <= 120
         && data.address is string && data.address.size() <= 250
         && data.preferredSlot is string && data.preferredSlot.size() <= 100
@@ -455,7 +472,7 @@ service cloud.firestore {
           'paymentMethod', 'status', 'notes', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'invoiceCode', 'linkedType', 'linkedId', 'linkedCode', 'quotationCode', 'customerName', 'customerPhone',
+          'invoiceCode', 'linkedType', 'linkedId', 'linkedCode', 'quotationCode', 'customerName', 'customerPhone', 'customerTaxNumber',
           'items', 'subtotal', 'discount', 'taxPercent', 'taxAmount', 'totalAmount', 'costTotal',
           'paymentMethod', 'paymentAccount', 'status', 'templateId', 'warrantyPeriod', 'notes',
           'printCount', 'lastPrintedBy', 'lastPrintedAt',
@@ -470,6 +487,7 @@ service cloud.firestore {
         && (!('quotationCode' in data) || (data.quotationCode is string && data.quotationCode.size() <= 24))
         && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
         && data.customerPhone is string && data.customerPhone.size() <= 24
+        && (!('customerTaxNumber' in data) || (data.customerTaxNumber is string && data.customerTaxNumber.size() <= 40))
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 30
         && isValidInvoiceItem(data.items[0])
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000
@@ -543,10 +561,11 @@ service cloud.firestore {
 
     function isValidParty(data) {
       return data.keys().hasAll(['name', 'phone', 'openingBalance', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'phone', 'company', 'email', 'address', 'notes', 'openingBalance', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'phone', 'company', 'taxNumber', 'email', 'address', 'notes', 'openingBalance', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
         && data.phone is string && data.phone.size() <= 24
         && (!('company' in data) || (data.company is string && data.company.size() <= 120))
+        && (!('taxNumber' in data) || (data.taxNumber is string && data.taxNumber.size() <= 40))
         && (!('email' in data) || (data.email is string && data.email.size() <= 160))
         && (!('address' in data) || (data.address is string && data.address.size() <= 240))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
@@ -561,30 +580,43 @@ service cloud.firestore {
           'paidAmount', 'paymentAccount', 'createdBy', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'purchaseCode', 'supplierId', 'supplierName', 'supplierPhone', 'items', 'totalAmount',
-          'paidAmount', 'paymentAccount', 'notes', 'createdBy', 'createdByName', 'createdAt'
+          'purchaseCode', 'supplierId', 'supplierName', 'supplierPhone', 'items',
+          'subtotal', 'taxPercent', 'taxAmount', 'totalAmount',
+          'paidAmount', 'paymentAccount', 'notes', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
         ])
         && data.purchaseCode is string && data.purchaseCode.size() >= 3 && data.purchaseCode.size() <= 24
         && (!('supplierId' in data) || (data.supplierId is string && data.supplierId.size() <= 128))
         && data.supplierName is string && data.supplierName.size() >= 2 && data.supplierName.size() <= 100
         && (!('supplierPhone' in data) || (data.supplierPhone is string && data.supplierPhone.size() <= 24))
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 40
+        && (!('subtotal' in data) || (data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000))
+        && (!('taxPercent' in data) || (data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 50))
+        && (!('taxAmount' in data) || (data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 250000))
         && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 500000
         && data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 500000
         && data.paymentAccount in ['cash', 'bank_muscat', 'oman_arab_bank']
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
         && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
-        && data.createdAt is timestamp;
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidExpense(data) {
       return data.keys().hasAll(['title', 'category', 'amount', 'paymentAccount', 'createdBy', 'createdByName', 'createdAt'])
-        && data.keys().hasOnly(['title', 'category', 'amount', 'paymentAccount', 'notes', 'createdBy', 'createdByName', 'createdAt'])
+        && data.keys().hasOnly([
+          'voucherCode', 'title', 'category', 'amount', 'paymentAccount',
+          'supplierId', 'supplierName', 'isSupplierPayment',
+          'notes', 'createdBy', 'createdByName', 'createdAt'
+        ])
+        && (!('voucherCode' in data) || (data.voucherCode is string && data.voucherCode.size() <= 24))
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
         && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
         && data.amount is number && data.amount > 0 && data.amount <= 500000
         && data.paymentAccount in ['cash', 'bank_muscat', 'oman_arab_bank']
+        && (!('supplierId' in data) || (data.supplierId is string && data.supplierId.size() <= 128))
+        && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 100))
+        && (!('isSupplierPayment' in data) || data.isSupplierPayment is bool)
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
@@ -716,8 +748,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (canManageUsers() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'username', 'role', 'permissions', 'active', 'displayName', 'phone',
-            'approvedSignature', 'maxDiscountPercent', 'allowedDiscountCustomer', 'maxPrintCount',
+            'username', 'role', 'permissions', 'granularPermissions', 'active', 'displayName', 'phone',
+            'approvedSignature', 'maxDiscountPercent', 'maxDiscountAmount', 'allowedDiscountCustomer', 'maxPrintCount',
             'updatedAt'
           ])) ||
           (
@@ -734,8 +766,8 @@ service cloud.firestore {
             && incoming().permissions == myInvite().permissions
             && incoming().active == myInvite().active
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'username', 'displayName', 'phone', 'role', 'permissions', 'active',
-              'approvedSignature', 'maxDiscountPercent', 'allowedDiscountCustomer', 'maxPrintCount',
+              'username', 'displayName', 'phone', 'role', 'permissions', 'granularPermissions', 'active',
+              'approvedSignature', 'maxDiscountPercent', 'maxDiscountAmount', 'allowedDiscountCustomer', 'maxPrintCount',
               'updatedAt'
             ])
           )
@@ -767,8 +799,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'username', 'displayName', 'phone', 'role', 'permissions',
-          'approvedSignature', 'maxDiscountPercent', 'allowedDiscountCustomer', 'maxPrintCount',
+          'username', 'displayName', 'phone', 'role', 'permissions', 'granularPermissions',
+          'approvedSignature', 'maxDiscountPercent', 'maxDiscountAmount', 'allowedDiscountCustomer', 'maxPrintCount',
           'active', 'updatedAt'
         ]);
       allow delete: if isValidEmailKey(emailKey) && canManageUsers();
@@ -843,12 +875,12 @@ service cloud.firestore {
       allow list: if true;
       allow create: if isValidId(productId)
         && isValidProduct(incoming())
-        && canManageProducts();
+        && (canManageProducts() || canManageSuppliers() || canManageInvoices() || canManageAccounting());
       allow update: if isValidId(productId)
         && isValidProduct(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'category', 'brand', 'price', 'costPrice', 'stockQty', 'status',
+          'name', 'category', 'brand', 'price', 'costPrice', 'stockQty', 'isService', 'status',
           'warranty', 'specs', 'imageUrl', 'featured', 'updatedAt'
         ])
         && (canManageProducts() || canManageAccounting() || canManageMaintenance() || canManageInvoices() || canManageSuppliers());
@@ -865,7 +897,7 @@ service cloud.firestore {
         && isVerifiedUser()
         && isValidOrder(incoming())
         && (
-          isOwnerAdmin() || (
+          isOwnerAdmin() || canManageOrders() || (
             incoming().ownerId == request.auth.uid
             && incoming().status == 'new'
             && incoming().createdAt == request.time
@@ -927,11 +959,12 @@ service cloud.firestore {
         && isVerifiedUser()
         && isValidTicket(incoming())
         && (
-          isOwnerAdmin() || (
+          isOwnerAdmin() || canManageMaintenance() || (
             incoming().ownerId == request.auth.uid
             && incoming().status == 'received'
             && incoming().quoteAmount == 0
             && incoming().quoteNote == ''
+            && (!('source' in incoming()) || incoming().source == 'online')
             && (!('assignedTechId' in incoming()) || incoming().assignedTechId == '')
             && (!('assignedTechName' in incoming()) || incoming().assignedTechName == '')
             && !('customerSignature' in incoming())
@@ -952,7 +985,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           (canManageMaintenance() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'quoteAmount', 'quoteNote', 'preferredSlot',
+            'status', 'quoteAmount', 'quoteNote', 'preferredSlot', 'source',
+            'customerName', 'customerPhone', 'deviceType', 'deviceBrand', 'issueSummary',
             'assignedTechId', 'assignedTechName', 'partsUsed',
             'customerSignature', 'customerSignedName', 'customerApprovedAt',
             'staffSignature', 'staffSignedName', 'staffSignedAt',
@@ -970,7 +1004,8 @@ service cloud.firestore {
               'status', 'customerSignature', 'customerSignedName', 'customerApprovedAt', 'updatedAt'
             ])
             && (
-              !('customerSignature' in incoming())
+              !('customerSignature' in incoming().diff(existing()).affectedKeys())
+              || incoming().customerSignature == ''
               || (
                 incoming().customerSignature.size() >= 30
                 && 'customerSignedName' in incoming()
@@ -982,7 +1017,7 @@ service cloud.firestore {
           ) ||
           (
             existing().ownerId == request.auth.uid
-            && existing().status in ['received', 'quoted']
+            && existing().status in ['received', 'diagnosing', 'quoted']
             && incoming().status == 'cancelled'
             && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
@@ -1019,10 +1054,10 @@ service cloud.firestore {
 
     // Invoices
     match /invoices/{invoiceId} {
-      allow get: if isValidId(invoiceId) && (canManageInvoices() || canReadReports());
-      allow list: if canManageInvoices() || canReadReports();
+      allow get: if isValidId(invoiceId) && (canManageInvoices() || canManageOrders() || canReadReports());
+      allow list: if canManageInvoices() || canManageOrders() || canReadReports();
       allow create: if isValidId(invoiceId)
-        && canManageInvoices()
+        && (canManageInvoices() || canManageOrders())
         && isValidInvoice(incoming())
         && (isOwnerAdmin() || incoming().createdBy == request.auth.uid);
       allow update: if isValidId(invoiceId)
@@ -1032,7 +1067,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'linkedType', 'linkedId', 'linkedCode', 'customerName', 'customerPhone',
+          'linkedType', 'linkedId', 'linkedCode', 'customerName', 'customerPhone', 'customerTaxNumber',
           'items', 'subtotal', 'discount', 'taxPercent', 'taxAmount', 'totalAmount', 'costTotal',
           'paymentMethod', 'paymentAccount', 'status', 'templateId', 'warrantyPeriod', 'notes',
           'printCount', 'lastPrintedBy', 'lastPrintedAt',
@@ -1104,13 +1139,13 @@ service cloud.firestore {
       allow delete: if isValidId(receiptId) && (isAdmin() || (canManageAccounting() && canDeleteRecords()));
     }
 
-    // Sales & Purchase Returns (Accounting / Owner; read-only for Reports)
+    // Sales & Purchase Returns (Invoices / Suppliers / Accounting / Owner; read-only for Reports)
     match /returns_ledger/{returnId} {
-      allow get: if isValidId(returnId) && (canManageAccounting() || canReadReports());
-      allow list: if canManageAccounting() || canReadReports();
-      allow create: if isValidId(returnId) && canManageAccounting() && isValidReturn(incoming());
-      allow update: if isValidId(returnId) && canManageAccounting() && isValidReturn(incoming());
-      allow delete: if isValidId(returnId) && (isAdmin() || (canManageAccounting() && canDeleteRecords()));
+      allow get: if isValidId(returnId) && (canManageAccounting() || canManageInvoices() || canManageSuppliers() || canReadReports());
+      allow list: if canManageAccounting() || canManageInvoices() || canManageSuppliers() || canReadReports();
+      allow create: if isValidId(returnId) && (canManageAccounting() || canManageInvoices() || canManageSuppliers()) && isValidReturn(incoming());
+      allow update: if isValidId(returnId) && (canManageAccounting() || canManageInvoices() || canManageSuppliers()) && isValidReturn(incoming());
+      allow delete: if isValidId(returnId) && (isAdmin() || ((canManageAccounting() || canManageInvoices() || canManageSuppliers()) && canDeleteRecords()));
     }
 
     // Treasury & Bank Transfers (Accounting / Owner; read-only for Reports)
@@ -1167,6 +1202,44 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(catId) && (isAdmin() || canManageProducts());
+    }
+
+    function isValidShortage(data) {
+      return data.keys().hasAll(['name', 'qty', 'priority', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'productId', 'qty', 'priority', 'supplierName', 'notes', 'status',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && (!('productId' in data) || (data.productId is string && data.productId.size() <= 128))
+        && data.qty is number && data.qty > 0 && data.qty <= 99999
+        && data.priority in ['urgent', 'normal']
+        && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 100))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && data.status in ['open', 'ordered', 'done']
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 && data.createdBy.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Manual Inventory Shortages (Staff only)
+    match /shortages/{shortageId} {
+      allow get: if isValidId(shortageId) && (isAdmin() || isActiveVerifiedStaff());
+      allow list: if isAdmin() || isActiveVerifiedStaff();
+      allow create: if isValidId(shortageId)
+        && (isAdmin() || isActiveVerifiedStaff())
+        && isValidShortage(incoming())
+        && (isOwnerAdmin() || incoming().createdBy == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(shortageId)
+        && (isAdmin() || isActiveVerifiedStaff())
+        && isValidShortage(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(shortageId) && (isAdmin() || isActiveVerifiedStaff());
     }
   }
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   FileDown,
+  FileSpreadsheet,
   Loader2,
   MessageCircle,
   Palette,
@@ -11,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
+import { exportSalesInvoiceToExcel } from '../lib/invoiceExcelExport';
 import { sharePdfToWhatsApp } from '../lib/pdfShare';
 import {
   formatOMR,
@@ -31,7 +33,7 @@ import {
   MtcCircuitLogo,
   StationeryFooterBar,
 } from './DocumentStationery';
-import { SignatureImage } from './SignatureImage';
+import { ElectronicSignatureGraphic, SignatureImage } from './SignatureImage';
 import { SignaturePadBox, type SignaturePayload } from './SignaturePadBox';
 
 export const INVOICE_WARRANTY_CLAUSE =
@@ -125,6 +127,8 @@ export function buildInvoiceFromTicket(
 
 interface InvoicePreviewModalProps {
   invoice: Invoice | null;
+  documentKind?: 'sales' | 'purchase';
+  paidAmountOverride?: number;
   linkedTicket?: MaintenanceTicket;
   viewerRole?: 'admin' | 'customer';
   actorName?: string;
@@ -143,6 +147,8 @@ interface InvoicePreviewModalProps {
 
 export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   invoice,
+  documentKind = 'sales',
+  paidAmountOverride,
   linkedTicket,
   viewerRole = 'admin',
   actorName = 'إدارة المركز',
@@ -158,6 +164,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   onToast,
   onClose,
 }) => {
+  const isPurchaseDoc = documentKind === 'purchase';
   const [showSignPad, setShowSignPad] = useState(false);
   const [signerName, setSignerName] = useState('');
   const [savingSign, setSavingSign] = useState(false);
@@ -166,6 +173,10 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   const [savingCustomerSign, setSavingCustomerSign] = useState(false);
   const [sharingPdf, setSharingPdf] = useState(false);
   const [templateId, setTemplateId] = useState<InvoiceTemplateId>('classic_blue');
+  const [showStamp, setShowStamp] = useState(true);
+  const [showElectronicSignature, setShowElectronicSignature] = useState(true);
+  const [customerVatOverride, setCustomerVatOverride] = useState('');
+  const [mobileOptionsOpen, setMobileOptionsOpen] = useState(false);
   const [localStaffSig, setLocalStaffSig] = useState<{
     signatureDataUrl: string;
     signedName: string;
@@ -182,6 +193,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     setLocalStaffSig(null);
     setLocalCustomerSig(null);
     setTemplateId(invoice.templateId || 'classic_blue');
+    setCustomerVatOverride(invoice.customerTaxNumber || '');
     setSignerName(
       invoice.staffSignedName ||
         linkedTicket?.assignedTechName ||
@@ -191,7 +203,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     setCustomerSignerName(
       invoice.customerSignedName || linkedTicket?.customerSignedName || invoice.customerName || '',
     );
-  }, [invoice?.id, linkedTicket?.assignedTechName, actorName]);
+  }, [invoice?.id, invoice?.customerTaxNumber, linkedTicket?.assignedTechName, actorName]);
 
   useEffect(() => {
     if (!invoice) return;
@@ -231,17 +243,19 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     linkedTicket?.customerSignedName ||
     invoice.customerName;
 
-  const referenceLabel = invoice.linkedCode
-    ? `${
-        invoice.linkedType === 'maintenance'
-          ? 'تذكرة صيانة'
-          : invoice.linkedType === 'quotation'
-            ? 'عرض سعر'
-            : 'طلب شراء'
-      } · ${invoice.linkedCode}`
-    : invoice.quotationCode
-      ? `عرض سعر · ${invoice.quotationCode}`
-      : 'بيع مباشر / Direct Sale';
+  const referenceLabel = isPurchaseDoc
+    ? 'مشتريات مخزنية / Purchase'
+    : invoice.linkedCode
+      ? `${
+          invoice.linkedType === 'maintenance'
+            ? 'تذكرة صيانة'
+            : invoice.linkedType === 'quotation'
+              ? 'عرض سعر'
+              : 'طلب شراء'
+        } · ${invoice.linkedCode}`
+      : invoice.quotationCode
+        ? `عرض سعر · ${invoice.quotationCode}`
+        : 'بيع مباشر / Direct Sale';
 
   const accountLabel = invoice.paymentAccount
     ? TREASURY_ACCOUNT_LABELS[invoice.paymentAccount]?.ar
@@ -249,8 +263,13 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
 
   const taxRate = Math.max(0, Number(invoice.taxPercent) || 0);
   const amountInWordsAr = amountToArabicOMR(invoice.totalAmount);
-  const paidAmountDisplay = invoice.status === 'paid' ? invoice.totalAmount : 0;
-  const creditAmountDisplay = invoice.status === 'paid' ? 0 : invoice.totalAmount;
+  const paidAmountDisplay =
+    typeof paidAmountOverride === 'number'
+      ? Math.max(0, paidAmountOverride)
+      : invoice.status === 'paid'
+        ? invoice.totalAmount
+        : 0;
+  const creditAmountDisplay = Math.max(0, Number((invoice.totalAmount - paidAmountDisplay).toFixed(3)));
 
   const printCount = invoice.printCount || 0;
   const printLimitReached =
@@ -376,20 +395,22 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
 
           {/* Left / Clean Bold Invoice Title */}
           <div className="text-center shrink-0 pt-2 px-4">
-            <p className="text-[22px] font-black text-[#123A63] leading-tight">فاتورة بيع</p>
+            <p className="text-[22px] font-black text-[#123A63] leading-tight">
+              {isPurchaseDoc ? 'فاتورة مشتريات' : 'فاتورة بيع'}
+            </p>
             <p
               dir="ltr"
               className="mt-1 text-[17px] font-extrabold tracking-[0.16em] text-[#123A63] uppercase"
             >
-              INVOICE
+              {isPurchaseDoc ? 'PURCHASE INVOICE' : 'INVOICE'}
             </p>
             <div className="mx-auto mt-2 h-[2.5px] w-20 bg-gradient-to-l from-[#0E4B8A] to-[#991B1B]" />
           </div>
         </div>
 
-        {/* Structured Two-Column Metadata Grid (matching user's exact fields: Date, Customer, INV. No., Payment, VAT No., Bank AC.) */}
+        {/* Structured Two-Column Metadata Grid (matching user's exact fields: Date, Customer/Supplier, INV. No., Payment, VAT No., Bank AC.) */}
         <div className="grid grid-cols-12 gap-6 pt-1 text-xs">
-          {/* Customer & Date Side */}
+          {/* Customer / Supplier & Date Side */}
           <div className="col-span-6 space-y-1.5">
             <div className="grid grid-cols-12 items-center gap-2">
               <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
@@ -401,7 +422,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
             </div>
             <div className="grid grid-cols-12 items-center gap-2">
               <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
-                Customer / العميل
+                {isPurchaseDoc ? 'Supplier / المورد' : 'Customer / العميل'}
               </span>
               <span className="col-span-8 text-[14px] font-black text-[#0E4B8A]">
                 {invoice.customerName}
@@ -415,6 +436,16 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                 {invoice.customerPhone}
               </span>
             </div>
+            {(!isPurchaseDoc || Boolean(customerVatOverride.trim())) && (
+              <div className="grid grid-cols-12 items-center gap-2">
+                <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
+                  الرقم الضريبي للعميل / Client VAT
+                </span>
+                <span dir="ltr" className="col-span-8 font-mono font-bold text-slate-800 text-right tabular-nums">
+                  {customerVatOverride.trim() || '—'}
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-12 items-center gap-2">
               <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
                 Ref / المرجع
@@ -589,14 +620,16 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
           {/* Customer's Approval Signature */}
           <div className="space-y-1.5">
             <p className="font-bold text-slate-800">
-              توقيع العميل بالموافقة / Customer&apos;s signature
+              {isPurchaseDoc
+                ? "توقيع المورد / Supplier's signature"
+                : "توقيع العميل بالموافقة / Customer's signature"}
             </p>
             {effectiveCustomerSignature ? (
               <div className="space-y-1">
                 <div className="min-h-[68px] border-b border-slate-400 px-2 py-1 flex items-end justify-start max-w-[230px]">
                   <SignatureImage
                     src={effectiveCustomerSignature}
-                    alt={`توقيع العميل ${effectiveCustomerSignedName}`}
+                    alt={`توقيع ${effectiveCustomerSignedName}`}
                     className="block h-16 w-auto max-w-full object-contain"
                   />
                 </div>
@@ -618,30 +651,26 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
             )}
           </div>
 
-          {/* Seller's Signature + Official Circular Stamp ALWAYS Side-by-Side */}
+          {/* Seller's Signature + Optional Official Circular Stamp */}
           <div className="flex items-end justify-end gap-4">
-            <CompanyStamp size="md" />
+            {showStamp && <CompanyStamp size="md" />}
             <div className="text-end space-y-1.5 min-w-[165px]">
               <p className="font-bold text-slate-800">
-                توقيع البائع / Seller&apos;s signature
+                {isPurchaseDoc
+                  ? "توقيع المستلم / Receiver's signature"
+                  : "توقيع البائع / Seller's signature"}
               </p>
-              {effectiveStaffSignature ? (
-                <div className="space-y-1">
-                  <div className="min-h-[68px] border-b border-slate-400 px-2 py-1 flex items-end justify-end">
-                    <SignatureImage
-                      src={effectiveStaffSignature}
-                      alt={`توقيع الفني ${effectiveStaffSignedName}`}
-                      className="block h-16 w-auto max-w-full object-contain"
-                    />
-                  </div>
-                  <p className="text-[11px] font-bold text-slate-900">
-                    {effectiveStaffSignedName}
-                  </p>
-                  <p className="text-[10px] text-indigo-700 font-semibold">
-                    توقيع إلكتروني معتمد
-                    {effectiveStaffSignedAt ? ` · ${formatShortDate(effectiveStaffSignedAt)}` : ''}
-                  </p>
-                </div>
+              {showElectronicSignature ? (
+                <ElectronicSignatureGraphic
+                  src={effectiveStaffSignature}
+                  signerName={effectiveStaffSignedName}
+                  subtitle={
+                    effectiveStaffSignedAt
+                      ? `توقيع إلكتروني معتمد · ${formatShortDate(effectiveStaffSignedAt)}`
+                      : 'توقيع إلكتروني معتمد'
+                  }
+                  align="end"
+                />
               ) : (
                 <div className="pt-12">
                   <div className="mr-auto w-44 border-b border-slate-400" />
@@ -706,10 +735,10 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
             <div className={`pt-3 border-t ${spec.headerRule} flex items-center justify-between gap-4`}>
               <div className="flex items-center gap-3">
                 <span className={`text-sm font-black tracking-wide ${spec.headerText}`}>
-                  فاتورة مبيعات وصيانة رسمية
+                  {isPurchaseDoc ? 'فاتورة مشتريات رسمية' : 'فاتورة مبيعات وصيانة رسمية'}
                 </span>
                 <span className={`text-[11px] font-semibold tracking-widest uppercase opacity-75 ${spec.headerSubText}`}>
-                  OFFICIAL INVOICE
+                  {isPurchaseDoc ? 'OFFICIAL PURCHASE INVOICE' : 'OFFICIAL INVOICE'}
                 </span>
               </div>
               <div className="flex items-center gap-4 text-[11px]">
@@ -761,10 +790,10 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
 
             <div className="col-span-5 text-left" dir="ltr">
               <p className={`text-[22px] font-black tracking-tight leading-none ${spec.docTitleText}`}>
-                INVOICE
+                {isPurchaseDoc ? 'PURCHASE' : 'INVOICE'}
               </p>
               <p className="text-xs font-bold text-slate-500 mt-0.5" dir="rtl">
-                فاتورة بيع رسمية معتمدة
+                {isPurchaseDoc ? 'فاتورة مشتريات رسمية معتمدة' : 'فاتورة بيع رسمية معتمدة'}
               </p>
               <div className={`mt-2.5 inline-flex items-center gap-3 rounded-lg px-3.5 py-2 ${spec.docCodeBg} ${spec.docCodeText}`}>
                 <span className="font-mono text-sm font-black tracking-wide">
@@ -822,9 +851,11 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
 
           <div className={`border-y ${spec.headerRule} py-2.5 flex items-center justify-between gap-4`}>
             <div className="flex items-baseline gap-3">
-              <span className={`text-base font-black ${spec.docTitleText}`}>فاتورة بيع رسمية</span>
+              <span className={`text-base font-black ${spec.docTitleText}`}>
+                {isPurchaseDoc ? 'فاتورة مشتريات رسمية' : 'فاتورة بيع رسمية'}
+              </span>
               <span className="text-[11px] font-semibold tracking-[0.18em] uppercase text-neutral-400">
-                COMMERCIAL INVOICE
+                {isPurchaseDoc ? 'PURCHASE INVOICE' : 'COMMERCIAL INVOICE'}
               </span>
             </div>
             <div className="flex items-center gap-4 text-xs">
@@ -874,7 +905,9 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
           </div>
           <div className="bg-[#0C4A6E] text-white px-5 py-2 flex items-center justify-between text-xs">
             <span className="font-black tracking-wide">
-              فاتورة مبيعات وصيانة معتمدة · OFFICIAL TAX / SALES INVOICE
+              {isPurchaseDoc
+                ? 'فاتورة مشتريات معتمدة · OFFICIAL PURCHASE INVOICE'
+                : 'فاتورة مبيعات وصيانة معتمدة · OFFICIAL TAX / SALES INVOICE'}
             </span>
             <span dir="ltr" className="font-mono font-bold tracking-wider">
               NO: {invoice.invoiceCode}
@@ -936,7 +969,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
         >
           <div className="flex items-center gap-3">
             <span className={`rounded-md px-3 py-1 text-xs font-extrabold tracking-wide ${spec.docCodeBg} ${spec.docCodeText}`}>
-              فاتورة بيع · INVOICE
+              {isPurchaseDoc ? 'فاتورة مشتريات · PURCHASE' : 'فاتورة بيع · INVOICE'}
             </span>
             <span dir="ltr" className="font-mono text-sm font-black text-slate-900">
               {invoice.invoiceCode}
@@ -963,34 +996,88 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
         className="print-modal-card w-full max-w-[228mm] rounded-2xl bg-white shadow-2xl overflow-hidden my-2 sm:my-4"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Action Bar (Hidden when printing) */}
-        <div className="no-print border-b border-slate-200 bg-slate-50 px-4 sm:px-6 py-3.5 space-y-3">
+        {/* Top Action Bar (Hidden when printing — streamlined on Mobile) */}
+        <div className="no-print border-b border-slate-200 bg-slate-50 px-3 sm:px-6 py-2.5 sm:py-3.5 space-y-2 sm:space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
-                <span>
-                  {viewerRole === 'customer'
-                    ? 'فاتورة مركز التقنية الحديثة (A4 / PDF)'
-                    : 'معاينة وطباعة الفاتورة — 10 تصاميم احترافية معتمدة'}
-                </span>
-                <span className="text-xs font-mono font-bold text-sky-700">· A4</span>
-              </p>
-              {viewerRole === 'admin' && (
-                <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                  عدد مرات الطباعة: <strong className="text-slate-900">{printCount}</strong>
-                  {typeof maxPrintCount === 'number' && maxPrintCount > 0
-                    ? ` / الحد المسموح: ${maxPrintCount}`
-                    : ''}
-                  {invoice.lastPrintedBy ? ` · آخر طباعة بواسطة: ${invoice.lastPrintedBy}` : ''}
+            <div className="flex items-center justify-between gap-2 w-full sm:w-auto">
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5 flex-wrap truncate">
+                  <span className="sm:hidden">
+                    {isPurchaseDoc ? 'فاتورة شراء' : 'فاتورة بيع'} · {invoice.invoiceCode}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {viewerRole === 'customer'
+                      ? 'فاتورة مركز التقنية الحديثة (A4 / PDF)'
+                      : isPurchaseDoc
+                        ? 'معاينة وطباعة فاتورة المشتريات — 10 تصاميم احترافية معتمدة'
+                        : 'معاينة وطباعة الفاتورة — 10 تصاميم احترافية معتمدة'}
+                  </span>
+                  <span className="hidden sm:inline text-xs font-mono font-bold text-sky-700">· A4</span>
                 </p>
-              )}
+                {viewerRole === 'admin' && (
+                  <p className="hidden sm:block text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                    عدد مرات الطباعة: <strong className="text-slate-900">{printCount}</strong>
+                    {typeof maxPrintCount === 'number' && maxPrintCount > 0
+                      ? ` / الحد المسموح: ${maxPrintCount}`
+                      : ''}
+                    {invoice.lastPrintedBy ? ` · آخر طباعة بواسطة: ${invoice.lastPrintedBy}` : ''}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="إغلاق المعاينة"
+                onClick={onClose}
+                className="sm:hidden flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-600 bg-white border border-slate-200"
+              >
+                <X className="h-5 w-5" />
+              </button>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
+              {!isPurchaseDoc && viewerRole === 'admin' && (
+                <div className={`${mobileOptionsOpen ? 'inline-flex' : 'hidden'} sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1 min-h-[38px]`}>
+                  <span className="text-[11px] font-bold text-slate-600 whitespace-nowrap">
+                    ضريبة العميل:
+                  </span>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={customerVatOverride}
+                    onChange={(e) => setCustomerVatOverride(e.target.value)}
+                    placeholder="OM..."
+                    className="w-28 bg-transparent text-xs font-mono font-bold text-slate-900 focus:outline-none text-right"
+                  />
+                </div>
+              )}
+              <label className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50/80 px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-sky-900 cursor-pointer select-none min-h-[36px] sm:min-h-[38px] whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={showStamp}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setShowStamp(checked);
+                    setShowElectronicSignature(checked);
+                  }}
+                  className="h-4 w-4 accent-sky-600"
+                />
+                <span className="sm:hidden">الختم</span>
+                <span className="hidden sm:inline">إضافة الختم</span>
+              </label>
+              <label className={`${mobileOptionsOpen ? 'inline-flex' : 'hidden'} sm:inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3 py-2 text-xs font-bold text-indigo-900 cursor-pointer select-none min-h-[38px] whitespace-nowrap`}>
+                <input
+                  type="checkbox"
+                  checked={showElectronicSignature}
+                  onChange={(e) => setShowElectronicSignature(e.target.checked)}
+                  className="h-4 w-4 accent-indigo-600"
+                />
+                التوقيع الإلكتروني
+              </label>
               {viewerRole === 'admin' && canEditInvoices && onOpenEdit && (
                 <button
                   type="button"
                   onClick={() => onOpenEdit(invoice)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700 min-h-[38px] whitespace-nowrap"
+                  className={`${mobileOptionsOpen ? 'inline-flex' : 'hidden'} sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700 min-h-[38px] whitespace-nowrap`}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                   تعديل
@@ -1003,7 +1090,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                     setShowSignPad(false);
                     setShowCustomerSignPad((prev) => !prev);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 min-h-[38px] whitespace-nowrap"
+                  className={`${mobileOptionsOpen ? 'inline-flex' : 'hidden'} sm:inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 min-h-[38px] whitespace-nowrap`}
                 >
                   <PenLine className="h-4 w-4" />
                   {effectiveCustomerSignature ? 'تحديث توقيع العميل' : 'توقيع العميل بالموافقة'}
@@ -1016,7 +1103,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                     setShowCustomerSignPad(false);
                     setShowSignPad((prev) => !prev);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 min-h-[38px] whitespace-nowrap"
+                  className={`${mobileOptionsOpen ? 'inline-flex' : 'hidden'} sm:inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 min-h-[38px] whitespace-nowrap`}
                 >
                   <PenLine className="h-4 w-4" />
                   {effectiveStaffSignature ? 'تغيير توقيع الفني' : 'توقيع الفني'}
@@ -1024,39 +1111,67 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
               )}
               <button
                 type="button"
+                onClick={() => {
+                  exportSalesInvoiceToExcel({ ...invoice, templateId });
+                  onToast?.(
+                    `تم تصدير الفاتورة ${invoice.invoiceCode} إلى Excel بالتصميم الرسمي`,
+                    'success',
+                  );
+                }}
+                className={`${mobileOptionsOpen ? 'inline-flex' : 'hidden'} sm:inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100 min-h-[40px] whitespace-nowrap`}
+              >
+                <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
+                تصدير Excel
+              </button>
+              <button
+                type="button"
                 disabled={sharingPdf}
                 onClick={handleSharePdfWhatsApp}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 min-h-[38px] whitespace-nowrap"
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 sm:px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 min-h-[38px] sm:min-h-[40px] whitespace-nowrap"
               >
                 {sharingPdf ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
                   <MessageCircle className="h-4 w-4" />
                 )}
-                إرسال PDF واتساب
+                <span className="sm:hidden">واتساب</span>
+                <span className="hidden sm:inline">إرسال PDF واتساب</span>
               </button>
               <button
                 type="button"
                 disabled={printLimitReached}
                 onClick={handlePrint}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50 min-h-[38px] whitespace-nowrap"
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50 min-h-[38px] sm:min-h-[40px] whitespace-nowrap"
               >
                 {printLimitReached ? <FileDown className="h-4 w-4" /> : <Printer className="h-4 w-4" />}
-                {printLimitReached ? 'تجاوزت حد الطباعة' : 'طباعة / PDF'}
+                <span className="sm:hidden">{printLimitReached ? 'الحد مكتمل' : 'طباعة'}</span>
+                <span className="hidden sm:inline">{printLimitReached ? 'تجاوزت حد الطباعة' : 'طباعة / PDF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileOptionsOpen((p) => !p)}
+                className={`sm:hidden inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-2 text-[11px] font-bold min-h-[38px] whitespace-nowrap ${
+                  mobileOptionsOpen
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-300 bg-white text-slate-700'
+                }`}
+              >
+                <Palette className="h-3.5 w-3.5" />
+                خيارات
               </button>
               <button
                 type="button"
                 aria-label="إغلاق المعاينة"
                 onClick={onClose}
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200"
+                className="hidden sm:flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
           </div>
 
-          {/* 10 Invoice Design Templates Selector */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          {/* 10 Invoice Design Templates Selector (Always visible on sm+, toggleable via خيارات on mobile) */}
+          <div className={`${mobileOptionsOpen ? 'flex' : 'hidden'} sm:flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar`}>
             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 shrink-0 pl-1">
               <Palette className="h-3.5 w-3.5 text-sky-600" />
               التصميم:
@@ -1143,7 +1258,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                     {/* Customer Details (Right 6 cols) */}
                     <div className={`col-span-6 p-4 border-l ${spec.metaBorder} space-y-1`}>
                       <p className={`text-[10.5px] font-extrabold tracking-wide uppercase ${spec.metaLabel}`}>
-                        فاتورة إلى العميل · BILL TO
+                        {isPurchaseDoc ? 'بيانات المورد · SUPPLIER' : 'فاتورة إلى العميل · BILL TO'}
                       </p>
                       <p className="text-[15px] font-black text-slate-950 leading-snug pt-0.5">
                         {invoice.customerName}
@@ -1151,6 +1266,14 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                       <p dir="ltr" className="font-mono text-xs font-semibold text-slate-700 text-right tabular-nums">
                         {invoice.customerPhone}
                       </p>
+                      {(!isPurchaseDoc || Boolean(customerVatOverride.trim())) && (
+                        <p className="text-[11px] text-slate-700 font-semibold">
+                          الرقم الضريبي للعميل (VAT):{' '}
+                          <span dir="ltr" className="font-mono font-bold text-slate-900">
+                            {customerVatOverride.trim() || '—'}
+                          </span>
+                        </p>
+                      )}
                       <p className="text-[11px] text-slate-500 pt-1">
                         المرجع / Ref:{' '}
                         <strong className="text-slate-800">{referenceLabel}</strong>
@@ -1338,14 +1461,16 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                   <div className="grid grid-cols-2 gap-6 items-end text-xs text-slate-600">
                     <div className="space-y-1.5">
                       <p className="font-bold text-slate-800">
-                        توقيع العميل بالموافقة / Customer Signature
+                        {isPurchaseDoc
+                          ? 'توقيع المورد / Supplier Signature'
+                          : 'توقيع العميل بالموافقة / Customer Signature'}
                       </p>
                       {effectiveCustomerSignature ? (
                         <div className="space-y-1">
                           <div className="min-h-[68px] border-b border-slate-400 px-2 py-1 flex items-end justify-start max-w-[230px]">
                             <SignatureImage
                               src={effectiveCustomerSignature}
-                              alt={`توقيع العميل ${effectiveCustomerSignedName}`}
+                              alt={`توقيع ${effectiveCustomerSignedName}`}
                               className="block h-16 w-auto max-w-full object-contain"
                             />
                           </div>
@@ -1367,28 +1492,22 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                     </div>
 
                     <div className="flex items-end justify-end gap-4">
-                      <CompanyStamp size="md" />
+                      {showStamp && <CompanyStamp size="md" />}
                       <div className="text-end space-y-1.5 min-w-[160px]">
                         <p className="font-bold text-slate-800">
-                          توقيع الفني / الموظف المعتمد
+                          {isPurchaseDoc ? 'توقيع المستلم / مسؤول المشتريات' : 'توقيع الفني / الموظف المعتمد'}
                         </p>
-                        {effectiveStaffSignature ? (
-                          <div className="space-y-1">
-                            <div className="min-h-[68px] border-b border-slate-400 px-2 py-1 flex items-end justify-end">
-                              <SignatureImage
-                                src={effectiveStaffSignature}
-                                alt={`توقيع الفني ${effectiveStaffSignedName}`}
-                                className="block h-16 w-auto max-w-full object-contain"
-                              />
-                            </div>
-                            <p className="text-[11px] font-bold text-slate-900">
-                              {effectiveStaffSignedName}
-                            </p>
-                            <p className="text-[10px] text-indigo-700 font-semibold">
-                              توقيع إلكتروني معتمد
-                              {effectiveStaffSignedAt ? ` · ${formatShortDate(effectiveStaffSignedAt)}` : ''}
-                            </p>
-                          </div>
+                        {showElectronicSignature ? (
+                          <ElectronicSignatureGraphic
+                            src={effectiveStaffSignature}
+                            signerName={effectiveStaffSignedName}
+                            subtitle={
+                              effectiveStaffSignedAt
+                                ? `توقيع إلكتروني معتمد · ${formatShortDate(effectiveStaffSignedAt)}`
+                                : 'توقيع إلكتروني معتمد'
+                            }
+                            align="end"
+                          />
                         ) : (
                           <div className="pt-12">
                             <div className="mr-auto w-44 border-b border-slate-400" />

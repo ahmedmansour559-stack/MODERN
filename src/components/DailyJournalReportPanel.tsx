@@ -16,6 +16,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { Timestamp } from 'firebase/firestore';
+import { exportTableToExcel } from '../lib/excelUtils';
 import { smartMatch } from '../lib/smartSearch';
 import {
   formatOMR,
@@ -160,6 +161,7 @@ export const DailyJournalReportPanel: React.FC<DailyJournalReportPanelProps> = (
   const [kindFilter, setKindFilter] = useState<EntryKind>('all');
   const [search, setSearch] = useState('');
   const [includeNonFinancial, setIncludeNonFinancial] = useState(true);
+  const [selectedEntryIds, setSelectedEntryIds] = useState<Set<string>>(() => new Set());
 
   // Build unified chronological daily journal entries
   const allEntries = useMemo<JournalEntry[]>(() => {
@@ -547,58 +549,67 @@ export const DailyJournalReportPanel: React.FC<DailyJournalReportPanelProps> = (
             ? 'جميع الفترات'
             : `تاريخ ${selectedDay}`;
 
-  const handleExportCsv = () => {
-    if (filteredEntries.length === 0) {
+  const selectedFilteredEntries = useMemo(
+    () => filteredEntries.filter((e) => selectedEntryIds.has(e.id)),
+    [filteredEntries, selectedEntryIds],
+  );
+  const allEntriesSelected =
+    filteredEntries.length > 0 && selectedFilteredEntries.length === filteredEntries.length;
+
+  const handleExportExcel = () => {
+    const target = selectedFilteredEntries.length > 0 ? selectedFilteredEntries : filteredEntries;
+    if (target.length === 0) {
       onNotify('لا توجد حركات في الفترة المحددة لتصديرها.', 'warning');
       return;
     }
-    const headers = [
-      'التاريخ',
-      'الوقت',
-      'الكود',
-      'النوع',
-      'الطرف',
-      'البيان',
-      'الحساب',
-      'الموظف',
-      'وارد (ر.ع.)',
-      'صادر (ر.ع.)',
-    ];
-    const escapeCell = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
-    const rows = filteredEntries.map((e) => [
-      e.dayKey,
-      e.timeLabel,
-      e.code,
-      e.kindLabel,
-      e.party,
-      e.details,
-      e.accountLabel,
-      e.actor,
-      e.inflow > 0 ? e.inflow.toFixed(3) : '0.000',
-      e.outflow > 0 ? e.outflow.toFixed(3) : '0.000',
-    ]);
-    rows.push([
-      '',
-      '',
-      '',
-      'الإجمالي',
-      activeRangeTitle,
-      `الصافي: ${summary.netCashflow.toFixed(3)} ر.ع.`,
-      '',
-      '',
-      summary.totalInflow.toFixed(3),
-      summary.totalOutflow.toFixed(3),
-    ]);
-    const csvContent =
-      '\uFEFF' + [headers, ...rows].map((r) => r.map(escapeCell).join(',')).join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `daily-journal-${rangeMode === 'custom' ? selectedDay : rangeMode}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    onNotify('تم تصدير تقرير اليومية بصيغة Excel/CSV بنجاح.', 'success');
+    const inSum = target.reduce((s, e) => s + e.inflow, 0);
+    const outSum = target.reduce((s, e) => s + e.outflow, 0);
+    exportTableToExcel({
+      fileName: `daily-journal-${rangeMode === 'custom' ? selectedDay : rangeMode}.xlsx`,
+      sheetName: 'تقرير اليومية',
+      headers: [
+        'التاريخ',
+        'الوقت',
+        'الكود',
+        'النوع',
+        'الطرف',
+        'البيان',
+        'الحساب',
+        'الموظف',
+        'وارد (ر.ع.)',
+        'صادر (ر.ع.)',
+      ],
+      rows: target.map((e) => [
+        e.dayKey,
+        e.timeLabel,
+        e.code,
+        e.kindLabel,
+        e.party,
+        e.details,
+        e.accountLabel,
+        e.actor,
+        Number(e.inflow.toFixed(3)),
+        Number(e.outflow.toFixed(3)),
+      ]),
+      totalsRow: [
+        '',
+        '',
+        '',
+        'الإجمالي',
+        activeRangeTitle,
+        `الصافي: ${(inSum - outSum).toFixed(3)} ر.ع.`,
+        '',
+        `${target.length} حركة`,
+        Number(inSum.toFixed(3)),
+        Number(outSum.toFixed(3)),
+      ],
+    });
+    onNotify(
+      selectedFilteredEntries.length > 0
+        ? `تم تصدير ${selectedFilteredEntries.length} حركة محددة من اليومية إلى Excel`
+        : `تم تصدير ${target.length} حركة من تقرير اليومية إلى Excel`,
+      'success',
+    );
   };
 
   return (
@@ -625,11 +636,13 @@ export const DailyJournalReportPanel: React.FC<DailyJournalReportPanelProps> = (
         <div className="flex flex-wrap items-center gap-1.5 print:hidden">
           <button
             type="button"
-            onClick={handleExportCsv}
+            onClick={handleExportExcel}
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
           >
             <Download className="h-3.5 w-3.5" />
-            تصدير Excel
+            {selectedFilteredEntries.length > 0
+              ? `تصدير المحدد (${selectedFilteredEntries.length}) Excel`
+              : 'تصدير Excel'}
           </button>
           <button
             type="button"
@@ -875,6 +888,25 @@ export const DailyJournalReportPanel: React.FC<DailyJournalReportPanelProps> = (
           </span>
         </div>
 
+        {selectedFilteredEntries.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50/90 border-b border-emerald-200 px-3.5 py-1.5 text-xs print:hidden">
+            <div className="flex flex-wrap items-center gap-2 font-bold text-emerald-950">
+              <span>تم تحديد {selectedFilteredEntries.length} حركة</span>
+              <span className="text-emerald-700 tabular-nums">
+                وارد: +{formatOMR(selectedFilteredEntries.reduce((s, e) => s + e.inflow, 0))} · صادر: -
+                {formatOMR(selectedFilteredEntries.reduce((s, e) => s + e.outflow, 0))}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedEntryIds(new Set())}
+              className="rounded-md border border-emerald-300 bg-white px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+            >
+              إلغاء التحديد
+            </button>
+          </div>
+        )}
+
         {filteredEntries.length === 0 ? (
           <div className="py-10 text-center text-xs text-slate-500">
             لا توجد حركات مسجّلة في هذه الفترة أو المطابقة للبحث.
@@ -884,6 +916,21 @@ export const DailyJournalReportPanel: React.FC<DailyJournalReportPanelProps> = (
             <table className="w-full text-xs text-right border-collapse">
               <thead className="bg-slate-50 text-[11px] text-slate-600 border-b border-slate-200">
                 <tr>
+                  <th className="px-2 py-2 w-8 text-center print:hidden">
+                    <input
+                      type="checkbox"
+                      checked={allEntriesSelected}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedEntryIds(new Set(filteredEntries.map((en) => en.id)));
+                        } else {
+                          setSelectedEntryIds(new Set());
+                        }
+                      }}
+                      aria-label="تحديد جميع حركات اليومية"
+                      className="h-4 w-4 rounded accent-emerald-600 cursor-pointer"
+                    />
+                  </th>
                   <th className="px-2.5 py-2 font-bold whitespace-nowrap">الوقت</th>
                   <th className="px-2.5 py-2 font-bold whitespace-nowrap">الكود</th>
                   <th className="px-2.5 py-2 font-bold whitespace-nowrap">النوع</th>
@@ -896,8 +943,31 @@ export const DailyJournalReportPanel: React.FC<DailyJournalReportPanelProps> = (
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredEntries.map((entry) => (
-                  <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors">
+                {filteredEntries.map((entry) => {
+                  const isChecked = selectedEntryIds.has(entry.id);
+                  return (
+                  <tr
+                    key={entry.id}
+                    className={`transition-colors ${
+                      isChecked ? 'bg-emerald-50/70' : 'hover:bg-slate-50/80'
+                    }`}
+                  >
+                    <td className="px-2 py-1.5 text-center print:hidden">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => {
+                          setSelectedEntryIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(entry.id)) next.delete(entry.id);
+                            else next.add(entry.id);
+                            return next;
+                          });
+                        }}
+                        aria-label={`تحديد الحركة ${entry.code}`}
+                        className="h-4 w-4 rounded accent-emerald-600 cursor-pointer"
+                      />
+                    </td>
                     <td className="px-2.5 py-1.5 whitespace-nowrap text-slate-500 tabular-nums text-[11px]">
                       {entry.timeLabel}
                     </td>
@@ -930,11 +1000,12 @@ export const DailyJournalReportPanel: React.FC<DailyJournalReportPanelProps> = (
                       {entry.outflow > 0 ? `-${formatOMR(entry.outflow)}` : '—'}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
               <tfoot className="bg-slate-100/80 border-t-2 border-slate-200 font-extrabold text-xs">
                 <tr>
-                  <td colSpan={7} className="px-3 py-2 text-slate-800">
+                  <td colSpan={8} className="px-3 py-2 text-slate-800">
                     إجمالي الفترة ({filteredEntries.length} حركة) · الصافي:{' '}
                     <span
                       className={`tabular-nums ${

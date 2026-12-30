@@ -39,8 +39,10 @@
             "deleteRecords": { "type": "boolean" }
           }
         },
+        "granularPermissions": { "type": "object" },
         "approvedSignature": { "type": "string", "maxLength": 100000 },
         "maxDiscountPercent": { "type": "number" },
+        "maxDiscountAmount": { "type": "number" },
         "allowedDiscountCustomer": { "type": "string", "maxLength": 100 },
         "maxPrintCount": { "type": "integer" },
         "active": { "type": "boolean" },
@@ -60,8 +62,10 @@
         "phone": { "type": "string", "maxLength": 24 },
         "role": { "type": "string", "enum": ["customer", "technician", "sales", "manager", "admin"] },
         "permissions": { "type": "object" },
+        "granularPermissions": { "type": "object" },
         "approvedSignature": { "type": "string", "maxLength": 100000 },
         "maxDiscountPercent": { "type": "number" },
+        "maxDiscountAmount": { "type": "number" },
         "allowedDiscountCustomer": { "type": "string", "maxLength": 100 },
         "maxPrintCount": { "type": "integer" },
         "active": { "type": "boolean" },
@@ -102,6 +106,7 @@
         "price": { "type": "number" },
         "costPrice": { "type": "number" },
         "stockQty": { "type": "integer" },
+        "isService": { "type": "boolean" },
         "status": { "type": "string", "enum": ["in_stock", "low_stock", "out_of_stock"] },
         "warranty": { "type": "string", "minLength": 1, "maxLength": 80 },
         "specs": { "type": "string", "minLength": 2, "maxLength": 400 },
@@ -147,6 +152,7 @@
         "customerName": { "type": "string", "maxLength": 100 },
         "customerPhone": { "type": "string", "maxLength": 24 },
         "serviceMode": { "type": "string", "enum": ["in_shop", "on_site"] },
+        "source": { "type": "string", "enum": ["online", "admin"] },
         "deviceType": { "type": "string", "maxLength": 80 },
         "deviceBrand": { "type": "string", "maxLength": 80 },
         "issueSummary": { "type": "string", "maxLength": 1000 },
@@ -181,6 +187,7 @@
         "linkedCode": { "type": "string", "maxLength": 24 },
         "customerName": { "type": "string", "maxLength": 100 },
         "customerPhone": { "type": "string", "maxLength": 24 },
+        "customerTaxNumber": { "type": "string", "maxLength": 40 },
         "items": { "type": "array" },
         "subtotal": { "type": "number" },
         "discount": { "type": "number" },
@@ -246,25 +253,81 @@
       "title": "Supplier",
       "description": "Supplier account & payable balance (hidden from customers)",
       "type": "object",
-      "required": ["name", "phone", "balance", "createdAt", "updatedAt"]
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "company": { "type": "string", "maxLength": 120 },
+        "taxNumber": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "openingBalance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "openingBalance", "createdAt", "updatedAt"]
     },
     "CustomerLedger": {
       "title": "CustomerLedger",
-      "description": "Customer receivable balance ledger (hidden from customers)",
+      "description": "Customer receivable balance ledger with optional tax number (hidden from customers)",
       "type": "object",
-      "required": ["name", "phone", "balance", "createdAt", "updatedAt"]
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "company": { "type": "string", "maxLength": 120 },
+        "taxNumber": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "openingBalance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "openingBalance", "createdAt", "updatedAt"]
     },
     "PurchaseRecord": {
       "title": "PurchaseRecord",
-      "description": "Owner-only supplier purchase invoice",
+      "description": "Supplier purchase invoice with optional VAT breakdown and edit support",
       "type": "object",
-      "required": ["purchaseCode", "supplierId", "supplierName", "items", "totalAmount", "paidAmount", "paymentAccount", "createdBy", "createdAt"]
+      "properties": {
+        "purchaseCode": { "type": "string", "maxLength": 24 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 100 },
+        "supplierPhone": { "type": "string", "maxLength": 24 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "taxPercent": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "paymentAccount": { "type": "string", "enum": ["cash", "bank_muscat", "oman_arab_bank"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["purchaseCode", "supplierName", "items", "totalAmount", "paidAmount", "paymentAccount", "createdBy", "createdAt"]
     },
     "ExpenseRecord": {
       "title": "ExpenseRecord",
-      "description": "Operational expense deducted from Cash/Bank Muscat/Oman Arab Bank",
+      "description": "Payment voucher / operational expense or supplier debt settlement deducted from Cash/Bank Muscat/Oman Arab Bank",
       "type": "object",
-      "required": ["title", "category", "amount", "account", "createdBy", "createdByName", "createdAt"]
+      "properties": {
+        "voucherCode": { "type": "string", "maxLength": 24 },
+        "title": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 80 },
+        "amount": { "type": "number" },
+        "paymentAccount": { "type": "string", "enum": ["cash", "bank_muscat", "oman_arab_bank"] },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 100 },
+        "isSupplierPayment": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "amount", "paymentAccount", "createdBy", "createdByName", "createdAt"]
     },
     "CustomerReceiptRecord": {
       "title": "CustomerReceiptRecord",
@@ -308,6 +371,25 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["slug", "label", "createdBy", "createdAt"]
+    },
+    "ShortageItem": {
+      "title": "ShortageItem",
+      "description": "Manual inventory shortage note for procurement tracking and Excel export",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "qty": { "type": "number" },
+        "priority": { "type": "string", "enum": ["urgent", "normal"] },
+        "supplierName": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["open", "ordered", "done"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "qty", "priority", "status", "createdBy", "createdByName", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -329,6 +411,7 @@
     "/treasury_transfers/{transferId}": { "schema": { "$ref": "#/entities/TreasuryTransfer" }, "description": "Cash and bank transfers (accounting only)" },
     "/feedback/{feedbackId}": { "schema": { "$ref": "#/entities/FeedbackItem" }, "description": "Customer feedback and complaints" },
     "/daily_activity_logs/{logId}": { "schema": { "$ref": "#/entities/DailyActivityLog" }, "description": "Daily staff activity audit log" },
-    "/store_categories/{catId}": { "schema": { "$ref": "#/entities/StoreCategory" }, "description": "Custom store categories added on demand" }
+    "/store_categories/{catId}": { "schema": { "$ref": "#/entities/StoreCategory" }, "description": "Custom store categories added on demand" },
+    "/shortages/{shortageId}": { "schema": { "$ref": "#/entities/ShortageItem" }, "description": "Manual inventory shortages list for staff" }
   }
 }

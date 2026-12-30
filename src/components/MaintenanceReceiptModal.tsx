@@ -32,7 +32,7 @@ interface MaintenanceReceiptModalProps {
   mode?: 'view' | 'sign';
   viewerRole?: 'admin' | 'customer';
   canStaffSign?: boolean;
-  onApproveWithSignature?: (payload: ReceiptSignaturePayload) => Promise<void>;
+  onApproveWithSignature?: (payload?: ReceiptSignaturePayload) => Promise<void>;
   onStaffSign?: (payload: ReceiptSignaturePayload) => Promise<void>;
   onToast?: (msg: string, tone?: 'success' | 'error' | 'warning' | 'info') => void;
   onClose: () => void;
@@ -325,6 +325,26 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
             </span>
           </p>
           <div className="flex flex-wrap items-center gap-2">
+            {canCustomerApprove && ticket.status === 'quoted' && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={async () => {
+                  if (!onApproveWithSignature) return;
+                  setSaving(true);
+                  try {
+                    await onApproveWithSignature(undefined);
+                    setLocalMode('view');
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 min-h-[38px]"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {saving ? 'جارٍ الاعتماد...' : 'موافقة بدون توقيع'}
+              </button>
+            )}
             {canCustomerApprove && (
               <button
                 type="button"
@@ -336,10 +356,10 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
               >
                 <PenLine className="h-4 w-4" />
                 {canSignNow
-                  ? 'إخفاء لوحة توقيع العميل'
+                  ? 'إخفاء لوحة التوقيع'
                   : effectiveSignature
-                    ? 'تحديث توقيع العميل'
-                    : 'توقيع العميل بالموافقة'}
+                    ? 'تحديث توقيع العميل (اختياري)'
+                    : 'توقيع العميل (اختياري)'}
               </button>
             )}
             {allowStaffSigning && (
@@ -668,7 +688,7 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
                   إجمالي عرض السعر المعتمد للصيانة
                 </p>
                 <p className="text-[11px] text-slate-600 mt-0.5">
-                  لا يتم البدء في الإصلاح أو احتساب التكلفة إلا بعد موافقة وتوقيع العميل.
+                  يتم البدء في الإصلاح فور موافقة العميل (التوقيع الإلكتروني اختياري).
                 </p>
               </div>
               <p className="text-2xl font-bold text-slate-900 tabular-nums">
@@ -701,7 +721,7 @@ export const MaintenanceReceiptModal: React.FC<MaintenanceReceiptModalProps> = (
             {/* A4 Bottom Footer: Customer Signature | Technician Signature + Official Circular Stamp ALWAYS Side-by-Side */}
             <div className="print-avoid-break mt-6 pt-4 border-t border-slate-200 grid grid-cols-2 gap-6 items-end text-xs text-slate-600">
               <div className="space-y-1.5">
-                <p className="font-semibold text-slate-800">توقيع العميل بالموافقة</p>
+                <p className="font-semibold text-slate-800">توقيع العميل (اختياري)</p>
                 {effectiveSignature ? (
                   <div className="space-y-1">
                     <div className="min-h-[72px] rounded-lg bg-white border-b border-slate-400 px-2 py-1 flex items-end max-w-[230px]">

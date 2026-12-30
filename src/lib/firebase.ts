@@ -2,10 +2,12 @@ import { deleteApp, initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
   inMemoryPersistence,
+  linkWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
@@ -13,6 +15,7 @@ import {
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updatePassword,
   updateProfile,
 } from 'firebase/auth';
 import {
@@ -155,12 +158,159 @@ export async function resendVerificationEmail() {
   return sendEmailVerification(auth.currentUser);
 }
 
+export const OWNER_PRIMARY_EMAIL = 'ghadmush@gmail.com';
+
+export async function linkOrUpdateOwnerPassword(
+  newPassword: string,
+): Promise<'linked' | 'updated'> {
+  const current = auth.currentUser;
+  if (!current || !current.email || !isOwnerEmail(current.email)) {
+    throw new Error('يجب تسجيل الدخول بحساب المالك أولاً لتفعيل أو تحديث كلمة المرور.');
+  }
+  const cleanPwd = newPassword.trim();
+  if (cleanPwd.length < 6) {
+    throw { code: 'auth/weak-password' };
+  }
+  const hasPasswordProvider = current.providerData.some(
+    (p) => p.providerId === 'password',
+  );
+  if (hasPasswordProvider) {
+    await updatePassword(current, cleanPwd);
+    return 'updated';
+  }
+  const cred = EmailAuthProvider.credential(current.email, cleanPwd);
+  try {
+    await linkWithCredential(current, cred);
+    return 'linked';
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/provider-already-linked' || code === 'auth/credential-already-in-use') {
+      await updatePassword(current, cleanPwd);
+      return 'updated';
+    }
+    throw err;
+  }
+}
+
+export async function verifyOwnerAndLinkPassword(
+  newPassword: string,
+  expectedEmail?: string,
+): Promise<{ email: string | null; uid: string; action: 'linked' | 'updated' }> {
+  const cleanPwd = newPassword.trim();
+  if (cleanPwd.length < 6) {
+    throw { code: 'auth/weak-password' };
+  }
+  const ownerProvider = new GoogleAuthProvider();
+  ownerProvider.setCustomParameters({
+    prompt: 'select_account',
+    login_hint: expectedEmail?.trim() || OWNER_PRIMARY_EMAIL,
+  });
+  const cred = await signInWithPopup(auth, ownerProvider);
+  if (!isOwnerEmail(cred.user.email)) {
+    await signOut(auth);
+    throw { code: 'auth/owner-email-mismatch' };
+  }
+  const action = await linkOrUpdateOwnerPassword(cleanPwd);
+  return { email: cred.user.email, uid: cred.user.uid, action };
+}
+
 export function usernameToEmail(input: string): string {
   const cleaned = input.trim().toLowerCase();
   if (!cleaned) return '';
   if (cleaned.includes('@')) return cleaned;
   const safeUser = cleaned.replace(/[^a-z0-9._-]/g, '');
   return safeUser ? `${safeUser}@mtc-salalah.com` : '';
+}
+
+const ARABIC_DIGITS_MAP: Record<string, string> = {
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9',
+  '۰': '0',
+  '۱': '1',
+  '۲': '2',
+  '۳': '3',
+  '۴': '4',
+  '۵': '5',
+  '۶': '6',
+  '۷': '7',
+  '۸': '8',
+  '۹': '9',
+};
+
+export function normalizeCustomerPhone(input: string): string {
+  const ascii = input
+    .trim()
+    .replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_DIGITS_MAP[ch] ?? ch);
+  let digits = ascii.replace(/[^0-9]/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  // Auto-prepend Oman country code (968) for standard 8-digit Omani numbers
+  if (digits.length === 8 && /^[972]/.test(digits)) {
+    digits = `968${digits}`;
+  }
+  return digits;
+}
+
+export function isValidCustomerPhone(input: string): boolean {
+  const digits = normalizeCustomerPhone(input);
+  return digits.length >= 7 && digits.length <= 15;
+}
+
+export function formatCustomerPhoneDisplay(input: string): string {
+  const digits = normalizeCustomerPhone(input);
+  if (!digits) return '';
+  return `+${digits}`;
+}
+
+export function phoneToCustomerEmail(phoneInput: string): string {
+  const digits = normalizeCustomerPhone(phoneInput);
+  if (digits.length < 7 || digits.length > 15) return '';
+  return `phone_${digits}@customer.mtc-salalah.com`;
+}
+
+export function isPhoneCustomerEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return /^phone_[0-9]{7,15}@customer\.mtc-salalah\.com$/i.test(email.trim());
+}
+
+export function extractPhoneFromCustomerEmail(email?: string | null): string {
+  if (!email) return '';
+  const match = email.trim().toLowerCase().match(/^phone_([0-9]{7,15})@customer\.mtc-salalah\.com$/);
+  return match ? `+${match[1]}` : '';
+}
+
+export async function registerWithPhone(
+  name: string,
+  phoneInput: string,
+  pinOrPassword: string,
+) {
+  const email = phoneToCustomerEmail(phoneInput);
+  if (!email) {
+    throw { code: 'auth/invalid-phone-number' };
+  }
+  const cred = await createUserWithEmailAndPassword(auth, email, pinOrPassword);
+  const cleanName = name.trim().slice(0, 100);
+  if (cleanName) {
+    await updateProfile(cred.user, { displayName: cleanName });
+  }
+  return cred;
+}
+
+export async function signInWithPhone(phoneInput: string, pinOrPassword: string) {
+  const email = phoneToCustomerEmail(phoneInput);
+  if (!email) {
+    throw { code: 'auth/invalid-phone-number' };
+  }
+  return signInWithEmailAndPassword(auth, email, pinOrPassword);
 }
 
 export async function createStaffAuthAccount(
@@ -262,6 +412,12 @@ export function getAuthErrorMessage(error: unknown): {
         code,
         title: 'صيغة البريد الإلكتروني غير صحيحة',
         detail: 'تحقق من كتابة البريد الإلكتروني مثل name@example.com.',
+      };
+    case 'auth/invalid-phone-number':
+      return {
+        code,
+        title: 'رقم الهاتف غير صالح',
+        detail: 'يرجى إدخال رقم هاتف صحيح (مثال: 99123456 أو 96899123456).',
       };
     case 'auth/too-many-requests':
       return {

@@ -37,14 +37,15 @@ interface OperationalAlertsPanelProps {
 }
 
 export function getOperationalAlertsSummary(
-  products: Product[],
+  _products: Product[],
   tickets: MaintenanceTicket[],
   dismissedKeys?: Set<string>,
 ) {
   const now = Date.now();
   const isDismissed = (key: string) => Boolean(dismissedKeys?.has(key));
 
-  const allLowStock = products.filter((p) => p.stockQty <= 3);
+  // Low-stock alerts intentionally disabled; shortages are managed manually in the Shortages screen
+  const lowStock: Product[] = [];
   const openTickets = tickets.filter((t) => t.status !== 'delivered' && t.status !== 'cancelled');
 
   const allOverdueTickets = openTickets.filter((t) => {
@@ -59,13 +60,11 @@ export function getOperationalAlertsSummary(
     return days >= 30;
   });
 
-  const lowStock = allLowStock.filter((p) => !isDismissed(lowStockAlertKey(p.id)));
   const overdueTickets = allOverdueTickets.filter((t) => !isDismissed(overdueAlertKey(t.id)));
   const unclaimed30Days = allUnclaimed30Days.filter((t) => !isDismissed(unclaimed30AlertKey(t.id)));
 
-  const rawTotalAlerts =
-    allLowStock.length + allOverdueTickets.length + allUnclaimed30Days.length;
-  const totalAlerts = lowStock.length + overdueTickets.length + unclaimed30Days.length;
+  const rawTotalAlerts = allOverdueTickets.length + allUnclaimed30Days.length;
+  const totalAlerts = overdueTickets.length + unclaimed30Days.length;
 
   return {
     lowStock,
@@ -87,7 +86,7 @@ export const OperationalAlertsPanel: React.FC<OperationalAlertsPanelProps> = ({
   onRestoreDismissed,
 }) => {
   const todayKey = getTodayDayKey();
-  const { lowStock, overdueTickets, unclaimed30Days, totalAlerts, dismissedCount } = useMemo(
+  const { overdueTickets, unclaimed30Days, totalAlerts, dismissedCount } = useMemo(
     () => getOperationalAlertsSummary(products, tickets, dismissedKeys),
     [products, tickets, dismissedKeys],
   );
@@ -99,11 +98,10 @@ export const OperationalAlertsPanel: React.FC<OperationalAlertsPanelProps> = ({
 
   const allVisibleKeys = useMemo(
     () => [
-      ...lowStock.map((p) => lowStockAlertKey(p.id)),
       ...overdueTickets.map((t) => overdueAlertKey(t.id)),
       ...unclaimed30Days.map((t) => unclaimed30AlertKey(t.id)),
     ],
-    [lowStock, overdueTickets, unclaimed30Days],
+    [overdueTickets, unclaimed30Days],
   );
 
   const build30DayPoliteWhatsApp = (t: MaintenanceTicket) => {
@@ -129,7 +127,7 @@ export const OperationalAlertsPanel: React.FC<OperationalAlertsPanelProps> = ({
             التنبيهات الذكية والسجل اليومي للإدارة
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            متابعة تلقائية للنواقص، الصيانة المتأخرة، الأجهزة التي تجاوزت 30 يوماً، وسجل حركات الموظفين لليوم.
+            متابعة الصيانة المتأخرة، الأجهزة التي تجاوزت 30 يوماً، وسجل حركات الموظفين لليوم.
           </p>
         </div>
 
@@ -228,66 +226,8 @@ export const OperationalAlertsPanel: React.FC<OperationalAlertsPanelProps> = ({
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* 2. Low Stock Alerts (AMBER) */}
-        <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-sm font-bold text-amber-950 flex items-center gap-2">
-              <PackageX className="h-5 w-5 text-amber-600" />
-              أصناف قاربت على النفاد ({lowStock.length})
-            </h4>
-            {onDismissKeys && lowStock.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onDismissKeys(lowStock.map((p) => lowStockAlertKey(p.id)))}
-                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
-              >
-                <Trash2 className="h-3 w-3" />
-                حذف تنبيهات النواقص
-              </button>
-            )}
-          </div>
-          {lowStock.length === 0 ? (
-            <p className="text-xs text-amber-900/70">لا توجد تنبيهات نواقص نشطة حالياً.</p>
-          ) : (
-            <div className="space-y-1.5 max-h-96 overflow-y-auto">
-              {lowStock.map((p) => (
-                <div
-                  key={p.id}
-                  className="rounded-xl border border-amber-200 bg-white px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="font-bold text-slate-900 truncate">{p.name}</p>
-                    <p className="text-slate-500 text-[11px] truncate">{p.brand}</p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span
-                      className={`rounded-lg px-2 py-0.5 text-[11px] font-extrabold tabular-nums ${
-                        p.stockQty === 0
-                          ? 'bg-rose-100 text-rose-800'
-                          : 'bg-amber-100 text-amber-900'
-                      }`}
-                    >
-                      {p.stockQty === 0 ? 'نفد المخزون' : `متبقي ${p.stockQty}`}
-                    </span>
-                    {onDismissKeys && (
-                      <button
-                        type="button"
-                        title="حذف تنبيه هذا الصنف"
-                        onClick={() => onDismissKeys([lowStockAlertKey(p.id)])}
-                        className="rounded-lg border border-rose-200 bg-white p-1 text-rose-600 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* 3. Overdue Maintenance (> 5 days) */}
+      <div>
+        {/* 2. Overdue Maintenance (> 5 days) */}
         <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-sm font-bold text-sky-950 flex items-center gap-2">

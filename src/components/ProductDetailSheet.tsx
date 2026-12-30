@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { MessageCircle, ShieldCheck, ShoppingBag, X } from 'lucide-react';
 import {
   getCategoryLabel,
@@ -27,6 +27,15 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
   onClose,
   onAddToCart,
 }) => {
+  useEffect(() => {
+    if (!product) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [product, onClose]);
+
   if (!product) return null;
   const unavailable = product.status === 'out_of_stock' || product.stockQty === 0;
   const effectiveCategory = resolveProductCategory(product, customCategories);
@@ -45,8 +54,12 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
 
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
           <div className="flex items-center gap-2 text-xs text-slate-500">
-            <span>{product.brand}</span>
-            <span aria-hidden="true">·</span>
+            {product.brand && product.brand.trim() !== '0' && product.brand.trim() !== '-' && (
+              <>
+                <span>{product.brand}</span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
             <span>{getCategoryLabel(effectiveCategory, customCategories)}</span>
           </div>
           <button
@@ -60,12 +73,13 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
         </div>
 
         <div className="overflow-y-auto grid grid-cols-1 md:grid-cols-2">
-          <div className="aspect-[4/3] md:aspect-auto bg-slate-100">
+          <div className="aspect-[4/3] md:aspect-auto bg-white border-b md:border-b-0 md:border-l border-slate-100 flex items-center justify-center p-3">
             <MediaImage
               src={displayImage}
+              fallbackSrc={resolveProductImage({ ...product, imageUrl: '' }, customCategories)}
               alt={product.name}
               fallbackLabel={product.name}
-              className="h-full w-full object-cover"
+              className="h-full w-full object-contain"
             />
           </div>
 

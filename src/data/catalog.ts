@@ -38,36 +38,98 @@ export const SHOP_INFO = {
   fridayHoursEn: 'Friday · 4:30 PM - 10:00 PM',
 };
 
+export const PRODUCT_PHOTOS = {
+  laptopBusiness: '/products/laptop_business.webp',
+  laptopGaming: '/products/laptop_gaming.webp',
+  laptopThinkpad: '/products/laptop_thinkpad.webp',
+  laptopMacbook: '/products/laptop_macbook.webp',
+  desktopPc: '/products/desktop_pc.webp',
+  monitor4k: '/products/monitor_4k.webp',
+  printerLaser: '/products/printer_laser.webp',
+  printerInkjet: '/products/printer_inkjet.webp',
+  printerThermal: '/products/printer_thermal.webp',
+  inkToner: '/products/ink_toner.webp',
+  routerMesh: '/products/router_mesh.webp',
+  routerWifi: '/products/router_wifi.webp',
+  networkSwitch: '/products/network_switch.webp',
+  cctvCamera: '/products/cctv_camera.webp',
+  ssdNvme: '/products/ssd_nvme.webp',
+  ramMemory: '/products/ram_memory.webp',
+  externalSsd: '/products/external_ssd.webp',
+  usbFlash: '/products/usb_flash.webp',
+  mouseWireless: '/products/mouse_wireless.webp',
+  keyboardMech: '/products/keyboard_mech.webp',
+  headsetAudio: '/products/headset_audio.webp',
+  chargerAdapter: '/products/charger_adapter.webp',
+  upsBattery: '/products/ups_battery.webp',
+  cableHub: '/products/cable_hub.webp',
+  projector: '/products/projector.webp',
+  laptopBag: '/products/laptop_bag.webp',
+};
+
 export const IMAGES = {
   heroStudio: '/src/assets/images/hero_tech_studio_1798409584660.jpg',
-  laptopPro: '/src/assets/images/product_laptop_pro_1798409583567.jpg',
-  gamingLaptop: '/src/assets/images/product_gaming_laptop_1798424707644.jpg',
-  gamingPc: '/src/assets/images/product_gaming_pc_1798409584494.jpg',
-  monitor4k: '/src/assets/images/product_monitor_4k_1798409585044.jpg',
-  partsNvme: '/src/assets/images/product_parts_nvme_1798409585452.jpg',
-  printerPro: '/src/assets/images/product_business_printer_1798424707202.jpg',
-  inkToner: '/src/assets/images/product_ink_toner_1798456237808.jpg',
-  wifiRouter: '/src/assets/images/product_wifi_router_1798424708056.jpg',
-  cctvCamera: '/src/assets/images/product_cctv_camera_1798456239726.jpg',
-  accessoriesKit: '/src/assets/images/product_accessories_kit_1798456239260.jpg',
+  laptopPro: PRODUCT_PHOTOS.laptopBusiness,
+  gamingLaptop: PRODUCT_PHOTOS.laptopGaming,
+  gamingPc: PRODUCT_PHOTOS.desktopPc,
+  monitor4k: PRODUCT_PHOTOS.monitor4k,
+  partsNvme: PRODUCT_PHOTOS.ssdNvme,
+  printerPro: PRODUCT_PHOTOS.printerLaser,
+  inkToner: PRODUCT_PHOTOS.inkToner,
+  wifiRouter: PRODUCT_PHOTOS.routerMesh,
+  cctvCamera: PRODUCT_PHOTOS.cctvCamera,
+  accessoriesKit: PRODUCT_PHOTOS.mouseWireless,
   repairLab: '/src/assets/images/service_repair_lab_1798409587529.jpg',
 };
 
 export const MODEL_IMAGE_OPTIONS = [
-  { labelAr: 'لابتوب أعمال احترافي', labelEn: 'Business Laptop', value: IMAGES.laptopPro },
-  { labelAr: 'لابتوب ألعاب وتصميم', labelEn: 'Gaming & Pro Laptop', value: IMAGES.gamingLaptop },
-  { labelAr: 'تجميعة مكتبية بيضاء', labelEn: 'White Desktop PC', value: IMAGES.gamingPc },
-  { labelAr: 'طابعة مكتبية ليزر', labelEn: 'Office Laser Printer', value: IMAGES.printerPro },
-  { labelAr: 'أحبار وتونر ومستهلكات', labelEn: 'Ink & Toner Cartridges', value: IMAGES.inkToner },
-  { labelAr: 'شاشة 4K احترافية', labelEn: '4K Pro Monitor', value: IMAGES.monitor4k },
-  { labelAr: 'راوتر Wi-Fi 6E شبكات', labelEn: 'Wi-Fi 6E Mesh Router', value: IMAGES.wifiRouter },
-  { labelAr: 'قطع وتخزين NVMe / RAM', labelEn: 'NVMe & RAM Components', value: IMAGES.partsNvme },
-  { labelAr: 'كاميرات مراقبة وأنظمة أمنية', labelEn: 'CCTV & Security', value: IMAGES.cctvCamera },
-  { labelAr: 'إكسسوارات (كيبورد / ماوس / سماعة)', labelEn: 'Computer Accessories', value: IMAGES.accessoriesKit },
-  { labelAr: 'معمل صيانة وقطع غيار', labelEn: 'Repair & Spare Parts', value: IMAGES.repairLab },
+  { labelAr: 'لابتوب أعمال (Dell Latitude)', labelEn: 'Dell Latitude Laptop', value: PRODUCT_PHOTOS.laptopBusiness },
+  { labelAr: 'لابتوب ألعاب (ASUS ROG)', labelEn: 'ASUS ROG Gaming Laptop', value: PRODUCT_PHOTOS.laptopGaming },
+  { labelAr: 'لابتوب (Lenovo ThinkPad)', labelEn: 'Lenovo ThinkPad', value: PRODUCT_PHOTOS.laptopThinkpad },
+  { labelAr: 'لابتوب (MacBook Pro)', labelEn: 'Apple MacBook Pro', value: PRODUCT_PHOTOS.laptopMacbook },
+  { labelAr: 'كمبيوتر مكتبي / تجميعة', labelEn: 'Desktop Gaming PC', value: PRODUCT_PHOTOS.desktopPc },
+  { labelAr: 'شاشة عرض 4K IPS', labelEn: '4K ProArt Monitor', value: PRODUCT_PHOTOS.monitor4k },
+  { labelAr: 'طابعة ليزر (HP LaserJet)', labelEn: 'HP LaserJet Printer', value: PRODUCT_PHOTOS.printerLaser },
+  { labelAr: 'طابعة خزان حبر (Epson EcoTank)', labelEn: 'Epson EcoTank Printer', value: PRODUCT_PHOTOS.printerInkjet },
+  { labelAr: 'طابعة فواتير / باركود حرارية', labelEn: 'Thermal POS Printer', value: PRODUCT_PHOTOS.printerThermal },
+  { labelAr: 'أحبار وتونر أصلية', labelEn: 'HP Toner Cartridges', value: PRODUCT_PHOTOS.inkToner },
+  { labelAr: 'راوتر واي فاي Mesh (TP-Link Deco)', labelEn: 'TP-Link Deco Mesh', value: PRODUCT_PHOTOS.routerMesh },
+  { labelAr: 'راوتر واي فاي 6 (TP-Link Archer)', labelEn: 'TP-Link Archer Router', value: PRODUCT_PHOTOS.routerWifi },
+  { labelAr: 'سويتش شبكات جيجابت', labelEn: 'Gigabit Network Switch', value: PRODUCT_PHOTOS.networkSwitch },
+  { labelAr: 'كاميرا مراقبة Hikvision', labelEn: 'Hikvision CCTV Dome', value: PRODUCT_PHOTOS.cctvCamera },
+  { labelAr: 'قرص NVMe SSD (Samsung 990 Pro)', labelEn: 'Samsung NVMe SSD', value: PRODUCT_PHOTOS.ssdNvme },
+  { labelAr: 'ذاكرة رام DDR5 / DDR4', labelEn: 'Kingston DDR5 RAM', value: PRODUCT_PHOTOS.ramMemory },
+  { labelAr: 'هارد خارجي محمول SSD', labelEn: 'SanDisk Portable SSD', value: PRODUCT_PHOTOS.externalSsd },
+  { labelAr: 'فلاش ميموري USB', labelEn: 'USB Flash Drive', value: PRODUCT_PHOTOS.usbFlash },
+  { labelAr: 'ماوس لاسلكي احترافي', labelEn: 'Logitech Wireless Mouse', value: PRODUCT_PHOTOS.mouseWireless },
+  { labelAr: 'كيبورد ميكانيكي احترافي', labelEn: 'Mechanical Keyboard', value: PRODUCT_PHOTOS.keyboardMech },
+  { labelAr: 'سماعة رأس احترافية', labelEn: 'Pro Headset', value: PRODUCT_PHOTOS.headsetAudio },
+  { labelAr: 'شاحن ومحول لابتوب', labelEn: 'Laptop Power Adapter', value: PRODUCT_PHOTOS.chargerAdapter },
+  { labelAr: 'جهاز UPS مانع انقطاع الكهرباء', labelEn: 'APC UPS Backup', value: PRODUCT_PHOTOS.upsBattery },
+  { labelAr: 'موزع USB-C / كابل HDMI', labelEn: 'USB-C Hub & Cable', value: PRODUCT_PHOTOS.cableHub },
+  { labelAr: 'بروجكتور عرض ضوئي', labelEn: 'Epson Projector', value: PRODUCT_PHOTOS.projector },
+  { labelAr: 'حقيبة ظهر لابتوب', labelEn: 'Dell Pro Backpack', value: PRODUCT_PHOTOS.laptopBag },
 ];
 
-const BUILT_IN_IMAGES = new Set(Object.values(IMAGES));
+const BUILT_IN_IMAGES = new Set<string>([
+  ...Object.values(IMAGES),
+  ...Object.values(PRODUCT_PHOTOS),
+]);
+
+export function isLegacyProductImageUrl(url?: string | null): boolean {
+  const clean = (url || '').trim();
+  if (!clean) return true;
+  if (
+    clean.includes('/assets/images/product_') ||
+    clean.includes('/assets/images/store_') ||
+    clean.includes('/assets/images/service_repair_lab') ||
+    clean.includes('/assets/images/hero_tech_studio') ||
+    /unsplash\.com|picsum\.photos|placeholder\.com|via\.placeholder/i.test(clean)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function normalizeArabicText(raw: string): string {
   return raw
@@ -532,7 +594,7 @@ export function getCategoryLabel(
 }
 
 /**
- * Returns the best studio product photo for a given category and product name/specs.
+ * Returns the exact realistic compressed WebP photo (~7 KB) for a given category and product name/specs.
  */
 export function getCategoryDefaultImage(
   category: ProductCategory,
@@ -541,34 +603,115 @@ export function getCategoryDefaultImage(
   customCategories: StoreCategory[] = [],
 ): string {
   const customCat = customCategories.find((c) => c.slug === category);
-  if (customCat?.imageUrl) {
+  if (customCat?.imageUrl && !isLegacyProductImageUrl(customCat.imageUrl)) {
     return customCat.imageUrl;
   }
   const hay = normalizeArabicText(`${name} ${specs}`);
+
+  // Cross-category high-specificity hardware matches first
+  if (matchesAny(hay, ['بروجكت', 'عارض ضو', 'projector', 'eb-e01'])) {
+    return PRODUCT_PHOTOS.projector;
+  }
+  if (matchesAny(hay, ['يو بي اس', 'ups', 'apc', 'مانع انقطاع'])) {
+    return PRODUCT_PHOTOS.upsBattery;
+  }
+  if (matchesAny(hay, ['شنط', 'حقيب', 'backpack', 'bag', 'sleeve'])) {
+    return PRODUCT_PHOTOS.laptopBag;
+  }
+
   switch (category) {
     case 'laptops':
-      if (matchesAny(hay, ['rog', 'tuf', 'legion', 'omen', 'victus', 'predator', 'nitro', 'rtx', 'gaming', 'العاب', 'مونتاج'])) {
-        return IMAGES.gamingLaptop;
+      if (matchesAny(hay, ['macbook', 'ماك بوك', 'apple'])) {
+        return PRODUCT_PHOTOS.laptopMacbook;
       }
-      return IMAGES.laptopPro;
+      if (matchesAny(hay, ['thinkpad', 'lenovo', 'ideapad', 'thinkbook'])) {
+        return PRODUCT_PHOTOS.laptopThinkpad;
+      }
+      if (
+        matchesAny(hay, [
+          'rog',
+          'zephyrus',
+          'tuf',
+          'legion',
+          'omen',
+          'victus',
+          'predator',
+          'nitro',
+          'rtx',
+          'gaming',
+          'العاب',
+          'مونتاج',
+        ])
+      ) {
+        return PRODUCT_PHOTOS.laptopGaming;
+      }
+      return PRODUCT_PHOTOS.laptopBusiness;
+
     case 'desktops':
-      return IMAGES.gamingPc;
+      return PRODUCT_PHOTOS.desktopPc;
+
     case 'printers':
-      return IMAGES.printerPro;
+      if (matchesAny(hay, ['حراري', 'باركود', 'كاشير', 'thermal', 'barcode', 'receipt', 'pos', 'tm-t', 'zebra'])) {
+        return PRODUCT_PHOTOS.printerThermal;
+      }
+      if (matchesAny(hay, ['ecotank', 'epson', 'inkjet', 'deskjet', 'smart tank', 'pixma', 'خزان', 'ملون', 'tank'])) {
+        return PRODUCT_PHOTOS.printerInkjet;
+      }
+      return PRODUCT_PHOTOS.printerLaser;
+
     case 'inks':
-      return IMAGES.inkToner;
+      return PRODUCT_PHOTOS.inkToner;
+
     case 'monitors':
-      return IMAGES.monitor4k;
+      return PRODUCT_PHOTOS.monitor4k;
+
     case 'networking':
-      return IMAGES.wifiRouter;
+      if (matchesAny(hay, ['سويتش', 'سوتش', 'switch', 'tl-sg', 'موزع شبك'])) {
+        return PRODUCT_PHOTOS.networkSwitch;
+      }
+      if (matchesAny(hay, ['deco', 'mesh', 'ميش', 'تغطيه منزليه'])) {
+        return PRODUCT_PHOTOS.routerMesh;
+      }
+      return PRODUCT_PHOTOS.routerWifi;
+
     case 'components':
-      return IMAGES.partsNvme;
+      if (matchesAny(hay, ['رام', 'ذاكره', 'ram', 'ddr4', 'ddr5', 'ddr3', 'kingston fury', 'crucial'])) {
+        return PRODUCT_PHOTOS.ramMemory;
+      }
+      if (matchesAny(hay, ['فلاش', 'flash', 'pendrive', 'thumb', 'cruzer', 'sd card', 'microsd'])) {
+        return PRODUCT_PHOTOS.usbFlash;
+      }
+      if (matchesAny(hay, ['خارجي', 'محمول', 'external', 'portable', 'hdd', 'seagate', 'my passport'])) {
+        return PRODUCT_PHOTOS.externalSsd;
+      }
+      if (matchesAny(hay, ['شاحن', 'بطاري', 'محول طاق', 'adapter', 'charger', 'battery', '65w', '90w'])) {
+        return PRODUCT_PHOTOS.chargerAdapter;
+      }
+      return PRODUCT_PHOTOS.ssdNvme;
+
     case 'security':
-      return IMAGES.cctvCamera;
+      return PRODUCT_PHOTOS.cctvCamera;
+
     case 'accessories':
-      return IMAGES.accessoriesKit;
+      if (matchesAny(hay, ['كيبورد', 'لوحه مفاتيح', 'keyboard', 'mechanical'])) {
+        return PRODUCT_PHOTOS.keyboardMech;
+      }
+      if (matchesAny(hay, ['سماع', 'مايك', 'سبيكر', 'مكبر صوت', 'headset', 'headphone', 'earphone', 'speaker', 'mic'])) {
+        return PRODUCT_PHOTOS.headsetAudio;
+      }
+      if (matchesAny(hay, ['كابل', 'كيبل', 'وصل', 'محول', 'موزع', 'hdmi', 'vga', 'usb-c', 'type-c', 'hub', 'dock', 'ugreen'])) {
+        return PRODUCT_PHOTOS.cableHub;
+      }
+      if (matchesAny(hay, ['شاحن', 'charger', 'adapter'])) {
+        return PRODUCT_PHOTOS.chargerAdapter;
+      }
+      if (matchesAny(hay, ['فلاش', 'flash', 'usb'])) {
+        return PRODUCT_PHOTOS.usbFlash;
+      }
+      return PRODUCT_PHOTOS.mouseWireless;
+
     default:
-      return IMAGES.accessoriesKit;
+      return PRODUCT_PHOTOS.mouseWireless;
   }
 }
 
@@ -608,9 +751,9 @@ export function resolveProductCategory(
 }
 
 /**
- * Resolves the most appropriate display photo for a product.
- * Preserves custom user-uploaded/custom URLs, while replacing mismatched default placeholder photos
- * (such as IMAGES.laptopPro stamped on a printer or ink during Excel import) with the matching studio photo.
+ * Resolves the most appropriate realistic compressed display photo for a product.
+ * Automatically upgrades legacy store_* / product_* / empty URLs to the exact matching product WebP photo,
+ * while preserving user-selected /products/*.webp paths and verified HTTPS web URLs.
  */
 export function resolveProductImage(
   product: Pick<Product, 'name' | 'specs' | 'brand' | 'category' | 'imageUrl'>,
@@ -618,21 +761,16 @@ export function resolveProductImage(
 ): string {
   const effectiveCategory = resolveProductCategory(product, customCategories);
   const url = (product.imageUrl || '').trim();
-  if (!url) {
+  if (!url || isLegacyProductImageUrl(url)) {
     return getCategoryDefaultImage(effectiveCategory, product.name, product.specs, customCategories);
   }
-  // If the user provided a custom external/uploaded image not in our generic defaults, keep it!
-  if (!BUILT_IN_IMAGES.has(url)) {
+  if (url.startsWith('/products/') && url.endsWith('.webp')) {
     return url;
   }
-  // If a built-in default (especially IMAGES.laptopPro) was applied to a non-laptop item, swap to the right category photo
-  if (url === IMAGES.laptopPro && effectiveCategory !== 'laptops') {
-    return getCategoryDefaultImage(effectiveCategory, product.name, product.specs, customCategories);
+  if (/^https:\/\//i.test(url)) {
+    return url;
   }
-  if (url === IMAGES.accessoriesKit && effectiveCategory !== 'accessories') {
-    return getCategoryDefaultImage(effectiveCategory, product.name, product.specs, customCategories);
-  }
-  return url;
+  return getCategoryDefaultImage(effectiveCategory, product.name, product.specs, customCategories);
 }
 
 export const SALALAH_AREAS = [

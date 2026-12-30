@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   CheckCircle2,
@@ -29,6 +29,7 @@ interface CartDrawerProps {
   open: boolean;
   items: CartItem[];
   user: User | null;
+  defaultPhone?: string;
   submitting: boolean;
   customersLedger?: CustomerLedger[];
   onClose: () => void;
@@ -61,6 +62,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   open,
   items,
   user,
+  defaultPhone = '',
   submitting,
   customersLedger = [],
   onClose,
@@ -77,7 +79,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     searchText: `${c.phone || ''} ${c.company || ''}`,
   }));
   const [customerName, setCustomerName] = useState(user?.displayName || '');
-  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerPhone, setCustomerPhone] = useState(defaultPhone);
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>('pickup');
   const [deliveryArea, setDeliveryArea] = useState(SALALAH_AREAS[0]);
   const [deliverySlot, setDeliverySlot] = useState(DELIVERY_SLOTS[3]);
@@ -87,6 +89,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
   const [createdOrderCode, setCreatedOrderCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (user?.displayName && !customerName) {
+      setCustomerName(user.displayName);
+    }
+    if (defaultPhone && !customerPhone) {
+      setCustomerPhone(defaultPhone);
+    }
+  }, [open, user?.displayName, defaultPhone]);
 
   if (!open) return null;
 

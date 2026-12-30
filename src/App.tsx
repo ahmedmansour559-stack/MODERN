@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   addDoc,
@@ -32,6 +32,7 @@ import {
   Headphones,
   Home,
   Info,
+  KeyRound,
   Laptop,
   LogIn,
   LogOut,
@@ -55,8 +56,10 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { AdminDashboard } from './components/AdminDashboard';
-import { AuthModal } from './components/AuthModal';
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })),
+);
+import { AuthModal, type AuthPortalPurpose } from './components/AuthModal';
 import { CartDrawer, type CheckoutPaymentMethod } from './components/CartDrawer';
 import { FeedbackSection } from './components/FeedbackSection';
 import { MaintenanceView } from './components/MaintenanceView';
@@ -69,6 +72,7 @@ import { TrackingView } from './components/TrackingView';
 import {
   getCategoryLabel,
   IMAGES,
+  isLegacyProductImageUrl,
   MODEL_IMAGE_OPTIONS,
   resolveProductCategory,
   resolveProductImage,
@@ -88,14 +92,17 @@ import {
   checkGoogleRedirectResult,
   db,
   ensureFirestoreOnline,
+  extractPhoneFromCustomerEmail,
   handleFirestoreError,
   isOwnerEmail,
+  isPhoneCustomerEmail,
   OperationType,
   PENDING_DASHBOARD_REDIRECT_KEY,
   resendVerificationEmail,
   signOutUser,
   testConnection,
 } from './lib/firebase';
+import { hasMenuPerm } from './lib/permissions';
 import {
   BUILT_IN_CATEGORY_KEYS,
   buildWhatsAppUrl,
@@ -104,6 +111,7 @@ import {
   generateCode,
   getTodayDayKey,
   hasAnyStaffPermission,
+  isServiceProduct,
   ROLE_LABELS,
   ROLE_PRESET_PERMISSIONS,
   type AppView,
@@ -124,6 +132,7 @@ import {
   type Quotation,
   type ReturnRecord,
   type ServiceMode,
+  type ShortageItem,
   type StaffInvite,
   type StoreCategory,
   type Supplier,
@@ -146,12 +155,12 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalPurpose, setAuthModalPurpose] = useState<'signin' | 'dashboard'>('signin');
+  const [authModalPurpose, setAuthModalPurpose] = useState<AuthPortalPurpose>('customer');
   const [dashboardUnlocked, setDashboardUnlocked] = useState(false);
   const [profileSyncedUid, setProfileSyncedUid] = useState<string | null>(null);
   const [pendingDashboardAuth, setPendingDashboardAuth] = useState<{
     uid: string;
-    strict: boolean;
+    portal: AuthPortalPurpose;
   } | null>(null);
   const [permissions, setPermissions] = useState<UserPermissions>(EMPTY_PERMISSIONS);
   const [currentUserProfile, setCurrentUserProfile] = useState<UserProfile | null>(null);
@@ -198,6 +207,8 @@ export default function App() {
   const [dailyLogs, setDailyLogs] = useState<DailyActivityLog[]>([]);
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
   const [staffInvites, setStaffInvites] = useState<StaffInvite[]>([]);
+  const [shortages, setShortages] = useState<ShortageItem[]>([]);
+  const [initialAdminTab, setInitialAdminTab] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<{ msg: string; tone: ToastTone } | null>(null);
@@ -247,15 +258,15 @@ export default function App() {
     testConnection();
     checkGoogleRedirectResult().then((res) => {
       if (res?.user) {
-        let wantDashboard = false;
+        let redirectPortal: string | null = null;
         try {
-          wantDashboard = sessionStorage.getItem(PENDING_DASHBOARD_REDIRECT_KEY) === '1';
+          redirectPortal = sessionStorage.getItem(PENDING_DASHBOARD_REDIRECT_KEY);
           sessionStorage.removeItem(PENDING_DASHBOARD_REDIRECT_KEY);
         } catch {
           // ignore storage errors
         }
-        if (wantDashboard) {
-          setPendingDashboardAuth({ uid: res.user.uid, strict: true });
+        if (redirectPortal === 'owner' || redirectPortal === '1') {
+          setPendingDashboardAuth({ uid: res.user.uid, portal: 'owner' });
         }
       }
     });
@@ -314,16 +325,18 @@ export default function App() {
           }
 
           if (!snap.exists()) {
+            const phoneFromEmail = extractPhoneFromCustomerEmail(currentUser.email);
             const newProfile: Record<string, unknown> = {
               uid: currentUser.uid,
               email: (currentUser.email || 'user@example.com').slice(0, 160),
               displayName: (
                 inviteData?.displayName ||
                 currentUser.displayName ||
+                phoneFromEmail ||
                 currentUser.email?.split('@')[0] ||
                 'عميل'
               ).slice(0, 100),
-              phone: (inviteData?.phone || '').slice(0, 24),
+              phone: (inviteData?.phone || phoneFromEmail || '').slice(0, 24),
               role: inviteData ? inviteData.role : 'customer',
               permissions: inviteData ? inviteData.permissions : EMPTY_PERMISSIONS,
               active: inviteData ? inviteData.active : true,
@@ -331,11 +344,17 @@ export default function App() {
               updatedAt: serverTimestamp(),
             };
             if (inviteData?.username) newProfile.username = inviteData.username;
+            if (inviteData?.granularPermissions) {
+              newProfile.granularPermissions = inviteData.granularPermissions;
+            }
             if (inviteData?.approvedSignature) {
               newProfile.approvedSignature = inviteData.approvedSignature;
             }
             if (typeof inviteData?.maxDiscountPercent === 'number') {
               newProfile.maxDiscountPercent = inviteData.maxDiscountPercent;
+            }
+            if (typeof inviteData?.maxDiscountAmount === 'number') {
+              newProfile.maxDiscountAmount = inviteData.maxDiscountAmount;
             }
             if (inviteData?.allowedDiscountCustomer) {
               newProfile.allowedDiscountCustomer = inviteData.allowedDiscountCustomer;
@@ -374,11 +393,17 @@ export default function App() {
                   active: inviteData.active,
                   updatedAt: serverTimestamp(),
                 };
+                if (inviteData.granularPermissions) {
+                  mergeUpdates.granularPermissions = inviteData.granularPermissions;
+                }
                 if (inviteData.approvedSignature) {
                   mergeUpdates.approvedSignature = inviteData.approvedSignature;
                 }
                 if (typeof inviteData.maxDiscountPercent === 'number') {
                   mergeUpdates.maxDiscountPercent = inviteData.maxDiscountPercent;
+                }
+                if (typeof inviteData.maxDiscountAmount === 'number') {
+                  mergeUpdates.maxDiscountAmount = inviteData.maxDiscountAmount;
                 }
                 if (inviteData.allowedDiscountCustomer) {
                   mergeUpdates.allowedDiscountCustomer = inviteData.allowedDiscountCustomer;
@@ -536,62 +561,124 @@ export default function App() {
     return () => unsubProfile();
   }, [authReady, user]);
 
-  // Complete Dashboard unlock as soon as the signed-in user's Firestore profile & role permissions finish syncing
+  // Complete role-gated Dashboard unlock after Firestore profile & permissions finish syncing
   useEffect(() => {
     if (!pendingDashboardAuth || !authReady || !user) return;
     if (user.uid !== pendingDashboardAuth.uid || profileSyncedUid !== user.uid) return;
 
-    const { strict } = pendingDashboardAuth;
+    const { portal } = pendingDashboardAuth;
     setPendingDashboardAuth(null);
 
-    if (canAccessAdmin) {
-      const roleLabel = isOwner
-        ? t('مدير النظام', 'System Owner')
-        : currentUserProfile?.role
-          ? ROLE_LABELS[currentUserProfile.role]
-          : t('موظف', 'Staff');
-      const displayName = currentUserProfile?.displayName || user.displayName || user.email || '';
-      setDashboardUnlocked(true);
-      setView('admin');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      showToast(
-        t(
-          `مرحباً ${displayName} — تم فتح لوحة التحكم بصلاحيات (${roleLabel})`,
-          `Welcome ${displayName} — Dashboard unlocked (${roleLabel})`,
-        ),
-        'admin',
-      );
-    } else if (strict) {
-      setDashboardUnlocked(false);
-      if (!user.emailVerified && isOwnerEmail(user.email)) {
+    if (portal === 'owner') {
+      if (isOwner) {
+        const displayName = currentUserProfile?.displayName || user.displayName || user.email || '';
+        setDashboardUnlocked(true);
+        setView('admin');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        showToast(
+          t(
+            `مرحباً ${displayName} — تم فتح لوحة التحكم بصلاحيات المالك الكاملة`,
+            `Welcome ${displayName} — Owner Dashboard unlocked`,
+          ),
+          'admin',
+        );
+      } else if (!user.emailVerified && isOwnerEmail(user.email)) {
+        setDashboardUnlocked(false);
         setView('admin');
         showToast(
           t(
-            'يرجى تفعيل بريدك الإلكتروني أولاً لفتح لوحة التحكم',
-            'Please verify your email first to open the Dashboard',
+            'يرجى تفعيل بريد المالك الإلكتروني أو الدخول عبر Google مرة واحدة لفتح لوحة التحكم',
+            'Please verify the owner email or sign in once with Google to open the Dashboard',
+          ),
+          'warning',
+        );
+      } else {
+        setDashboardUnlocked(false);
+        if (view === 'admin') setView('home');
+        void signOutUser();
+        showToast(
+          t(
+            'هذا المدخل مخصص لحساب المالك فقط — لدخول الموظفين المصرح لهم استخدم زر «دخول المصرح لهم»',
+            'This portal is restricted to the system owner — staff should use Authorized Staff Sign In',
+          ),
+          'error',
+        );
+      }
+      return;
+    }
+
+    if (portal === 'staff') {
+      if (canAccessAdmin && !isOwner) {
+        const roleLabel = currentUserProfile?.role
+          ? ROLE_LABELS[currentUserProfile.role]
+          : t('موظف', 'Staff');
+        const displayName =
+          currentUserProfile?.displayName ||
+          currentUserProfile?.username ||
+          user.displayName ||
+          user.email ||
+          '';
+        setDashboardUnlocked(true);
+        setView('admin');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        showToast(
+          t(
+            `مرحباً ${displayName} — تم فتح لوحة التحكم بصلاحيات (${roleLabel})`,
+            `Welcome ${displayName} — Dashboard unlocked (${roleLabel})`,
+          ),
+          'admin',
+        );
+      } else if (isOwner) {
+        setDashboardUnlocked(false);
+        if (view === 'admin') setView('home');
+        void signOutUser();
+        showToast(
+          t(
+            'لدخول المالك استخدم رمز «لوحة التحكم» المجاور',
+            'Please use the Dashboard button for Owner login',
           ),
           'warning',
         );
       } else if (!accountActive) {
+        setDashboardUnlocked(false);
         if (view === 'admin') setView('home');
+        void signOutUser();
         showToast(
           t(
-            'هذا الحساب موقوف حالياً — تواصل مع مدير النظام',
-            'This account is currently suspended — contact the system owner',
+            'هذا الحساب موقوف حالياً — تواصل مع المالك لتفعيله',
+            'This account is currently suspended — contact the owner',
           ),
           'error',
         );
       } else {
+        setDashboardUnlocked(false);
         if (view === 'admin') setView('home');
+        void signOutUser();
         showToast(
           t(
-            'هذا الحساب مسجّل كعميل ولا يملك صلاحيات الدخول إلى لوحة التحكم',
-            'This account is a customer account and does not have Dashboard permissions',
+            'هذا الحساب غير مصرح له بدخول المصرح لهم — تواصل مع المالك لمنح الصلاحيات',
+            'This account is not authorized for Staff access — contact the owner',
           ),
-          'warning',
+          'error',
         );
       }
+      return;
     }
+
+    // Customer portal: always stay on customer-facing views (never auto-jump into admin)
+    const customerName =
+      currentUserProfile?.displayName ||
+      user.displayName ||
+      extractPhoneFromCustomerEmail(user.email) ||
+      user.email ||
+      '';
+    showToast(
+      t(
+        `أهلاً بك ${customerName} — تم تسجيل دخول العميل بنجاح`,
+        `Welcome ${customerName} — Customer signed in`,
+      ),
+      'success',
+    );
   }, [
     pendingDashboardAuth,
     authReady,
@@ -608,8 +695,7 @@ export default function App() {
   const loadProducts = async () => {
     const path = 'products';
     try {
-      const q = query(collection(db, path), limit(5000));
-      const snap = await getDocs(q);
+      const snap = await getDocs(collection(db, path));
       const list: Product[] = snap.docs.map((d) => ({
         id: d.id,
         ...(d.data() as Omit<Product, 'id'>),
@@ -654,7 +740,11 @@ export default function App() {
         hasAnyStaffPermission(currentUserProfile.permissions || EMPTY_PERMISSIONS)),
   );
   const emailVerifiedOrStaff = Boolean(
-    user && (user.emailVerified || isInternalStaffEmail(user.email) || isProvisionedStaffProfile),
+    user &&
+      (user.emailVerified ||
+        isInternalStaffEmail(user.email) ||
+        isPhoneCustomerEmail(user.email) ||
+        isProvisionedStaffProfile),
   );
   const listenersReady = Boolean(
     authReady && uid && emailVerifiedOrStaff && accountActive && (isOwner || profileSyncedUid === uid),
@@ -826,7 +916,7 @@ export default function App() {
       return;
     }
     let initialized = false;
-    const q = query(collection(db, 'invoices'), orderBy('createdAt', 'desc'), limit(150));
+    const q = query(collection(db, 'invoices'), orderBy('createdAt', 'desc'), limit(500));
     return onSnapshot(
       q,
       (snap) => {
@@ -1023,7 +1113,7 @@ export default function App() {
     if (canReadAccounting) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'expenses'), orderBy('createdAt', 'desc'), limit(150)),
+          query(collection(db, 'expenses'), orderBy('createdAt', 'desc'), limit(500)),
           (snap) =>
             setExpenses(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExpenseRecord, 'id'>) })),
@@ -1237,6 +1327,42 @@ export default function App() {
     };
   }, [listenersReady, uid, permissions.manageUsers]);
 
+  // Live Manual Shortages register listener
+  useEffect(() => {
+    const canReadShortages =
+      isOwner ||
+      permissions.manageProducts ||
+      permissions.manageSuppliers ||
+      permissions.manageInvoices;
+    if (!listenersReady || !uid || !canReadShortages) {
+      setShortages([]);
+      return;
+    }
+    const qShortages = query(collection(db, 'shortages'), orderBy('createdAt', 'desc'), limit(250));
+    const unsubShortages = onSnapshot(
+      qShortages,
+      (snap) => {
+        setShortages(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ShortageItem, 'id'>),
+          })),
+        );
+      },
+      (err) => {
+        if (auth.currentUser?.uid === uid) console.error('Shortages listener error:', err);
+      },
+    );
+    return () => unsubShortages();
+  }, [
+    listenersReady,
+    uid,
+    isOwner,
+    permissions.manageProducts,
+    permissions.manageSuppliers,
+    permissions.manageInvoices,
+  ]);
+
   const products = remoteProducts;
 
   // Store & Home show ONLY in-stock items (out-of-stock / depleted items are hidden from customers)
@@ -1296,15 +1422,22 @@ export default function App() {
       .filter((sec) => sec.items.length > 0);
   }, [filteredProducts, allCategorySlugs, storeCategories]);
 
-  const featuredProducts = useMemo(
-    () => availableStoreProducts.filter((p) => p.featured).slice(0, 6),
-    [availableStoreProducts],
-  );
+  const featuredProducts = useMemo(() => {
+    const explicit = availableStoreProducts.filter((p) => p.featured);
+    if (explicit.length > 0) return explicit.slice(0, 6);
+    const priced = availableStoreProducts.filter((p) => p.price > 0);
+    return (priced.length > 0 ? priced : availableStoreProducts).slice(0, 6);
+  }, [availableStoreProducts]);
 
   const cartCount = cart.reduce((sum, i) => sum + i.qty, 0);
 
-  const openDashboardLogin = () => {
-    setAuthModalPurpose('dashboard');
+  const openOwnerDashboardLogin = () => {
+    setAuthModalPurpose('owner');
+    setAuthModalOpen(true);
+  };
+
+  const openStaffLogin = () => {
+    setAuthModalPurpose('staff');
     setAuthModalOpen(true);
   };
 
@@ -1316,7 +1449,7 @@ export default function App() {
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
-      openDashboardLogin();
+      openOwnerDashboardLogin();
       return;
     }
     setView(next);
@@ -1324,7 +1457,7 @@ export default function App() {
   };
 
   const openSignIn = () => {
-    setAuthModalPurpose('signin');
+    setAuthModalPurpose('customer');
     setAuthModalOpen(true);
   };
 
@@ -1398,7 +1531,11 @@ export default function App() {
     notes: string;
   }): Promise<string | null> => {
     if (!auth.currentUser || cart.length === 0) return null;
-    if (!auth.currentUser.emailVerified && !isInternalStaffEmail(auth.currentUser.email)) {
+    if (
+      !auth.currentUser.emailVerified &&
+      !isInternalStaffEmail(auth.currentUser.email) &&
+      !isPhoneCustomerEmail(auth.currentUser.email)
+    ) {
       showToast('يرجى تفعيل بريدك الإلكتروني أولاً لإرسال الطلب', 'warning');
       return null;
     }
@@ -1455,7 +1592,11 @@ export default function App() {
     preferredSlot: string;
   }): Promise<string | null> => {
     if (!auth.currentUser) return null;
-    if (!auth.currentUser.emailVerified && !isInternalStaffEmail(auth.currentUser.email)) {
+    if (
+      !auth.currentUser.emailVerified &&
+      !isInternalStaffEmail(auth.currentUser.email) &&
+      !isPhoneCustomerEmail(auth.currentUser.email)
+    ) {
       showToast('يرجى تفعيل بريدك الإلكتروني أولاً لإرسال طلب الصيانة', 'warning');
       return null;
     }
@@ -1466,6 +1607,7 @@ export default function App() {
       await addDoc(collection(db, path), {
         ticketCode,
         ownerId: auth.currentUser.uid,
+        source: 'online',
         ...payload,
         status: 'received',
         quoteAmount: 0,
@@ -1485,6 +1627,54 @@ export default function App() {
     }
   };
 
+  const handleAdminCreateTicket = async (payload: {
+    customerName: string;
+    customerPhone: string;
+    serviceMode: ServiceMode;
+    deviceType: string;
+    deviceBrand: string;
+    issueSummary: string;
+    area: string;
+    address: string;
+    preferredSlot: string;
+    quoteAmount?: number;
+    quoteNote?: string;
+    assignedTechId?: string;
+    assignedTechName?: string;
+  }): Promise<string | null> => {
+    if (!auth.currentUser) return null;
+    const ticketCode = generateCode('MTC');
+    try {
+      await addDoc(collection(db, 'maintenance'), {
+        ticketCode,
+        ownerId: auth.currentUser.uid,
+        source: 'admin',
+        customerName: payload.customerName.trim().slice(0, 100),
+        customerPhone: payload.customerPhone.trim().slice(0, 24),
+        serviceMode: payload.serviceMode,
+        deviceType: payload.deviceType.trim().slice(0, 80),
+        deviceBrand: payload.deviceBrand.trim().slice(0, 80),
+        issueSummary: payload.issueSummary.trim().slice(0, 600),
+        area: (payload.area || 'صلالة').trim().slice(0, 80),
+        address: (payload.address || 'داخل المحل').trim().slice(0, 240),
+        preferredSlot: (payload.preferredSlot || 'داخل المحل').trim().slice(0, 100),
+        status: 'received',
+        quoteAmount: Math.max(0, Number(payload.quoteAmount) || 0),
+        quoteNote: (payload.quoteNote || '').trim().slice(0, 500),
+        assignedTechId: (payload.assignedTechId || '').slice(0, 128),
+        assignedTechName: (payload.assignedTechName || '').trim().slice(0, 100),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      showToast(`تم تسجيل كرت صيانة جديد من لوحة التحكم (${ticketCode})`, 'success');
+      return ticketCode;
+    } catch (error) {
+      showToast('تعذّر تسجيل كرت الصيانة، تحقق من الصلاحيات.', 'error');
+      handleFirestoreError(error, OperationType.CREATE, 'maintenance');
+      return null;
+    }
+  };
+
   const handleApproveQuote = async (
     ticketId: string,
     signature?: { signatureDataUrl: string; signedName: string },
@@ -1495,11 +1685,12 @@ export default function App() {
       !auth.currentUser ||
       (ticket && ticket.ownerId !== auth.currentUser.uid && !canStaffSignCounter)
     ) {
-      showToast('يتم التوقيع والموافقة من حساب العميل صاحب التذكرة أو موظف الصيانة.', 'warning');
+      showToast('يتم الموافقة من حساب العميل صاحب التذكرة أو موظف الصيانة.', 'warning');
       throw new Error('Not authorized to sign ticket');
     }
     try {
       const payload: Record<string, unknown> = {
+        customerApprovedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
       if (!ticket || ticket.status === 'quoted') {
@@ -1518,7 +1709,6 @@ export default function App() {
         }
         payload.customerSignature = signature.signatureDataUrl;
         payload.customerSignedName = cleanName;
-        payload.customerApprovedAt = serverTimestamp();
       }
       await updateDoc(doc(db, 'maintenance', ticketId), payload);
       showToast(
@@ -1672,16 +1862,419 @@ export default function App() {
     }
   };
 
+  const handleRefreshAllStoreImages = async (options?: {
+    silent?: boolean;
+    sizePreset?: 'compact' | 'balanced' | 'sharp';
+    liveWebSearch?: boolean;
+  }): Promise<number> => {
+    if (!auth.currentUser || !(isOwner || permissions.manageProducts)) {
+      if (!options?.silent) {
+        showToast('لا تملك صلاحية تحديث صور أصناف المتجر.', 'warning');
+      }
+      return 0;
+    }
+
+    let resolveWebFn:
+      | ((
+          p: Product,
+          cats: StoreCategory[],
+          opts: { sizePreset?: 'compact' | 'balanced' | 'sharp'; liveWebSearch?: boolean },
+        ) => Promise<string>)
+      | null = null;
+    if (options?.liveWebSearch) {
+      const mod = await import('./lib/webProductImages');
+      resolveWebFn = mod.resolveBestWebPhotoForProduct;
+    }
+
+    const updates: Array<{ id: string; imageUrl: string }> = [];
+    for (const p of remoteProducts) {
+      const nextImg = resolveWebFn
+        ? await resolveWebFn(p, storeCategories, {
+            sizePreset: options?.sizePreset || 'balanced',
+            liveWebSearch: true,
+          })
+        : resolveProductImage({ ...p, imageUrl: '' }, storeCategories);
+      if (nextImg && nextImg.length <= 295 && p.imageUrl !== nextImg) {
+        updates.push({ id: p.id, imageUrl: nextImg });
+      }
+    }
+
+    if (updates.length === 0) {
+      if (!options?.silent) {
+        showToast('جميع صور أصناف المتجر محدثة بالفعل بصور واقعية مضغوطة.', 'info');
+      }
+      return 0;
+    }
+    try {
+      const chunkSize = 350;
+      for (let i = 0; i < updates.length; i += chunkSize) {
+        const slice = updates.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        slice.forEach((item) => {
+          batch.update(doc(db, 'products', item.id), {
+            imageUrl: item.imageUrl,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      }
+      await loadProducts();
+      if (!options?.silent) {
+        showToast(
+          `تم استبدال وتحديث صور ${updates.length} صنفاً بصور واقعية مضغوطة من الويب`,
+          'success',
+        );
+      }
+      return updates.length;
+    } catch (error) {
+      if (!options?.silent) {
+        showToast('تعذّر تحديث بعض صور الأصناف، حاول مرة أخرى.', 'error');
+      }
+      console.warn('Refresh store images warning:', error);
+      return 0;
+    }
+  };
+
+  const handleSeedSampleOperations = async (options?: { silent?: boolean }): Promise<number> => {
+    const uid = auth.currentUser?.uid;
+    if (!uid || !(isOwner || permissions.manageMaintenance || permissions.manageOrders)) {
+      if (!options?.silent) {
+        showToast('لا تملك صلاحية إضافة كروت الصيانة أو طلبات المتجر.', 'warning');
+      }
+      return 0;
+    }
+
+    const canSeedTickets = isOwner || permissions.manageMaintenance;
+    const canSeedOrders = isOwner || permissions.manageOrders;
+    const existingTicketCodes = new Set(tickets.map((tk) => tk.ticketCode));
+    const existingOrderCodes = new Set(orders.map((o) => o.orderCode));
+
+    const sampleTickets = [
+      {
+        docId: 'sample-ticket-7101',
+        ticketCode: 'MTC-7101',
+        customerName: 'سالم بن سعيد الشنفري',
+        customerPhone: '99412830',
+        serviceMode: 'in_shop' as ServiceMode,
+        source: 'online' as const,
+        deviceType: 'لابتوب',
+        deviceBrand: 'Dell Latitude 5430',
+        issueSummary: 'توقف الشاشة فجأة عند التشغيل مع وميض في مؤشر الشحن',
+        area: 'السعادة',
+        address: 'تسليم داخل المركز — شارع 23 يوليو',
+        preferredSlot: 'اليوم مساءً (5:00 - 8:00 م)',
+        status: 'diagnosing' as TicketStatus,
+        quoteAmount: 0,
+        quoteNote: 'قيد الفحص الكهربائي لدائرة الشاشة واللوحة الأم',
+      },
+      {
+        docId: 'sample-ticket-7102',
+        ticketCode: 'MTC-7102',
+        customerName: 'فاطمة بنت علي الرواس',
+        customerPhone: '98234510',
+        serviceMode: 'in_shop' as ServiceMode,
+        source: 'admin' as const,
+        deviceType: 'طابعة / سكانر',
+        deviceBrand: 'HP LaserJet Pro M404',
+        issueSummary: 'سحب ورق مزدوج وتجعد الأوراق مع خطوط سوداء خفيفة بالطباعة',
+        area: 'صلالة الوسطى',
+        address: 'مكتب المحاسبة — وسط المدينة',
+        preferredSlot: 'غداً صباحاً (10:00 ص)',
+        status: 'quoted' as TicketStatus,
+        quoteAmount: 18,
+        quoteNote: 'تبديل رول السحب وتنظيف وحدة السخان بالكامل',
+      },
+      {
+        docId: 'sample-ticket-7103',
+        ticketCode: 'MTC-7103',
+        customerName: 'خالد بن محمد الكثيري',
+        customerPhone: '97156204',
+        serviceMode: 'in_shop' as ServiceMode,
+        source: 'online' as const,
+        deviceType: 'لابتوب',
+        deviceBrand: 'Lenovo ThinkPad T14',
+        issueSummary: 'ارتفاع حرارة الجهاز وصوت مرتفع من المروحة مع ضعف البطارية',
+        area: 'عوقد الشمالية',
+        address: 'تسليم في المركز',
+        preferredSlot: 'اليوم (4:00 - 6:00 م)',
+        status: 'in_progress' as TicketStatus,
+        quoteAmount: 24,
+        quoteNote: 'تبديل بطارية أصلية + تنظيف المروحة وتغيير المعجون الحراري',
+      },
+      {
+        docId: 'sample-ticket-7104',
+        ticketCode: 'MTC-7104',
+        customerName: 'مريم بنت حمد المرهون',
+        customerPhone: '96380912',
+        serviceMode: 'in_shop' as ServiceMode,
+        source: 'admin' as const,
+        deviceType: 'كمبيوتر مكتبي',
+        deviceBrand: 'ASUS Studio PC',
+        issueSummary: 'بطء شديد في إقلاع النظام والحاجة لترقية القرص الصلب إلى NVMe',
+        area: 'الدهاريز',
+        address: 'تسليم داخل المركز',
+        preferredSlot: 'جاهز للاستلام اليوم',
+        status: 'ready' as TicketStatus,
+        quoteAmount: 35,
+        quoteNote: 'تم تركيب قرص 1TB NVMe وتثبيت ويندوز 11 والبرامج الأساسية',
+      },
+      {
+        docId: 'sample-ticket-7105',
+        ticketCode: 'MTC-7105',
+        customerName: 'طارق بن ناصر باعمر',
+        customerPhone: '95812467',
+        serviceMode: 'on_site' as ServiceMode,
+        source: 'online' as const,
+        deviceType: 'شبكة وراوتر',
+        deviceBrand: 'TP-Link Deco Mesh',
+        issueSummary: 'ضعف تغطية الواي فاي في الطابق العلوي والحاجة لربط نقاط توزيع جديدة',
+        area: 'صلالة الجديدة',
+        address: 'فيلا رقم 14 بالقرب من مسجد الشنفري',
+        preferredSlot: 'غداً عصراً (5:00 م)',
+        status: 'received' as TicketStatus,
+        quoteAmount: 0,
+        quoteNote: '',
+      },
+    ];
+
+    const catalogPool = products.length > 0 ? products : STARTER_PRODUCTS.map((p, idx) => ({
+      ...p,
+      id: `starter-${idx + 1}`,
+      createdAt: null,
+      updatedAt: null,
+    }));
+    const pickItem = (idx: number, qty = 1) => {
+      const p = catalogPool[idx % catalogPool.length] || STARTER_PRODUCTS[0];
+      const img = resolveProductImage(p, storeCategories);
+      return {
+        productId: 'id' in p && p.id ? p.id : `starter-${idx + 1}`,
+        name: p.name.slice(0, 120),
+        price: Number(p.price) || 15,
+        costPrice: Number(p.costPrice) || 10,
+        qty,
+        imageUrl: img.slice(0, 300),
+      };
+    };
+
+    const sampleOrders = [
+      {
+        docId: 'sample-order-8101',
+        orderCode: 'ORD-8101',
+        customerName: 'عبدالله بن سالم الهنائي',
+        customerPhone: '99184520',
+        deliveryMethod: 'delivery' as DeliveryMethod,
+        deliveryArea: 'السعادة',
+        deliverySlot: 'اليوم مساءً (6:00 - 9:00 م)',
+        deliveryFee: 2,
+        paymentMethod: 'cod' as const,
+        paymentReference: '',
+        address: 'حي السعادة الجنوبية — شارع المجمع الرياضي',
+        items: [pickItem(0, 1)],
+        notes: 'يرجى التواصل قبل وصول المندوب بـ 15 دقيقة',
+        status: 'new' as OrderStatus,
+      },
+      {
+        docId: 'sample-order-8102',
+        orderCode: 'ORD-8102',
+        customerName: 'نورة بنت سعيد المعشني',
+        customerPhone: '98541209',
+        deliveryMethod: 'pickup' as DeliveryMethod,
+        deliveryArea: 'صلالة الوسطى',
+        deliverySlot: 'استلام من المحل اليوم',
+        deliveryFee: 0,
+        paymentMethod: 'bank_muscat' as const,
+        paymentReference: 'BM-774920',
+        address: 'استلام مباشر من المعرض — شارع 23 يوليو',
+        items: [pickItem(3, 1)],
+        notes: 'تم التحويل عبر تطبيق بنك مسقط',
+        status: 'confirmed' as OrderStatus,
+      },
+      {
+        docId: 'sample-order-8103',
+        orderCode: 'ORD-8103',
+        customerName: 'ياسر بن خلفان البلوشي',
+        customerPhone: '97423180',
+        deliveryMethod: 'delivery' as DeliveryMethod,
+        deliveryArea: 'عوقد الشمالية',
+        deliverySlot: 'غداً صباحاً (10:00 ص - 1:00 م)',
+        deliveryFee: 2,
+        paymentMethod: 'online_card' as const,
+        paymentReference: 'CARD-5581',
+        address: 'عوقد الشمالية — مربع ج — بناية 8',
+        items: [pickItem(1, 1)],
+        notes: 'طلب تغليف محكم مع الفاتورة الضريبية',
+        status: 'preparing' as OrderStatus,
+      },
+      {
+        docId: 'sample-order-8104',
+        orderCode: 'ORD-8104',
+        customerName: 'أمل بنت راشد الحارثي',
+        customerPhone: '96198430',
+        deliveryMethod: 'pickup' as DeliveryMethod,
+        deliveryArea: 'صلالة الجديدة',
+        deliverySlot: 'جاهز للاستلام من المركز',
+        deliveryFee: 0,
+        paymentMethod: 'oman_arab_bank' as const,
+        paymentReference: 'OAB-33910',
+        address: 'استلام من المحل',
+        items: [pickItem(4, 2)],
+        notes: 'تجهيز ضمان المركز مع الطلب',
+        status: 'ready' as OrderStatus,
+      },
+      {
+        docId: 'sample-order-8105',
+        orderCode: 'ORD-8105',
+        customerName: 'هيثم بن عوض المشيخي',
+        customerPhone: '95309142',
+        deliveryMethod: 'delivery' as DeliveryMethod,
+        deliveryArea: 'الدهاريز',
+        deliverySlot: 'تم التسليم',
+        deliveryFee: 1.5,
+        paymentMethod: 'cod' as const,
+        paymentReference: '',
+        address: 'الدهاريز الشمالية — مقابل الحديقة',
+        items: [pickItem(2, 1)],
+        notes: 'تم التسليم والتحصيل بنجاح',
+        status: 'completed' as OrderStatus,
+      },
+    ];
+
+    try {
+      const batch = writeBatch(db);
+      let addedCount = 0;
+
+      if (canSeedTickets) {
+        sampleTickets.forEach((tk) => {
+          if (existingTicketCodes.has(tk.ticketCode)) return;
+          const ref = doc(db, 'maintenance', tk.docId);
+          batch.set(ref, {
+            ticketCode: tk.ticketCode,
+            ownerId: uid,
+            customerName: tk.customerName,
+            customerPhone: tk.customerPhone,
+            serviceMode: tk.serviceMode,
+            source: tk.source,
+            deviceType: tk.deviceType,
+            deviceBrand: tk.deviceBrand,
+            issueSummary: tk.issueSummary,
+            area: tk.area,
+            address: tk.address,
+            preferredSlot: tk.preferredSlot,
+            status: tk.status,
+            quoteAmount: tk.quoteAmount,
+            quoteNote: tk.quoteNote,
+            assignedTechId: '',
+            assignedTechName: '',
+            partsUsed: [],
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          addedCount += 1;
+        });
+      }
+
+      if (canSeedOrders) {
+        sampleOrders.forEach((ord) => {
+          if (existingOrderCodes.has(ord.orderCode)) return;
+          const itemsTotal = ord.items.reduce(
+            (sum, it) => sum + Number(it.price || 0) * Number(it.qty || 1),
+            0,
+          );
+          const ref = doc(db, 'orders', ord.docId);
+          batch.set(ref, {
+            orderCode: ord.orderCode,
+            ownerId: uid,
+            customerName: ord.customerName,
+            customerPhone: ord.customerPhone,
+            deliveryMethod: ord.deliveryMethod,
+            deliveryArea: ord.deliveryArea,
+            deliverySlot: ord.deliverySlot,
+            deliveryFee: ord.deliveryFee,
+            paymentMethod: ord.paymentMethod,
+            paymentReference: ord.paymentReference,
+            address: ord.address,
+            items: ord.items,
+            totalAmount: Number((itemsTotal + ord.deliveryFee).toFixed(3)),
+            notes: ord.notes,
+            status: ord.status,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          addedCount += 1;
+        });
+      }
+
+      if (addedCount === 0) {
+        if (!options?.silent) {
+          showToast('الكروت التجريبية للصيانة والمتجر مسجّلة بالفعل.', 'info');
+        }
+        return 0;
+      }
+
+      await batch.commit();
+      try {
+        localStorage.setItem('mtc_sample_ops_seeded_v1', '1');
+      } catch {
+        // ignore storage restrictions
+      }
+      if (!options?.silent) {
+        showToast(`تم تسجيل ${addedCount} كروت تجريبية (صيانة + متجر) بنجاح`, 'success');
+      }
+      return addedCount;
+    } catch (error) {
+      if (!options?.silent) {
+        showToast('تعذّر إضافة الكروت التجريبية، تحقق من الاتصال والصلاحيات.', 'error');
+      }
+      console.warn('Seed sample operations warning:', error);
+      return 0;
+    }
+  };
+
+  // Auto-clean legacy deleted product_* URLs in Firestore once for authorized staff/owner
+  const autoImageSyncDoneRef = useRef(false);
+  useEffect(() => {
+    if (autoImageSyncDoneRef.current) return;
+    if (!auth.currentUser || !(isOwner || permissions.manageProducts)) return;
+    if (remoteProducts.length === 0) return;
+    const hasLegacy = remoteProducts.some((p) => isLegacyProductImageUrl(p.imageUrl) && p.imageUrl.includes('/assets/images/product_'));
+    if (!hasLegacy) return;
+    autoImageSyncDoneRef.current = true;
+    handleRefreshAllStoreImages({ silent: true });
+  }, [remoteProducts, isOwner, permissions.manageProducts]);
+
+  // One-time guarded seed of sample Maintenance tickets & Store orders for owner/admin
+  const autoSampleOpsSeedDoneRef = useRef(false);
+  useEffect(() => {
+    if (autoSampleOpsSeedDoneRef.current) return;
+    if (!auth.currentUser || !canAccessAdmin) return;
+    if (!(isOwner || (permissions.manageMaintenance && permissions.manageOrders))) return;
+    try {
+      if (localStorage.getItem('mtc_sample_ops_seeded_v1') === '1') {
+        autoSampleOpsSeedDoneRef.current = true;
+        return;
+      }
+    } catch {
+      // continue
+    }
+    const timer = window.setTimeout(() => {
+      if (autoSampleOpsSeedDoneRef.current) return;
+      autoSampleOpsSeedDoneRef.current = true;
+      handleSeedSampleOperations({ silent: true });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [canAccessAdmin, isOwner, permissions.manageMaintenance, permissions.manageOrders]);
+
   const handleSaveProduct = async (
     data: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
     editId?: string,
-  ) => {
+  ): Promise<Product | null> => {
     if (!auth.currentUser || !emailVerifiedOrStaff) {
       showToast('يرجى تسجيل الدخول بحساب مفعّل أولاً لحفظ المنتجات', 'warning');
-      return;
+      return null;
     }
 
-    const sanitized: Record<string, unknown> = {
+    const rawSpecs = (data.specs || '').trim();
+    const sanitized: Omit<Product, 'id' | 'createdAt' | 'updatedAt'> = {
       name: data.name.trim().slice(0, 120),
       category: data.category,
       brand: (data.brand.trim() || 'متنوع').slice(0, 60),
@@ -1689,35 +2282,47 @@ export default function App() {
       costPrice: Number.isFinite(data.costPrice)
         ? Math.max(0, Math.min(50000, Number(data.costPrice)))
         : 0,
-      stockQty: Number.isFinite(data.stockQty)
-        ? Math.max(0, Math.min(9999, Math.trunc(data.stockQty)))
-        : 0,
-      status: data.status,
-      warranty: (data.warranty.trim() || 'ضمان المركز').slice(0, 80),
-      specs: data.specs.trim().slice(0, 400),
+      stockQty: data.isService
+        ? 0
+        : Number.isFinite(data.stockQty)
+          ? Math.max(0, Math.min(9999, Math.trunc(data.stockQty)))
+          : 0,
+      isService: Boolean(data.isService),
+      status: data.isService ? 'in_stock' : data.status,
+      warranty: (data.warranty.trim() || 'بدون ضمان').slice(0, 80),
+      specs: (rawSpecs.length >= 2 ? rawSpecs : 'لا توجد ملاحظات').slice(0, 400),
       imageUrl: (data.imageUrl.trim() || IMAGES.laptopPro).slice(0, 300),
       featured: Boolean(data.featured),
     };
 
     const path = editId ? `products/${editId}` : 'products';
     try {
+      let savedId = editId || '';
       if (editId) {
         await updateDoc(doc(db, 'products', editId), {
           ...sanitized,
           updatedAt: serverTimestamp(),
         });
-        showToast('تم تحديث بيانات المنتج', 'success');
+        showToast('تم تحديث بيانات الصنف', 'success');
       } else {
-        await addDoc(collection(db, 'products'), {
+        const docRef = await addDoc(collection(db, 'products'), {
           ...sanitized,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        showToast('تمت إضافة المنتج إلى المتجر', 'success');
+        savedId = docRef.id;
+        showToast('تمت إضافة الصنف بنجاح', 'success');
       }
       await loadProducts();
+      return {
+        id: savedId,
+        ...sanitized,
+        createdAt: null,
+        updatedAt: null,
+      };
     } catch (error) {
       handleFirestoreError(error, editId ? OperationType.UPDATE : OperationType.CREATE, path);
+      return null;
     }
   };
 
@@ -1744,6 +2349,11 @@ export default function App() {
       const cleanCat = /^[a-z0-9_-]{2,40}$/.test(String(data.category || ''))
         ? data.category
         : 'accessories';
+      const detectedService = isServiceProduct({
+        isService: data.isService,
+        category: cleanCat,
+        name: cleanName,
+      });
       return {
         name: cleanName,
         category: cleanCat,
@@ -1752,10 +2362,13 @@ export default function App() {
         costPrice: Number.isFinite(data.costPrice)
           ? Math.max(0, Math.min(50000, Number(data.costPrice)))
           : 0,
-        stockQty: Number.isFinite(data.stockQty)
-          ? Math.max(0, Math.min(9999, Math.trunc(Number(data.stockQty))))
-          : 0,
-        status: data.status,
+        stockQty: detectedService
+          ? 0
+          : Number.isFinite(data.stockQty)
+            ? Math.max(0, Math.min(9999, Math.trunc(Number(data.stockQty))))
+            : 0,
+        isService: detectedService,
+        status: detectedService ? 'in_stock' : data.status,
         warranty: ((data.warranty || '').trim() || 'ضمان المركز').slice(0, 80),
         specs: cleanSpecs,
         imageUrl: ((data.imageUrl || '').trim() || IMAGES.laptopPro).slice(0, 300),
@@ -1849,10 +2462,107 @@ export default function App() {
   const handleDeleteProduct = async (id: string) => {
     try {
       await deleteDoc(doc(db, 'products', id));
-      await loadProducts();
+      setRemoteProducts((prev) => prev.filter((p) => p.id !== id));
       showToast('تم حذف المنتج', 'info');
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `products/${id}`);
+    }
+  };
+
+  const handleUpdateProductStock = async (productId: string, newStockQty: number) => {
+    const safeQty = Math.max(0, Math.min(99999, Math.trunc(Number(newStockQty) || 0)));
+    const nextStatus = safeQty === 0 ? 'out_of_stock' : safeQty <= 3 ? 'low_stock' : 'in_stock';
+    try {
+      await updateDoc(doc(db, 'products', productId), {
+        stockQty: safeQty,
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      setRemoteProducts((prev) =>
+        prev.map((p) =>
+          p.id === productId ? { ...p, stockQty: safeQty, status: nextStatus } : p,
+        ),
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
+      throw error;
+    }
+  };
+
+  const handleBulkUpdateProductStocks = async (
+    updates: { productId: string; newStockQty: number }[],
+  ) => {
+    if (updates.length === 0) return;
+    const sanitized = updates.map((u) => {
+      const safeQty = Math.max(0, Math.min(99999, Math.trunc(Number(u.newStockQty) || 0)));
+      const nextStatus: Product['status'] =
+        safeQty === 0 ? 'out_of_stock' : safeQty <= 3 ? 'low_stock' : 'in_stock';
+      return { productId: u.productId, stockQty: safeQty, status: nextStatus };
+    });
+
+    const CHUNK_SIZE = isOwner ? 50 : 10;
+    try {
+      for (let i = 0; i < sanitized.length; i += CHUNK_SIZE) {
+        const chunk = sanitized.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(db, 'products', item.productId), {
+            stockQty: item.stockQty,
+            status: item.status,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+      const patchMap = new Map(sanitized.map((item) => [item.productId, item]));
+      setRemoteProducts((prev) =>
+        prev.map((p) => {
+          const hit = patchMap.get(p.id);
+          return hit ? { ...p, stockQty: hit.stockQty, status: hit.status } : p;
+        }),
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'products/batch_stock');
+      throw error;
+    }
+  };
+
+  const handleAddShortage = async (
+    data: Omit<ShortageItem, 'id' | 'createdAt' | 'updatedAt'>,
+  ) => {
+    try {
+      await addDoc(collection(db, 'shortages'), {
+        ...data,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      showToast('تعذّر إضافة الناقص، تحقق من الصلاحيات.', 'error');
+      handleFirestoreError(error, OperationType.CREATE, 'shortages');
+      throw error;
+    }
+  };
+
+  const handleUpdateShortage = async (id: string, patch: Partial<ShortageItem>) => {
+    try {
+      await updateDoc(doc(db, 'shortages', id), {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      showToast('تعذّر تحديث حالة الناقص.', 'error');
+      handleFirestoreError(error, OperationType.UPDATE, `shortages/${id}`);
+      throw error;
+    }
+  };
+
+  const handleDeleteShortage = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'shortages', id));
+    } catch (error) {
+      showToast('تعذّر حذف الناقص.', 'error');
+      handleFirestoreError(error, OperationType.DELETE, `shortages/${id}`);
+      throw error;
     }
   };
 
@@ -1986,7 +2696,7 @@ export default function App() {
           const delta = nextQty - (prevCounts.get(prodId) || 0);
           if (delta > 0 && !prodId.startsWith('demo-')) {
             const prod = remoteProducts.find((p) => p.id === prodId);
-            if (prod) {
+            if (prod && !isServiceProduct(prod)) {
               const newStock = Math.max(0, prod.stockQty - delta);
               await updateDoc(doc(db, 'products', prodId), {
                 stockQty: newStock,
@@ -2363,7 +3073,7 @@ export default function App() {
     for (const item of data.items) {
       if (item.productId && !item.productId.startsWith('demo-')) {
         const prod = remoteProducts.find((p) => p.id === item.productId);
-        if (prod) {
+        if (prod && !isServiceProduct(prod)) {
           const newQty = prod.stockQty + item.qty;
           await updateDoc(doc(db, 'products', prod.id), {
             stockQty: newQty,
@@ -2379,12 +3089,92 @@ export default function App() {
     showToast(`تم تسجيل فاتورة الشراء ${data.purchaseCode} وتحديث المخزون`, 'success');
   };
 
+  const handleUpdatePurchase = async (
+    id: string,
+    data: Omit<PurchaseRecord, 'id' | 'createdAt' | 'createdBy' | 'createdByName' | 'purchaseCode'>,
+    previousPurchase?: PurchaseRecord,
+  ) => {
+    const cleanPayload: Record<string, unknown> = {
+      supplierName: data.supplierName,
+      items: data.items,
+      totalAmount: data.totalAmount,
+      paidAmount: data.paidAmount,
+      paymentAccount: data.paymentAccount,
+      updatedAt: serverTimestamp(),
+    };
+    if (data.supplierId !== undefined) cleanPayload.supplierId = data.supplierId;
+    if (data.supplierPhone !== undefined) cleanPayload.supplierPhone = data.supplierPhone;
+    if (data.subtotal !== undefined) cleanPayload.subtotal = data.subtotal;
+    if (data.taxPercent !== undefined) cleanPayload.taxPercent = data.taxPercent;
+    if (data.taxAmount !== undefined) cleanPayload.taxAmount = data.taxAmount;
+    if (data.notes !== undefined) cleanPayload.notes = data.notes;
+
+    await updateDoc(doc(db, 'purchases', id), cleanPayload);
+
+    // Reconcile inventory stock deltas when quantities/items changed
+    const deltaMap = new Map<string, { delta: number; lastCost?: number }>();
+    if (previousPurchase) {
+      for (const oldItem of previousPurchase.items) {
+        if (oldItem.productId && !oldItem.productId.startsWith('demo-')) {
+          const cur = deltaMap.get(oldItem.productId) || { delta: 0 };
+          cur.delta -= oldItem.qty;
+          deltaMap.set(oldItem.productId, cur);
+        }
+      }
+    }
+    for (const newItem of data.items) {
+      if (newItem.productId && !newItem.productId.startsWith('demo-')) {
+        const cur = deltaMap.get(newItem.productId) || { delta: 0 };
+        cur.delta += newItem.qty;
+        cur.lastCost = newItem.unitCost;
+        deltaMap.set(newItem.productId, cur);
+      }
+    }
+
+    let stockUpdated = false;
+    for (const [productId, { delta, lastCost }] of deltaMap.entries()) {
+      const prod = remoteProducts.find((p) => p.id === productId);
+      if (prod && !isServiceProduct(prod) && (delta !== 0 || (lastCost !== undefined && lastCost !== prod.costPrice))) {
+        const newQty = Math.max(0, prod.stockQty + delta);
+        await updateDoc(doc(db, 'products', prod.id), {
+          stockQty: newQty,
+          ...(lastCost !== undefined ? { costPrice: lastCost } : {}),
+          status: newQty === 0 ? 'out_of_stock' : newQty <= 3 ? 'low_stock' : 'in_stock',
+          updatedAt: serverTimestamp(),
+        });
+        stockUpdated = true;
+      }
+    }
+    if (stockUpdated) await loadProducts();
+    showToast(
+      `تم تحديث فاتورة الشراء ${previousPurchase?.purchaseCode || ''} بنجاح`,
+      'success',
+    );
+  };
+
   const handleRecordExpense = async (data: Omit<ExpenseRecord, 'id' | 'createdAt'>) => {
-    await addDoc(collection(db, 'expenses'), {
-      ...data,
+    const cleanPayload: Record<string, unknown> = {
+      title: data.title,
+      category: data.category,
+      amount: data.amount,
+      paymentAccount: data.paymentAccount,
+      notes: data.notes ?? '',
+      createdBy: data.createdBy,
+      createdByName: data.createdByName,
       createdAt: serverTimestamp(),
-    });
-    showToast(`تم تسجيل المصروف وخصمه من الرصيد (${data.title})`, 'success');
+    };
+    if (data.voucherCode) cleanPayload.voucherCode = data.voucherCode;
+    if (data.supplierId) cleanPayload.supplierId = data.supplierId;
+    if (data.supplierName) cleanPayload.supplierName = data.supplierName;
+    if (data.isSupplierPayment) cleanPayload.isSupplierPayment = true;
+
+    await addDoc(collection(db, 'expenses'), cleanPayload);
+    showToast(
+      data.isSupplierPayment && data.supplierName
+        ? `تم تسجيل سند الصرف وسداد دين المورد ${data.supplierName} بنجاح`
+        : `تم تسجيل سند الصرف وخصمه من الرصيد (${data.title})`,
+      'success',
+    );
   };
 
   const handleDeleteExpense = async (id: string) => {
@@ -2409,7 +3199,7 @@ export default function App() {
     // Update stock for returned product
     if (data.productId && !data.productId.startsWith('demo-')) {
       const prod = remoteProducts.find((p) => p.id === data.productId);
-      if (prod) {
+      if (prod && !isServiceProduct(prod)) {
         const nextQty =
           data.returnType === 'sales'
             ? prod.stockQty + data.qty
@@ -2508,9 +3298,28 @@ export default function App() {
     }
   };
 
+  const activeTicketsCount = useMemo(
+    () => tickets.filter((tk) => !['delivered', 'cancelled'].includes(tk.status)).length,
+    [tickets],
+  );
+  const activeOrdersCount = useMemo(
+    () => orders.filter((o) => !['completed', 'cancelled'].includes(o.status)).length,
+    [orders],
+  );
+  const canOpenTicketsNav =
+    canAccessAdmin &&
+    hasMenuPerm(currentUserProfile, isOwner, 'menu_tickets', permissions.manageMaintenance);
+  const canOpenOrdersNav =
+    canAccessAdmin &&
+    hasMenuPerm(currentUserProfile, isOwner, 'menu_orders', permissions.manageOrders);
+
+  const openAdminAtTab = (targetTab: string) => {
+    setInitialAdminTab(targetTab);
+    navigate('admin');
+  };
+
   const navItems: { id: AppView; label: string }[] = [
     { id: 'home', label: t('الرئيسية', 'Home') },
-    { id: 'store', label: t('المتجر', 'Store') },
     { id: 'maintenance', label: t('الصيانة', 'Maintenance') },
     { id: 'tracking', label: t('طلباتي', 'My Orders') },
     ...(canAccessAdmin ? [{ id: 'admin' as AppView, label: t('لوحة التحكم', 'Dashboard') }] : []),
@@ -2574,18 +3383,30 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#f4f8fd] text-slate-900 flex flex-col">
-      {/* Top Bar — Full-width on Windows Desktop + Bilingual Toggle */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md pt-safe">
-        <div className="mx-auto flex h-14 sm:h-16 w-full max-w-[1280px] lg:max-w-[80%] items-center justify-between gap-4 px-4 sm:px-6 xl:px-10">
+      {/* Top Bar — Slim edge-to-edge in Admin ERP mode to maximize workspace */}
+      <header className="no-print sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md pt-safe">
+        <div
+          className={`mx-auto flex items-center justify-between gap-3 ${
+            view === 'admin'
+              ? 'h-11 w-full max-w-none px-3'
+              : 'h-14 sm:h-16 w-full max-w-[1280px] lg:max-w-[80%] px-4 sm:px-6 xl:px-10'
+          }`}
+        >
           <button
             type="button"
             onClick={() => navigate('home')}
-            className="text-base sm:text-lg font-bold tracking-tight bg-gradient-to-l from-slate-900 via-sky-900 to-sky-700 bg-clip-text text-transparent whitespace-nowrap shrink-0"
+            className={`${
+              view === 'admin' ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
+            } font-bold tracking-tight bg-gradient-to-l from-slate-900 via-sky-900 to-sky-700 bg-clip-text text-transparent whitespace-nowrap shrink-0`}
           >
             {t(SHOP_INFO.name, SHOP_INFO.nameEn)}
           </button>
 
-          <nav className="hidden lg:flex items-center gap-7 text-sm font-medium text-slate-600">
+          <nav
+            className={`hidden lg:flex items-center font-medium text-slate-600 ${
+              view === 'admin' ? 'gap-4 text-xs' : 'gap-6 text-sm'
+            }`}
+          >
             {navItems.map((item) => (
               <button
                 key={item.id}
@@ -2600,6 +3421,34 @@ export default function App() {
                 {item.label}
               </button>
             ))}
+
+            {canOpenTicketsNav && (
+              <button
+                type="button"
+                onClick={() => openAdminAtTab('tickets')}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-amber-300 bg-amber-50/90 px-2.5 py-1 text-xs font-bold text-amber-900 hover:bg-amber-100 transition-colors"
+              >
+                <Wrench className="h-3.5 w-3.5 text-amber-600" />
+                <span>{t('متابعة الصيانة', 'Maintenance')}</span>
+                <span className="rounded-md bg-amber-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                  {activeTicketsCount}
+                </span>
+              </button>
+            )}
+
+            {canOpenOrdersNav && (
+              <button
+                type="button"
+                onClick={() => openAdminAtTab('orders')}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-emerald-300 bg-emerald-50/90 px-2.5 py-1 text-xs font-bold text-emerald-900 hover:bg-emerald-100 transition-colors"
+              >
+                <ShoppingBag className="h-3.5 w-3.5 text-emerald-600" />
+                <span>{t('متابعة المتجر', 'Store Orders')}</span>
+                <span className="rounded-md bg-emerald-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                  {activeOrdersCount}
+                </span>
+              </button>
+            )}
           </nav>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -2608,59 +3457,113 @@ export default function App() {
               type="button"
               onClick={toggleLang}
               title={t('Switch to English', 'التبديل للعربية')}
-              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-2.5 sm:px-3 text-xs font-bold text-sky-800 hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0"
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-bold text-sky-800 hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0 ${
+                view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'
+              }`}
             >
-              <Globe className="h-4 w-4 text-sky-600" />
+              <Globe className="h-3.5 w-3.5 text-sky-600" />
               <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
             </button>
 
+            {/* Separate Customer Login / Account Button */}
             {!user ? (
               <button
                 type="button"
                 onClick={openSignIn}
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3.5 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700 transition-colors whitespace-nowrap shrink-0"
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 hover:border-emerald-300 transition-colors whitespace-nowrap shrink-0 ${
+                  view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'
+                }`}
               >
-                <LogIn className="h-4 w-4 text-sky-600" />
-                <span>{t('تسجيل الدخول', 'Sign In')}</span>
+                <LogIn className="h-3.5 w-3.5 text-emerald-600" />
+                <span>{t('دخول العملاء', 'Customers')}</span>
               </button>
-            ) : canAccessAdmin ? (
-              <button
-                type="button"
-                onClick={() => navigate(view === 'admin' ? 'home' : 'admin')}
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-2.5 sm:px-3.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0"
-              >
-                <UserIcon className="h-4 w-4 text-sky-600" />
-                <span>{view === 'admin' ? t('المتجر', 'Store') : t('لوحة التحكم', 'Dashboard')}</span>
-              </button>
-            ) : (
+            ) : !canAccessAdmin ? (
               <button
                 type="button"
                 onClick={() => navigate('tracking')}
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700 transition-colors whitespace-nowrap shrink-0"
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0 ${
+                  view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'
+                }`}
               >
-                <UserIcon className="h-4 w-4 text-sky-600" />
+                <UserIcon className="h-3.5 w-3.5 text-emerald-600" />
                 <span>{t('حسابي', 'Account')}</span>
               </button>
-            )}
+            ) : null}
 
+            {/* Dedicated Authorized Staff Login Button (hedia & turky / registered staff) right next to Dashboard */}
             <button
               type="button"
-              onClick={() => setCartOpen(true)}
-              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-sky-600 to-cyan-600 px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white hover:from-sky-700 hover:to-cyan-700 shadow-xs shadow-sky-600/20 transition-all whitespace-nowrap shrink-0"
-            >
-              <ShoppingBag className="h-4 w-4" />
-              <span>{t('السلة', 'Cart')}</span>
-              {cartCount > 0 && (
-                <span className="font-mono tabular-nums">({cartCount})</span>
+              onClick={openStaffLogin}
+              title={t(
+                'دخول المصرح لهم فقط (الموظفون المسجّلون مثل hedia و turky)',
+                'Authorized Staff Sign In Only (hedia & turky)',
               )}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/90 px-2.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 hover:border-indigo-300 transition-colors whitespace-nowrap shrink-0 ${
+                view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'
+              }`}
+            >
+              <KeyRound className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+              <span className="hidden sm:inline">{t('دخول المصرح لهم', 'Staff Login')}</span>
+              <span className="sm:hidden">{t('المصرح لهم', 'Staff')}</span>
             </button>
+
+            {/* Dashboard Icon / Button — Owner Login when signed out, or opens Dashboard for signed-in Owner/Staff */}
+            <button
+              type="button"
+              onClick={() => {
+                if (user && canAccessAdmin) {
+                  navigate(view === 'admin' ? 'home' : 'admin');
+                } else {
+                  openOwnerDashboardLogin();
+                }
+              }}
+              title={
+                user && canAccessAdmin
+                  ? view === 'admin'
+                    ? t('العودة للرئيسية', 'Back to Home')
+                    : t('فتح لوحة التحكم', 'Open Dashboard')
+                  : t('دخول المالك إلى لوحة التحكم', 'Owner Dashboard Login')
+              }
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                user && canAccessAdmin
+                  ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                  : 'border-amber-300 bg-amber-50/90 text-amber-900 hover:bg-amber-100'
+              } ${view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'}`}
+            >
+              <ShieldCheck
+                className={`h-4 w-4 shrink-0 ${
+                  user && canAccessAdmin ? 'text-sky-600' : 'text-amber-600'
+                }`}
+              />
+              <span className="hidden sm:inline">
+                {user && canAccessAdmin
+                  ? view === 'admin'
+                    ? t('الرئيسية', 'Home')
+                    : t('لوحة التحكم', 'Dashboard')
+                  : t('لوحة التحكم', 'Dashboard')}
+              </span>
+            </button>
+
+            {view !== 'admin' && (
+              <button
+                type="button"
+                onClick={() => setCartOpen(true)}
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-sky-600 to-cyan-600 px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white hover:from-sky-700 hover:to-cyan-700 shadow-xs shadow-sky-600/20 transition-all whitespace-nowrap shrink-0"
+              >
+                <ShoppingBag className="h-4 w-4" />
+                <span>{t('السلة', 'Cart')}</span>
+                {cartCount > 0 && (
+                  <span className="font-mono tabular-nums">({cartCount})</span>
+                )}
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Email Verification Reminder Banner (skip for @mtc-salalah.com staff accounts) */}
-      {user && !user.emailVerified && !isInternalStaffEmail(user.email) && (
-        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5">
+      {/* Email Verification Reminder Banner (skip for @mtc-salalah.com staff and phone-registered customer accounts) */}
+      {user && !user.emailVerified && !isInternalStaffEmail(user.email) && !isPhoneCustomerEmail(user.email) && (
+        <div className="no-print bg-amber-50 border-b border-amber-200 px-4 py-2.5">
           <div className="mx-auto max-w-[1280px] lg:max-w-[80%] flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
             <div className="flex items-center gap-2">
               <MailCheck className="h-4 w-4 text-amber-600 shrink-0" />
@@ -2695,7 +3598,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex-1 pb-24 lg:pb-12">
+      <main className={view === 'admin' ? 'flex-1 pb-16 lg:pb-1' : 'flex-1 pb-24 lg:pb-12'}>
         {view === 'home' && (
           <div className="animate-fade-up">
             {/* Section 1: Vibrant Light-Tech Hero */}
@@ -3237,6 +4140,7 @@ export default function App() {
           <div className="animate-fade-up">
             <MaintenanceView
               user={user}
+              defaultPhone={currentUserProfile?.phone || extractPhoneFromCustomerEmail(user?.email)}
               submitting={submitting}
               customersLedger={canAccessAdmin ? customersLedger : []}
               onSignIn={openSignIn}
@@ -3300,76 +4204,97 @@ export default function App() {
 
         {view === 'admin' && dashboardUnlocked && canAccessAdmin && user && (
           <div className="animate-fade-up">
-            <AdminDashboard
-              user={user}
-              authReady={authReady}
-              permissions={permissions}
-              currentUserProfile={currentUserProfile}
-              products={products}
-              customCategories={storeCategories}
-              onAddStoreCategory={handleAddStoreCategory}
-              onDeleteStoreCategory={handleDeleteStoreCategory}
-              orders={orders}
-              tickets={tickets}
-              technicians={technicians}
-              invoices={invoices}
-              quotations={quotations}
-              suppliers={suppliers}
-              customersLedger={customersLedger}
-              purchases={purchases}
-              expenses={expenses}
-              receipts={receipts}
-              returnsLedger={returnsLedger}
-              transfers={transfers}
-              feedbackList={feedbackList}
-              dailyLogs={dailyLogs}
-              usersList={usersList}
-              staffInvites={staffInvites}
-              hasRemoteProducts={remoteProducts.length > 0}
-              onNotify={showToast}
-              onSeedCatalog={handleSeedCatalog}
-              onClearRecords={handleClearRecords}
-              onSaveProduct={handleSaveProduct}
-              onBulkImportProducts={handleBulkImportProducts}
-              onDeleteProduct={handleDeleteProduct}
-              onUpdateTicket={handleAdminUpdateTicket}
-              onDeleteTicket={handleDeleteTicket}
-              onStaffSignTicket={handleStaffSignTicket}
-              onUpdateOrder={handleAdminUpdateOrder}
-              onDeleteOrder={handleDeleteOrder}
-              onSaveQuotation={handleSaveQuotation}
-              onDeleteQuotation={handleDeleteQuotation}
-              onRecordQuotationPrint={handleRecordQuotationPrint}
-              onConvertQuotationToInvoice={handleConvertQuotationToInvoice}
-              onSignQuotationCustomer={handleSignQuotationCustomer}
-              onAddSupplier={handleAddSupplier}
-              onDeleteSupplier={handleDeleteSupplier}
-              onAddCustomerLedger={handleAddCustomerLedger}
-              onBulkImportParties={handleBulkImportParties}
-              onDeleteCustomerLedger={handleDeleteCustomerLedger}
-              onRecordPurchase={handleRecordPurchase}
-              onDeletePurchase={handleDeletePurchase}
-              onRecordExpense={handleRecordExpense}
-              onDeleteExpense={handleDeleteExpense}
-              onRecordReceipt={handleRecordReceipt}
-              onDeleteReceipt={handleDeleteReceipt}
-              onRecordReturn={handleRecordReturn}
-              onDeleteReturn={handleDeleteReturn}
-              onRecordTransfer={handleRecordTransfer}
-              onDeleteTransfer={handleDeleteTransfer}
-              onUpdateFeedbackStatus={handleUpdateFeedbackStatus}
-              onDeleteFeedback={handleDeleteFeedback}
-              onLogDailyActivity={handleLogDailyActivity}
-              soundEnabled={soundEnabled}
-              onToggleSound={handleToggleSound}
-              onSwitchUser={openDashboardLogin}
-            />
+            <Suspense
+              fallback={
+                <div className="flex min-h-[50vh] items-center justify-center p-8 text-sm font-bold text-slate-600">
+                  جارٍ تحميل لوحة التحكم...
+                </div>
+              }
+            >
+              <AdminDashboard
+                user={user}
+                authReady={authReady}
+                permissions={permissions}
+                currentUserProfile={currentUserProfile}
+                products={products}
+                customCategories={storeCategories}
+                onAddStoreCategory={handleAddStoreCategory}
+                onDeleteStoreCategory={handleDeleteStoreCategory}
+                orders={orders}
+                tickets={tickets}
+                technicians={technicians}
+                invoices={invoices}
+                quotations={quotations}
+                suppliers={suppliers}
+                customersLedger={customersLedger}
+                purchases={purchases}
+                expenses={expenses}
+                receipts={receipts}
+                returnsLedger={returnsLedger}
+                transfers={transfers}
+                feedbackList={feedbackList}
+                dailyLogs={dailyLogs}
+                usersList={usersList}
+                staffInvites={staffInvites}
+                shortages={shortages}
+                initialTab={initialAdminTab}
+                onClearInitialTab={() => setInitialAdminTab(null)}
+                hasRemoteProducts={remoteProducts.length > 0}
+                onNotify={showToast}
+                onSeedCatalog={handleSeedCatalog}
+                onSeedSampleOperations={handleSeedSampleOperations}
+                onRefreshStoreImages={handleRefreshAllStoreImages}
+                onClearRecords={handleClearRecords}
+                onSaveProduct={handleSaveProduct}
+                onUpdateProductStock={handleUpdateProductStock}
+                onBulkUpdateProductStocks={handleBulkUpdateProductStocks}
+                onBulkImportProducts={handleBulkImportProducts}
+                onDeleteProduct={handleDeleteProduct}
+                onAddShortage={handleAddShortage}
+                onUpdateShortage={handleUpdateShortage}
+                onDeleteShortage={handleDeleteShortage}
+                onAdminCreateTicket={handleAdminCreateTicket}
+                onUpdateTicket={handleAdminUpdateTicket}
+                onDeleteTicket={handleDeleteTicket}
+                onStaffSignTicket={handleStaffSignTicket}
+                onUpdateOrder={handleAdminUpdateOrder}
+                onDeleteOrder={handleDeleteOrder}
+                onSaveQuotation={handleSaveQuotation}
+                onDeleteQuotation={handleDeleteQuotation}
+                onRecordQuotationPrint={handleRecordQuotationPrint}
+                onConvertQuotationToInvoice={handleConvertQuotationToInvoice}
+                onSignQuotationCustomer={handleSignQuotationCustomer}
+                onAddSupplier={handleAddSupplier}
+                onDeleteSupplier={handleDeleteSupplier}
+                onAddCustomerLedger={handleAddCustomerLedger}
+                onBulkImportParties={handleBulkImportParties}
+                onDeleteCustomerLedger={handleDeleteCustomerLedger}
+                onRecordPurchase={handleRecordPurchase}
+                onUpdatePurchase={handleUpdatePurchase}
+                onDeletePurchase={handleDeletePurchase}
+                onRecordExpense={handleRecordExpense}
+                onDeleteExpense={handleDeleteExpense}
+                onRecordReceipt={handleRecordReceipt}
+                onDeleteReceipt={handleDeleteReceipt}
+                onRecordReturn={handleRecordReturn}
+                onDeleteReturn={handleDeleteReturn}
+                onRecordTransfer={handleRecordTransfer}
+                onDeleteTransfer={handleDeleteTransfer}
+                onUpdateFeedbackStatus={handleUpdateFeedbackStatus}
+                onDeleteFeedback={handleDeleteFeedback}
+                onLogDailyActivity={handleLogDailyActivity}
+                soundEnabled={soundEnabled}
+                onToggleSound={handleToggleSound}
+                onSwitchUser={openStaffLogin}
+              />
+            </Suspense>
           </div>
         )}
       </main>
 
-      {/* Bilingual Official Footer */}
-      <footer className="border-t border-slate-200/80 bg-white pb-20 lg:pb-0">
+      {/* Bilingual Official Footer — Customer-facing screens ONLY */}
+      {view !== 'admin' && (
+      <footer className="no-print border-t border-slate-200/80 bg-white pb-20 lg:pb-0">
         <div className="mx-auto w-full max-w-[1280px] lg:max-w-[80%] px-4 sm:px-6 xl:px-10 py-8 grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
           <div className="space-y-1.5">
             <p className="font-bold text-slate-900">{SHOP_INFO.fullTitle}</p>
@@ -3423,9 +4348,9 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs text-slate-600">
                   <UserIcon className="h-3.5 w-3.5 text-sky-600" />
-                  {user.displayName || user.email}
+                  {user.displayName || extractPhoneFromCustomerEmail(user.email) || user.email}
                 </span>
-                {canAccessAdmin && view !== 'admin' && (
+                {canAccessAdmin && (
                   <button
                     type="button"
                     onClick={() => navigate('admin')}
@@ -3444,14 +4369,32 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={openSignIn}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700 min-h-[40px]"
-              >
-                <LogIn className="h-3.5 w-3.5 text-sky-600" />
-                {t('تسجيل الدخول', 'Sign In')}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openSignIn}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 min-h-[38px]"
+                >
+                  <LogIn className="h-3.5 w-3.5 text-emerald-600" />
+                  {t('دخول العملاء', 'Customer Sign In')}
+                </button>
+                <button
+                  type="button"
+                  onClick={openStaffLogin}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 min-h-[38px]"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-indigo-600" />
+                  {t('دخول المصرح لهم', 'Authorized Staff')}
+                </button>
+                <button
+                  type="button"
+                  onClick={openOwnerDashboardLogin}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 min-h-[38px]"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-amber-600" />
+                  {t('دخول المالك', 'Owner Login')}
+                </button>
+              </div>
             )}
             <p className="text-[11px] text-slate-400 flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5" />
@@ -3460,11 +4403,12 @@ export default function App() {
           </div>
         </div>
       </footer>
+      )}
 
       {/* Mobile / Tablet Bottom Tab Bar */}
       <nav
         aria-label="التنقل الرئيسي"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 bg-white/92 backdrop-blur-md pb-safe"
+        className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 bg-white/92 backdrop-blur-md pb-safe"
       >
         <div
           className={`grid h-16 items-center ${
@@ -3537,11 +4481,11 @@ export default function App() {
         onClose={() => {
           setAuthModalOpen(false);
         }}
-        onSuccess={(msg, email, signedInUid) => {
+        onSuccess={(msg, email, signedInUid, portal) => {
           const targetUid = signedInUid || auth.currentUser?.uid || '';
-          const strictDashboard = authModalPurpose === 'dashboard';
+          const resolvedPortal: AuthPortalPurpose = portal || authModalPurpose;
           if (targetUid) {
-            setPendingDashboardAuth({ uid: targetUid, strict: strictDashboard });
+            setPendingDashboardAuth({ uid: targetUid, portal: resolvedPortal });
             // If re-authenticating as the same user, refresh Firestore permissions immediately
             if (user && targetUid === user.uid) {
               getDoc(doc(db, 'users', targetUid))
@@ -3594,6 +4538,7 @@ export default function App() {
         open={cartOpen}
         items={cart}
         user={user}
+        defaultPhone={currentUserProfile?.phone || extractPhoneFromCustomerEmail(user?.email)}
         submitting={submitting}
         customersLedger={canAccessAdmin ? customersLedger : []}
         onClose={() => setCartOpen(false)}
@@ -3610,7 +4555,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 rounded-2xl px-4 py-3 text-xs font-bold shadow-xl max-w-[92vw] ${
+          className={`no-print fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 rounded-2xl px-4 py-3 text-xs font-bold shadow-xl max-w-[92vw] ${
             toastStyles[toast.tone].bg
           }`}
         >

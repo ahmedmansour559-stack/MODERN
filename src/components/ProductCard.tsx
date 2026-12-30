@@ -30,26 +30,35 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   const unavailable = product.status === 'out_of_stock' || product.stockQty === 0;
   const effectiveCategory = resolveProductCategory(product, customCategories);
   const displayImage = resolveProductImage(product, customCategories);
+  const studioFallback = resolveProductImage(
+    { ...product, imageUrl: '' },
+    customCategories,
+  );
 
   return (
     <article className="group flex flex-col overflow-hidden rounded-2xl bg-white border border-slate-200/80 transition-all duration-200 hover:-translate-y-0.5 hover:border-sky-200 hover:shadow-md hover:shadow-sky-900/5">
       <button
         type="button"
         onClick={() => onSelect(product)}
-        className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100 text-start"
+        className="relative aspect-[4/3] w-full overflow-hidden bg-white border-b border-slate-100 text-start"
       >
         <MediaImage
           src={displayImage}
+          fallbackSrc={studioFallback}
           alt={product.name}
           fallbackLabel={product.name}
-          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+          className="h-full w-full object-contain p-2 transition-transform duration-300 group-hover:scale-[1.03]"
         />
       </button>
 
       <div className="flex flex-1 flex-col p-4">
         <div className="flex items-center gap-1.5 text-xs text-slate-500">
-          <span>{product.brand}</span>
-          <span aria-hidden="true">·</span>
+          {product.brand && product.brand.trim() !== '0' && product.brand.trim() !== '-' && (
+            <>
+              <span>{product.brand}</span>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
           <span>{getCategoryLabel(effectiveCategory, customCategories)}</span>
           <span aria-hidden="true">·</span>
           <span

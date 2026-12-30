@@ -1622,3 +1622,43 @@ export function downloadExcelTemplate(kind: 'products' | 'customers' | 'supplier
   XLSX.utils.book_append_sheet(wb, ws, 'Template');
   XLSX.writeFile(wb, `mtc-${kind}-template.xlsx`);
 }
+
+export interface ExcelTableExportOptions {
+  fileName: string;
+  sheetName?: string;
+  headers: string[];
+  rows: (string | number)[][];
+  totalsRow?: (string | number)[];
+}
+
+export function exportTableToExcel({
+  fileName,
+  sheetName = 'Report',
+  headers,
+  rows,
+  totalsRow,
+}: ExcelTableExportOptions): void {
+  const wb = XLSX.utils.book_new();
+  const aoa: (string | number)[][] = [headers, ...rows];
+  if (totalsRow && totalsRow.length > 0) {
+    aoa.push(totalsRow);
+  }
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+
+  const colCount = headers.length;
+  ws['!cols'] = Array.from({ length: colCount }, (_, colIdx) => {
+    let maxLen = String(headers[colIdx] ?? '').length;
+    for (let r = 1; r < aoa.length; r++) {
+      const len = String(aoa[r]?.[colIdx] ?? '').length;
+      if (len > maxLen) maxLen = len;
+    }
+    return { wch: Math.min(Math.max(maxLen + 4, 12), 45) };
+  });
+  ws['!views'] = [{ RTL: true }];
+
+  const safeSheet = sheetName.replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || 'Report';
+  XLSX.utils.book_append_sheet(wb, ws, safeSheet);
+  const safeFile = fileName.endsWith('.xlsx') ? fileName : `${fileName}.xlsx`;
+  XLSX.writeFile(wb, safeFile);
+}
+

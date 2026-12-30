@@ -1,10 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowDown,
   ArrowLeftRight,
+  ArrowUp,
+  ChevronFirst,
+  ChevronLast,
+  ChevronLeft,
+  ChevronRight,
   FileSpreadsheet,
   Loader2,
   MessageCircle,
+  PackagePlus,
   Palette,
   Pencil,
   PenLine,
@@ -15,18 +22,21 @@ import {
   X,
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
+import { exportTableToExcel } from '../lib/excelUtils';
 import { sharePdfToWhatsApp } from '../lib/pdfShare';
-import { smartMatch } from '../lib/smartSearch';
+import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
 import {
   formatOMR,
   formatShortDate,
   generateCode,
+  isServiceProduct,
   QUOTATION_STATUS_LABELS,
   type CustomerLedger,
   type InvoiceItem,
   type Product,
   type Quotation,
   type QuotationStatus,
+  type StoreCategory,
 } from '../types';
 import { CompanyStamp } from './CompanyStamp';
 import {
@@ -35,19 +45,33 @@ import {
   StationeryFooterBar,
   type QuotationThemeId,
 } from './DocumentStationery';
-import { SearchableEntitySelect, type EntityOption } from './SearchableEntitySelect';
-import { SignatureImage } from './SignatureImage';
+import {
+  ColumnPickerButton,
+  useInvoiceTableColumns,
+  type InvoiceColumnId,
+} from './InvoiceTableColumns';
+import { ProductQuickModal } from './ProductQuickModal';
+import { ProductSearchSplitDropdown } from './ProductSearchSplitDropdown';
+import { ElectronicSignatureGraphic, SignatureImage } from './SignatureImage';
 import { SignaturePadBox, type SignaturePayload } from './SignaturePadBox';
 
 interface QuotationsPanelProps {
   quotations: Quotation[];
   products: Product[];
+  customCategories?: StoreCategory[];
   customersLedger?: CustomerLedger[];
   actorUid: string;
   actorName: string;
+  isOwner?: boolean;
+  granularPermissions?: Record<string, boolean>;
   approvedStaffSignature?: string;
   maxPrintCount?: number;
   canDeleteRecords?: boolean;
+  onAddStoreCategory?: (label: string, imageUrl?: string) => Promise<string | null>;
+  onSaveProduct?: (
+    data: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
+    editId?: string,
+  ) => Promise<Product | void | null>;
   onSaveQuotation: (
     payload: Omit<Quotation, 'id' | 'createdAt' | 'updatedAt'>,
     editingId?: string,
@@ -59,15 +83,42 @@ interface QuotationsPanelProps {
   onToast: (msg: string, tone?: 'success' | 'error' | 'warning' | 'info') => void;
 }
 
+interface QuoteLineRow {
+  uid: string;
+  productId: string;
+  sku: string;
+  name: string;
+  unit: string;
+  available: number;
+  costPrice: number;
+  qty: number;
+  price: number;
+  discount: number;
+  taxPercent: number;
+}
+
+function round3(n: number): number {
+  return Number((Number.isFinite(n) ? n : 0).toFixed(3));
+}
+
+function makeUid(): string {
+  return `qrow-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
 export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   quotations,
   products,
+  customCategories = [],
   customersLedger = [],
   actorUid,
   actorName,
+  isOwner = true,
+  granularPermissions,
   approvedStaffSignature = '',
   maxPrintCount,
   canDeleteRecords = false,
+  onAddStoreCategory,
+  onSaveProduct,
   onSaveQuotation,
   onDeleteQuotation,
   onRecordQuotationPrint,
@@ -75,33 +126,70 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   onSignQuotationCustomer,
   onToast,
 }) => {
-  const customerOptions = useMemo<EntityOption[]>(
-    () =>
-      customersLedger.map((c) => ({
-        id: c.id,
-        label: c.name,
-        sublabel: [c.phone, c.company].filter(Boolean).join(' · ') || undefined,
-        searchText: `${c.phone || ''} ${c.company || ''} ${c.address || ''}`,
-      })),
-    [customersLedger],
-  );
+  const allowQuoteNew = isOwner || granularPermissions?.quotes_new !== false;
+  const allowQuoteEdit = isOwner || granularPermissions?.quotes_edit !== false;
+  const allowQuoteDelete = isOwner || (canDeleteRecords && granularPermissions?.quotes_delete !== false);
+  const canViewCost = isOwner || granularPermissions?.products_view_cost !== false;
 
-  const productOptions = useMemo<EntityOption[]>(
-    () =>
-      products.map((p) => ({
-        id: p.id,
-        label: p.name,
-        sublabel: `${p.brand} · متوفر: ${p.stockQty}`,
-        badge: formatOMR(p.price),
-        searchText: `${p.brand} ${p.specs || ''}`,
-      })),
-    [products],
-  );
+  // Open directly on new quotation editor alongside quotations list (matching Sales/Purchases)
+  const [viewMode, setViewMode] = useState<'sahl' | 'list'>('sahl');
 
+  // Resizable & Show/Hide Table Columns (persisted)
+  const {
+    columnDefs,
+    visibleColumns,
+    widths,
+    visible,
+    totalTableWidth,
+    toggleColumn,
+    resetColumns,
+    startResize,
+  } = useInvoiceTableColumns('mtc_quotation_cols_v1', 'sales');
+
+  // Editor state
+  const [activeQuoteId, setActiveQuoteId] = useState<string | null>(null);
+  const [quotationCode, setQuotationCode] = useState<string>(() => generateCode('QUO'));
+  const [nowClock, setNowClock] = useState<Date>(() => new Date());
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerCompany, setCustomerCompany] = useState('');
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+  const [validUntil, setValidUntil] = useState(() =>
+    new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+  );
+  const [status, setStatus] = useState<QuotationStatus>('sent');
+  const [notes, setNotes] = useState('الأسعار سارية لمدة 7 أيام من تاريخ إصدار عرض السعر.');
+
+  // Quick Entry Bar
+  const [quickQuery, setQuickQuery] = useState('');
+  const [quickDropdownOpen, setQuickDropdownOpen] = useState(false);
+  const [quickHighlightIdx, setQuickHighlightIdx] = useState(0);
+  const [quickSelectedProduct, setQuickSelectedProduct] = useState<Product | null>(null);
+  const [quickQty, setQuickQty] = useState('1');
+  const [quickPrice, setQuickPrice] = useState('');
+  const [quickNewProductOpen, setQuickNewProductOpen] = useState(false);
+
+  // Table rows & selection
+  const [rows, setRows] = useState<QuoteLineRow[]>([]);
+  const [selectedRowIdx, setSelectedRowIdx] = useState<number>(-1);
+
+  // Bottom bar calculations
+  const [discountAmount, setDiscountAmount] = useState('0');
+  const [discountPercent, setDiscountPercent] = useState('0');
+  const [vatEnabled, setVatEnabled] = useState(false);
+  const [vatPercent, setVatPercent] = useState('5');
+  const [saving, setSaving] = useState(false);
+  const [searchQuoteModalOpen, setSearchQuoteModalOpen] = useState(false);
+  const [searchModalQuery, setSearchModalQuery] = useState('');
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+  // List & selection state
   const [search, setSearch] = useState('');
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [selectedQuoteIds, setSelectedQuoteIds] = useState<Set<string>>(() => new Set());
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
+  const [convertingId, setConvertingId] = useState<string | null>(null);
+
+  // Print Preview Modal state
   const [previewQuotationState, setPreviewQuotation] = useState<Quotation | null>(null);
   const previewQuotation = previewQuotationState
     ? quotations.find((q) => q.id === previewQuotationState.id) || previewQuotationState
@@ -114,18 +202,22 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       document.body.classList.remove('has-print-modal');
     };
   }, [Boolean(previewQuotation)]);
+
   const [showCustSignPad, setShowCustSignPad] = useState(false);
   const [custSignerName, setCustSignerName] = useState('');
   const [savingSign, setSavingSign] = useState(false);
   const [sharingPdf, setSharingPdf] = useState(false);
+  const [showStamp, setShowStamp] = useState(true);
+  const [showElectronicSignature, setShowElectronicSignature] = useState(true);
+  const [mobilePreviewOptionsOpen, setMobilePreviewOptionsOpen] = useState(false);
   const [quoteThemeId, setQuoteThemeId] = useState<QuotationThemeId>(() => {
     try {
       const saved = localStorage.getItem('mtc_quotation_theme_v1') as QuotationThemeId | null;
       if (saved && QUOTATION_THEMES.some((th) => th.id === saved)) return saved;
     } catch {
-      // Ignore storage access failures
+      // ignore
     }
-    return 'emerald_gold';
+    return QUOTATION_THEMES[0].id;
   });
 
   const activeQuoteTheme =
@@ -136,35 +228,449 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     try {
       localStorage.setItem('mtc_quotation_theme_v1', id);
     } catch {
-      // Ignore storage access failures
+      // ignore
     }
   };
 
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [customerCompany, setCustomerCompany] = useState('');
-  const [validUntil, setValidUntil] = useState(() => {
-    const d = new Date(Date.now() + 7 * 86400000);
-    return d.toISOString().slice(0, 10);
-  });
-  const [items, setItems] = useState<InvoiceItem[]>([
-    { description: '', qty: 1, unitPrice: 0 },
+  // Refs
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const quickQtyRef = useRef<HTMLInputElement>(null);
+  const quickPriceRef = useRef<HTMLInputElement>(null);
+  const rowQtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const rowPriceRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNowClock(new Date()), 30000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const filteredQuickProducts = useMemo(() => {
+    const q = quickQuery.trim();
+    if (!q) return products;
+    return products.filter((p) =>
+      smartMatch(q, p.name, p.brand, p.category, p.specs, p.id, generateSmartProductCode(p.name, p.brand)),
+    );
+  }, [products, quickQuery]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = customerName.trim();
+    if (!q) return customersLedger.slice(0, 20);
+    return customersLedger
+      .filter((c) => smartMatch(q, c.name, c.phone, c.company, c.address))
+      .slice(0, 20);
+  }, [customersLedger, customerName]);
+
+  const loadQuotationIntoEditor = useCallback(
+    (q: Quotation) => {
+      setActiveQuoteId(q.id);
+      setQuotationCode(q.quotationCode);
+      setCustomerName(q.customerName);
+      setCustomerPhone(q.customerPhone || '');
+      setCustomerCompany(q.customerCompany || '');
+      setValidUntil(q.validUntil || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+      setStatus(q.status);
+      setNotes(q.notes || '');
+      const pct = Number(q.taxPercent || 0);
+      setVatEnabled(pct > 0);
+      setVatPercent(pct > 0 ? String(pct) : '5');
+      setDiscountAmount(String(q.discount || 0));
+      const discPct = q.subtotal > 0 ? ((q.discount || 0) / q.subtotal) * 100 : 0;
+      setDiscountPercent(discPct > 0 ? discPct.toFixed(1) : '0');
+
+      const mapped: QuoteLineRow[] = (q.items || []).map((it, i) => {
+        const matched =
+          (it.productId ? products.find((p) => p.id === it.productId) : undefined) ||
+          products.find((p) => p.name.trim() === it.description.trim());
+        return {
+          uid: `${q.id}-qr-${i}`,
+          productId: it.productId || matched?.id || '',
+          sku: generateSmartProductCode(matched?.name || it.description, matched?.brand),
+          name: it.description,
+          unit: isServiceProduct(matched) ? 'خدمة' : 'قطعة',
+          available: matched?.stockQty ?? 0,
+          costPrice: Number(it.unitCost ?? matched?.costPrice ?? 0) || 0,
+          qty: Number(it.qty) || 1,
+          price: Number(it.unitPrice) || 0,
+          discount: 0,
+          taxPercent: pct,
+        };
+      });
+      setRows(mapped);
+      setSelectedRowIdx(mapped.length > 0 ? 0 : -1);
+      setConfirmDeleteOpen(false);
+    },
+    [products],
+  );
+
+  const handleNewQuotation = useCallback(() => {
+    setActiveQuoteId(null);
+    setQuotationCode(generateCode('QUO'));
+    setCustomerName('');
+    setCustomerPhone('');
+    setCustomerCompany('');
+    setValidUntil(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+    setStatus('sent');
+    setNotes('الأسعار سارية لمدة 7 أيام من تاريخ إصدار عرض السعر.');
+    setRows([]);
+    setSelectedRowIdx(-1);
+    setDiscountAmount('0');
+    setDiscountPercent('0');
+    setVatEnabled(false);
+    setVatPercent('5');
+    setQuickQuery('');
+    setQuickSelectedProduct(null);
+    setQuickQty('1');
+    setQuickPrice('');
+    setConfirmDeleteOpen(false);
+    window.setTimeout(() => searchInputRef.current?.focus(), 40);
+  }, []);
+
+  // Live calculations
+  const computed = useMemo(() => {
+    const globalVat = vatEnabled ? Math.max(0, Math.min(30, Number(vatPercent) || 0)) : 0;
+    const rowCalcs = rows.map((r) => {
+      const qty = Math.max(0, Number(r.qty) || 0);
+      const price = Math.max(0, Number(r.price) || 0);
+      const gross = round3(qty * price);
+      const disc = Math.max(0, Math.min(gross, Number(r.discount) || 0));
+      const net = round3(Math.max(0, gross - disc));
+      const rVat = vatEnabled ? Math.max(0, Number(r.taxPercent ?? globalVat) || 0) : 0;
+      const vatAmt = round3((net * rVat) / 100);
+      const finalTotal = round3(net + vatAmt);
+      return { gross, disc, net, vatAmt, finalTotal };
+    });
+
+    const totalQty = round3(rows.reduce((s, r) => s + Math.max(0, Number(r.qty) || 0), 0));
+    const sumGross = round3(rowCalcs.reduce((s, c) => s + c.gross, 0));
+    const sumRowDisc = round3(rowCalcs.reduce((s, c) => s + c.disc, 0));
+    const sumNetBeforeHeader = round3(rowCalcs.reduce((s, c) => s + c.net, 0));
+    const headerDisc = Math.max(0, Math.min(sumNetBeforeHeader, Number(discountAmount) || 0));
+    const totalDiscount = round3(sumRowDisc + headerDisc);
+    const taxable = round3(Math.max(0, sumNetBeforeHeader - headerDisc));
+    const totalVat = vatEnabled ? round3((taxable * globalVat) / 100) : 0;
+    const grandTotal = round3(taxable + totalVat);
+
+    return {
+      rowCalcs,
+      totalQty,
+      sumGross,
+      sumRowDisc,
+      headerDisc,
+      totalDiscount,
+      taxable,
+      globalVat,
+      totalVat,
+      grandTotal,
+    };
+  }, [rows, discountAmount, vatEnabled, vatPercent]);
+
+  const handleDiscountAmountChange = (val: string) => {
+    setDiscountAmount(val);
+    const num = Math.max(0, Number(val) || 0);
+    const pct = computed.sumGross > 0 ? (num / computed.sumGross) * 100 : 0;
+    setDiscountPercent(pct > 0 ? pct.toFixed(1) : '0');
+  };
+
+  const handleDiscountPercentChange = (val: string) => {
+    setDiscountPercent(val);
+    const pct = Math.max(0, Math.min(100, Number(val) || 0));
+    const amt = round3((computed.sumGross * pct) / 100);
+    setDiscountAmount(amt > 0 ? amt.toFixed(3) : '0');
+  };
+
+  const addProductRowDirectly = useCallback(
+    (prod: Product, customQty?: number, customPrice?: number) => {
+      const qtyVal = Math.max(0.1, customQty ?? (Number(quickQty) || 1));
+      const priceVal = Math.max(0, customPrice ?? (Number(prod.price) || 0));
+      const vatVal = vatEnabled ? Math.max(0, Math.min(30, Number(vatPercent) || 0)) : 0;
+
+      setRows((prev) => {
+        const existingIdx = prev.findIndex(
+          (r) =>
+            (r.productId && r.productId === prod.id) ||
+            r.name.trim().toLowerCase() === prod.name.trim().toLowerCase(),
+        );
+        if (existingIdx >= 0) {
+          setSelectedRowIdx(existingIdx);
+          return prev.map((r, i) =>
+            i === existingIdx ? { ...r, qty: round3(r.qty + qtyVal) } : r,
+          );
+        }
+        const nextRow: QuoteLineRow = {
+          uid: makeUid(),
+          productId: prod.id,
+          sku: generateSmartProductCode(prod.name, prod.brand),
+          name: prod.name,
+          unit: isServiceProduct(prod) ? 'خدمة' : 'قطعة',
+          available: prod.stockQty,
+          costPrice: Number(prod.costPrice) || 0,
+          qty: qtyVal,
+          price: priceVal,
+          discount: 0,
+          taxPercent: vatVal,
+        };
+        setSelectedRowIdx(prev.length);
+        return [...prev, nextRow];
+      });
+
+      setQuickQuery('');
+      setQuickSelectedProduct(null);
+      setQuickQty('1');
+      setQuickPrice('');
+      setQuickDropdownOpen(false);
+      window.setTimeout(() => searchInputRef.current?.focus(), 20);
+    },
+    [quickQty, vatEnabled, vatPercent],
+  );
+
+  const handleCommitQuickAdd = useCallback(() => {
+    const qtyVal = Math.max(0.1, Number(quickQty) || 1);
+    const prod =
+      quickSelectedProduct ||
+      products.find((p) => p.name.trim().toLowerCase() === quickQuery.trim().toLowerCase()) ||
+      null;
+
+    if (prod) {
+      const priceVal = quickPrice.trim() !== '' ? Math.max(0, Number(quickPrice) || 0) : prod.price;
+      addProductRowDirectly(prod, qtyVal, priceVal);
+      return;
+    }
+
+    const customName = quickQuery.trim();
+    if (!customName) {
+      searchInputRef.current?.focus();
+      setQuickDropdownOpen(true);
+      return;
+    }
+    const priceVal = Math.max(0, Number(quickPrice) || 0);
+    const vatVal = vatEnabled ? Math.max(0, Math.min(30, Number(vatPercent) || 0)) : 0;
+    setRows((prev) => {
+      const nextRow: QuoteLineRow = {
+        uid: makeUid(),
+        productId: '',
+        sku: generateSmartProductCode(customName),
+        name: customName.slice(0, 160),
+        unit: 'خدمة',
+        available: 0,
+        costPrice: 0,
+        qty: qtyVal,
+        price: priceVal,
+        discount: 0,
+        taxPercent: vatVal,
+      };
+      setSelectedRowIdx(prev.length);
+      return [...prev, nextRow];
+    });
+    setQuickQuery('');
+    setQuickQty('1');
+    setQuickPrice('');
+    setQuickDropdownOpen(false);
+    window.setTimeout(() => searchInputRef.current?.focus(), 20);
+  }, [quickSelectedProduct, quickQuery, quickQty, quickPrice, products, vatEnabled, vatPercent, addProductRowDirectly]);
+
+  const updateRow = (idx: number, patch: Partial<QuoteLineRow>) => {
+    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  };
+
+  const handleDeleteSelectedRow = useCallback(() => {
+    if (selectedRowIdx < 0 || !rows[selectedRowIdx]) return;
+    setRows((prev) => {
+      const next = prev.filter((_, i) => i !== selectedRowIdx);
+      setSelectedRowIdx(next.length === 0 ? -1 : Math.min(selectedRowIdx, next.length - 1));
+      return next;
+    });
+  }, [selectedRowIdx, rows]);
+
+  const moveSelectedRow = useCallback(
+    (direction: -1 | 1) => {
+      if (selectedRowIdx < 0 || selectedRowIdx >= rows.length) return;
+      const targetIdx = selectedRowIdx + direction;
+      if (targetIdx < 0 || targetIdx >= rows.length) return;
+      setRows((prev) => {
+        const next = [...prev];
+        const [moved] = next.splice(selectedRowIdx, 1);
+        next.splice(targetIdx, 0, moved);
+        return next;
+      });
+      setSelectedRowIdx(targetIdx);
+    },
+    [selectedRowIdx, rows.length],
+  );
+
+  const focusSelectedRowField = useCallback(
+    (field: 'qty' | 'price') => {
+      if (selectedRowIdx < 0 || !rows[selectedRowIdx]) {
+        onToast('حدد صفاً من الجدول أولاً.', 'info');
+        return;
+      }
+      const uid = rows[selectedRowIdx].uid;
+      const el = field === 'qty' ? rowQtyRefs.current[uid] : rowPriceRefs.current[uid];
+      el?.focus();
+      el?.select();
+    },
+    [selectedRowIdx, rows, onToast],
+  );
+
+  const buildLocalQuotation = useCallback((): Quotation => {
+    const existing = activeQuoteId ? quotations.find((q) => q.id === activeQuoteId) : undefined;
+    const validItems: InvoiceItem[] = rows
+      .filter((r) => r.name.trim().length > 0 && r.qty > 0)
+      .map((r) => ({
+        ...(r.productId ? { productId: r.productId } : {}),
+        description: r.name.trim().slice(0, 160),
+        qty: r.qty,
+        unitPrice: r.price,
+        unitCost: r.costPrice || 0,
+      }));
+    return {
+      id: existing?.id || `draft-${Date.now()}`,
+      quotationCode: quotationCode.trim() || generateCode('QUO'),
+      customerName: customerName.trim() || 'عميل نقدي',
+      customerPhone: customerPhone.trim() || '99000000',
+      customerCompany: customerCompany.trim(),
+      validUntil,
+      items: validItems,
+      subtotal: computed.sumGross,
+      discount: computed.totalDiscount,
+      taxPercent: computed.globalVat,
+      taxAmount: computed.totalVat,
+      totalAmount: computed.grandTotal,
+      status,
+      notes: notes.trim().slice(0, 500),
+      staffSignature: existing?.staffSignature || approvedStaffSignature || '',
+      staffSignedName: existing?.staffSignedName || actorName,
+      customerSignature: existing?.customerSignature || '',
+      customerSignedName: existing?.customerSignedName || '',
+      printCount: existing?.printCount || 0,
+      lastPrintedBy: existing?.lastPrintedBy || '',
+      createdBy: existing?.createdBy || actorUid,
+      createdByName: existing?.createdByName || actorName,
+      createdAt: existing?.createdAt || null,
+      updatedAt: existing?.updatedAt || null,
+    };
+  }, [
+    activeQuoteId,
+    quotations,
+    rows,
+    quotationCode,
+    customerName,
+    customerPhone,
+    customerCompany,
+    validUntil,
+    computed,
+    status,
+    notes,
+    approvedStaffSignature,
+    actorName,
+    actorUid,
   ]);
-  const [discount, setDiscount] = useState('0');
-  const [taxPercent, setTaxPercent] = useState('0');
-  const [status, setStatus] = useState<QuotationStatus>('sent');
-  const [notes, setNotes] = useState('الأسعار سارية لمدة 7 أيام من تاريخ إصدار عرض السعر.');
-  const [saving, setSaving] = useState(false);
-  const [convertingId, setConvertingId] = useState<string | null>(null);
 
-  const subtotal = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.unitPrice) || 0), 0);
-  const discNum = Math.max(0, Math.min(subtotal, Number(discount) || 0));
-  const taxPct = Math.max(0, Math.min(30, Number(taxPercent) || 0));
-  const taxable = Math.max(0, subtotal - discNum);
-  const taxAmount = Number(((taxable * taxPct) / 100).toFixed(2));
-  const totalAmount = Number((taxable + taxAmount).toFixed(2));
+  const handleSave = useCallback(
+    async (startNewAfter = true) => {
+      if (!activeQuoteId && !allowQuoteNew) {
+        onToast('ليست لديك صلاحية إنشاء عرض سعر جديد.', 'error');
+        return;
+      }
+      if (activeQuoteId && !allowQuoteEdit) {
+        onToast('ليست لديك صلاحية تعديل عرض سعر محفوظ.', 'error');
+        return;
+      }
+      const validItems: InvoiceItem[] = rows
+        .filter((r) => r.name.trim().length > 0 && r.qty > 0)
+        .map((r) => ({
+          ...(r.productId ? { productId: r.productId } : {}),
+          description: r.name.trim().slice(0, 160),
+          qty: r.qty,
+          unitPrice: r.price,
+          unitCost: r.costPrice || 0,
+        }));
+      if (!customerName.trim() || validItems.length === 0) {
+        onToast('يرجى إدخال اسم العميل وإضافة صنف واحد على الأقل.', 'warning');
+        return;
+      }
 
-  const filtered = useMemo(() => {
+      setSaving(true);
+      try {
+        const existing = activeQuoteId ? quotations.find((q) => q.id === activeQuoteId) : undefined;
+        await onSaveQuotation(
+          {
+            quotationCode: existing?.quotationCode || quotationCode.trim() || generateCode('QUO'),
+            customerName: customerName.trim().slice(0, 100),
+            customerPhone: customerPhone.trim().slice(0, 24) || '99000000',
+            customerCompany: customerCompany.trim().slice(0, 120),
+            validUntil,
+            items: validItems,
+            subtotal: computed.sumGross,
+            discount: computed.totalDiscount,
+            taxPercent: computed.globalVat,
+            taxAmount: computed.totalVat,
+            totalAmount: computed.grandTotal,
+            status,
+            notes: notes.trim().slice(0, 500),
+            staffSignature: existing?.staffSignature || approvedStaffSignature || '',
+            staffSignedName: existing?.staffSignedName || actorName,
+            customerSignature: existing?.customerSignature || '',
+            customerSignedName: existing?.customerSignedName || '',
+            printCount: existing?.printCount || 0,
+            lastPrintedBy: existing?.lastPrintedBy || '',
+            createdBy: existing?.createdBy || actorUid,
+            createdByName: existing?.createdByName || actorName,
+          },
+          activeQuoteId || undefined,
+        );
+        if (startNewAfter) handleNewQuotation();
+      } finally {
+        setSaving(false);
+      }
+    },
+    [
+      activeQuoteId,
+      allowQuoteNew,
+      allowQuoteEdit,
+      rows,
+      customerName,
+      customerPhone,
+      customerCompany,
+      validUntil,
+      computed,
+      status,
+      notes,
+      quotations,
+      quotationCode,
+      approvedStaffSignature,
+      actorName,
+      actorUid,
+      onSaveQuotation,
+      handleNewQuotation,
+      onToast,
+    ],
+  );
+
+  // Navigation (First, Prev, Next, Last)
+  const currentQuoteIdx = useMemo(
+    () => (activeQuoteId ? quotations.findIndex((q) => q.id === activeQuoteId) : -1),
+    [quotations, activeQuoteId],
+  );
+  const goFirst = () => {
+    if (quotations.length === 0) return onToast('لا توجد عروض أسعار محفوظة بعد.', 'info');
+    loadQuotationIntoEditor(quotations[quotations.length - 1]);
+  };
+  const goLast = () => {
+    if (quotations.length === 0) return onToast('لا توجد عروض أسعار محفوظة بعد.', 'info');
+    loadQuotationIntoEditor(quotations[0]);
+  };
+  const goPrev = () => {
+    if (quotations.length === 0) return onToast('لا توجد عروض أسعار محفوظة بعد.', 'info');
+    if (currentQuoteIdx < 0) return loadQuotationIntoEditor(quotations[0]);
+    loadQuotationIntoEditor(quotations[Math.min(quotations.length - 1, currentQuoteIdx + 1)]);
+  };
+  const goNext = () => {
+    if (quotations.length === 0) return onToast('لا توجد عروض أسعار محفوظة بعد.', 'info');
+    if (currentQuoteIdx <= 0) return handleNewQuotation();
+    loadQuotationIntoEditor(quotations[currentQuoteIdx - 1]);
+  };
+
+  const filteredList = useMemo(() => {
     if (!search.trim()) return quotations;
     return quotations.filter((item) =>
       smartMatch(
@@ -180,92 +686,12 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     );
   }, [quotations, search]);
 
-  const resetForm = () => {
-    setEditingId(null);
-    setCustomerName('');
-    setCustomerPhone('');
-    setCustomerCompany('');
-    setItems([{ description: '', qty: 1, unitPrice: 0 }]);
-    setDiscount('0');
-    setTaxPercent('0');
-    setStatus('sent');
-    setNotes('الأسعار سارية لمدة 7 أيام من تاريخ إصدار عرض السعر.');
-    setShowForm(false);
-  };
-
-  const openEdit = (q: Quotation) => {
-    setEditingId(q.id);
-    setCustomerName(q.customerName);
-    setCustomerPhone(q.customerPhone);
-    setCustomerCompany(q.customerCompany || '');
-    setValidUntil(q.validUntil || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
-    setItems(q.items.length > 0 ? q.items : [{ description: '', qty: 1, unitPrice: 0 }]);
-    setDiscount(String(q.discount || 0));
-    setTaxPercent(String(q.taxPercent || 0));
-    setStatus(q.status);
-    setNotes(q.notes || '');
-    setShowForm(true);
-  };
-
-  const handleAddProductLine = (productId: string) => {
-    const prod = products.find((p) => p.id === productId);
-    if (!prod) return;
-    setItems((prev) => {
-      const cleaned = prev.filter((it) => it.description.trim() !== '' || it.unitPrice > 0);
-      return [
-        ...cleaned,
-        {
-          productId: prod.id,
-          description: prod.name,
-          qty: 1,
-          unitPrice: prod.price,
-          unitCost: prod.costPrice || 0,
-        },
-      ];
-    });
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const validItems = items.filter((it) => it.description.trim().length > 0 && it.qty > 0);
-    if (!customerName.trim() || validItems.length === 0) {
-      onToast('يرجى إدخال اسم العميل وإضافة صنف واحد على الأقل.', 'warning');
-      return;
-    }
-    setSaving(true);
-    try {
-      const existing = editingId ? quotations.find((q) => q.id === editingId) : undefined;
-      await onSaveQuotation(
-        {
-          quotationCode: existing?.quotationCode || generateCode('QUO'),
-          customerName: customerName.trim().slice(0, 100),
-          customerPhone: customerPhone.trim().slice(0, 24) || '99000000',
-          customerCompany: customerCompany.trim().slice(0, 120),
-          validUntil,
-          items: validItems,
-          subtotal,
-          discount: discNum,
-          taxPercent: taxPct,
-          taxAmount,
-          totalAmount,
-          status,
-          notes: notes.trim().slice(0, 500),
-          staffSignature: existing?.staffSignature || approvedStaffSignature || '',
-          staffSignedName: existing?.staffSignedName || actorName,
-          customerSignature: existing?.customerSignature || '',
-          customerSignedName: existing?.customerSignedName || '',
-          printCount: existing?.printCount || 0,
-          lastPrintedBy: existing?.lastPrintedBy || '',
-          createdBy: existing?.createdBy || actorUid,
-          createdByName: existing?.createdByName || actorName,
-        },
-        editingId || undefined,
-      );
-      resetForm();
-    } finally {
-      setSaving(false);
-    }
-  };
+  const modalFilteredQuotes = useMemo(() => {
+    if (!searchModalQuery.trim()) return quotations;
+    return quotations.filter((q) =>
+      smartMatch(searchModalQuery, q.quotationCode, q.customerName, q.customerPhone, q.customerCompany, q.totalAmount),
+    );
+  }, [quotations, searchModalQuery]);
 
   const handlePrintPreview = async (q: Quotation) => {
     const prints = q.printCount || 0;
@@ -273,8 +699,10 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       onToast(`تجاوزت الحد المسموح للطباعة (${maxPrintCount} مرات) لهذا العرض.`, 'error');
       return;
     }
-    const ok = await onRecordQuotationPrint(q);
-    if (!ok) return;
+    if (!q.id.startsWith('draft-')) {
+      const ok = await onRecordQuotationPrint(q);
+      if (!ok) return;
+    }
     window.print();
   };
 
@@ -293,841 +721,1413 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     }
   };
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-            <FileSpreadsheet className="h-5 w-5 text-emerald-600" />
-            إدارة عروض الأسعار (Quotations)
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            إصدار، تعديل، توقيع إلكتروني، تتبّع عدد مرات الطباعة، وتحويل مباشر إلى فاتورة بضغطة واحدة.
-          </p>
-        </div>
+  const dateStr = nowClock.toLocaleDateString('en-GB');
+  const timeStr = nowClock.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
-        <button
-          type="button"
-          onClick={() => {
-            resetForm();
-            setShowForm(true);
-          }}
-          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 min-h-[44px] shadow-xs"
-        >
-          <Plus className="h-4 w-4" />
-          إنشاء عرض سعر جديد
-        </button>
-      </div>
-
-      {/* Create / Edit Form */}
-      {showForm && (
-        <form
-          onSubmit={handleSubmit}
-          className="rounded-2xl border-2 border-emerald-200 bg-emerald-50/30 p-5 space-y-4"
-        >
-          <div className="flex items-center justify-between">
-            <h4 className="text-sm font-bold text-emerald-950">
-              {editingId ? 'تعديل عرض السعر' : 'عرض سعر جديد بتصميم رسمي مستقل'}
-            </h4>
-            <button
-              type="button"
-              onClick={resetForm}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <SearchableEntitySelect
-              required
-              maxLength={100}
-              placeholder="اختر اسم العميل من القائمة *"
-              emptyLabel="لا يوجد عملاء مسجّلون بعد"
-              value={customerName}
-              onChange={setCustomerName}
-              inputClassName="py-2.5 min-h-[44px]"
-              options={customerOptions}
-              onSelectOption={(opt) => {
-                const found = customersLedger.find((c) => c.id === opt.id);
-                if (found) {
-                  if (found.phone) setCustomerPhone(found.phone);
-                  if (found.company) setCustomerCompany(found.company);
-                }
-              }}
-            />
-            <input
-              type="tel"
-              placeholder="رقم الهاتف (واتساب)"
-              value={customerPhone}
-              onChange={(e) => setCustomerPhone(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm min-h-[44px]"
-            />
+  const renderCell = (colId: InvoiceColumnId, row: QuoteLineRow, idx: number) => {
+    const calc = computed.rowCalcs[idx] || { gross: 0, disc: 0, net: 0, vatAmt: 0, finalTotal: 0 };
+    switch (colId) {
+      case 'sku':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-slate-200 text-center font-mono text-[11px] font-bold text-sky-700 truncate">
+            {row.sku}
+          </td>
+        );
+      case 'name':
+        return (
+          <td key={colId} className="px-2 py-1.5 border-l border-slate-200">
             <input
               type="text"
-              placeholder="الشركة / الجهة (اختياري)"
-              value={customerCompany}
-              onChange={(e) => setCustomerCompany(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm min-h-[44px]"
+              dir="auto"
+              value={row.name}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) => updateRow(idx, { name: e.target.value })}
+              className="w-full h-8 rounded bg-transparent px-1 text-sm font-bold text-slate-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
             />
+          </td>
+        );
+      case 'unit':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-slate-200 text-center text-xs text-slate-600">
+            {row.unit}
+          </td>
+        );
+      case 'available':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-slate-200 text-center font-mono text-xs font-bold text-slate-700 tabular-nums">
+            {row.available}
+          </td>
+        );
+      case 'refPrice':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-slate-200 text-center font-mono text-xs text-slate-500 tabular-nums">
+            {canViewCost ? row.costPrice.toFixed(3) : '—'}
+          </td>
+        );
+      case 'qty':
+        return (
+          <td key={colId} className="px-1 py-1.5 border-l border-slate-200">
             <input
-              type="date"
-              value={validUntil}
-              onChange={(e) => setValidUntil(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm min-h-[44px]"
-            />
-          </div>
-
-          {/* Quick Add from Catalog */}
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              defaultValue=""
-              onChange={(e) => {
-                if (e.target.value) {
-                  handleAddProductLine(e.target.value);
-                  e.target.value = '';
-                }
+              ref={(el) => {
+                rowQtyRefs.current[row.uid] = el;
               }}
-              className="rounded-xl border border-emerald-300 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-900 min-h-[40px]"
-            >
-              <option value="">+ إضافة صنف من المتجر مباشرة...</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} — {formatOMR(p.price)}
-                </option>
-              ))}
-            </select>
+              type="number"
+              min="0.1"
+              step="any"
+              dir="auto"
+              value={row.qty}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) => updateRow(idx, { qty: Math.max(0, Number(e.target.value) || 0) })}
+              className="w-full h-8 rounded-md bg-transparent text-center text-sm font-extrabold text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+            />
+          </td>
+        );
+      case 'price':
+        return (
+          <td key={colId} className="px-1 py-1.5 border-l border-slate-200">
+            <input
+              ref={(el) => {
+                rowPriceRefs.current[row.uid] = el;
+              }}
+              type="number"
+              min="0"
+              step="0.001"
+              dir="auto"
+              value={row.price}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) => updateRow(idx, { price: Math.max(0, Number(e.target.value) || 0) })}
+              className="w-full h-8 rounded-md bg-transparent text-center text-sm font-bold text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+            />
+          </td>
+        );
+      case 'gross':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-slate-200 text-center font-mono text-xs font-semibold text-slate-700 tabular-nums">
+            {calc.gross.toFixed(3)}
+          </td>
+        );
+      case 'discount':
+        return (
+          <td key={colId} className="px-1 py-1.5 border-l border-slate-200">
+            <input
+              type="number"
+              min="0"
+              step="0.001"
+              dir="auto"
+              value={row.discount}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) => updateRow(idx, { discount: Math.max(0, Number(e.target.value) || 0) })}
+              className="w-full h-8 rounded-md bg-transparent text-center text-xs font-semibold text-slate-800 tabular-nums focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+            />
+          </td>
+        );
+      case 'taxPercent':
+        return (
+          <td key={colId} className="px-1 py-1.5 border-l border-slate-200">
+            <input
+              type="number"
+              min="0"
+              max="30"
+              step="0.5"
+              disabled={!vatEnabled}
+              value={vatEnabled ? row.taxPercent : 0}
+              onFocus={() => setSelectedRowIdx(idx)}
+              onChange={(e) => updateRow(idx, { taxPercent: Math.max(0, Math.min(30, Number(e.target.value) || 0)) })}
+              className="w-full h-8 rounded-md bg-transparent text-center text-xs font-semibold text-slate-700 tabular-nums focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:opacity-40"
+            />
+          </td>
+        );
+      case 'vatAmt':
+        return (
+          <td key={colId} className="px-1.5 py-2 border-l border-slate-200 text-center font-mono text-xs text-slate-700 tabular-nums">
+            {calc.vatAmt.toFixed(3)}
+          </td>
+        );
+      case 'finalTotal':
+        return (
+          <td key={colId} className="px-1.5 py-2 text-center font-mono text-sm font-extrabold text-sky-950 tabular-nums">
+            {calc.finalTotal.toFixed(3)}
+          </td>
+        );
+    }
+  };
+
+  return (
+    <div className="space-y-1.5">
+      {/* Compact Blue Quotations Mode Switcher Bar (matching Sales & Purchases) */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg bg-white border border-sky-200/90 border-r-4 border-r-sky-600 px-2 sm:px-2.5 py-1">
+        <div className="flex items-center gap-1.5 w-full sm:w-auto">
+          <FileSpreadsheet className="hidden sm:block h-4 w-4 text-sky-600 shrink-0" />
+          <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs">
             <button
               type="button"
-              onClick={() => setItems((prev) => [...prev, { description: '', qty: 1, unitPrice: 0 }])}
-              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+              onClick={() => setViewMode('sahl')}
+              className={`rounded px-2.5 sm:px-3 py-1.5 sm:py-1 font-bold transition-colors whitespace-nowrap ${
+                viewMode === 'sahl'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'text-slate-700 hover:text-sky-800'
+              }`}
             >
-              + بند مخصص
+              <span className="sm:hidden">عرض سعر</span>
+              <span className="hidden sm:inline">شاشة عرض السعر (عرض | جديد)</span>
             </button>
-          </div>
-
-          <div className="space-y-2">
-            {items.map((it, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                <SearchableEntitySelect
-                  placeholder="اختر الصنف من القائمة أو اكتب خدمة..."
-                  emptyLabel="لا توجد أصناف مسجّلة بعد"
-                  value={it.description}
-                  onChange={(val) =>
-                    setItems((prev) =>
-                      prev.map((row, i) => (i === idx ? { ...row, description: val } : row)),
-                    )
-                  }
-                  options={productOptions}
-                  className="col-span-12 sm:col-span-6"
-                  onSelectOption={(opt) => {
-                    const prod = products.find((p) => p.id === opt.id);
-                    if (prod) {
-                      setItems((prev) =>
-                        prev.map((row, i) =>
-                          i === idx
-                            ? {
-                                ...row,
-                                description: prod.name,
-                                productId: prod.id,
-                                unitPrice: prod.price,
-                                unitCost: Number(prod.costPrice) || 0,
-                              }
-                            : row,
-                        ),
-                      );
-                    }
-                  }}
-                />
-                <input
-                  type="number"
-                  min={1}
-                  placeholder="الكمية"
-                  value={it.qty}
-                  onChange={(e) =>
-                    setItems((prev) =>
-                      prev.map((row, i) =>
-                        i === idx ? { ...row, qty: Math.max(1, Number(e.target.value) || 1) } : row,
-                      ),
-                    )
-                  }
-                  className="col-span-4 sm:col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  placeholder="السعر ر.ع."
-                  value={it.unitPrice}
-                  onChange={(e) =>
-                    setItems((prev) =>
-                      prev.map((row, i) =>
-                        i === idx ? { ...row, unitPrice: Math.max(0, Number(e.target.value) || 0) } : row,
-                      ),
-                    )
-                  }
-                  className="col-span-6 sm:col-span-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
-                  className="col-span-2 sm:col-span-1 flex h-10 items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 hover:bg-rose-50"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">الخصم (ر.ع.)</label>
-              <input
-                type="number"
-                step="0.01"
-                min={0}
-                value={discount}
-                onChange={(e) => setDiscount(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">الضريبة (%)</label>
-              <input
-                type="number"
-                step="0.5"
-                min={0}
-                max={30}
-                value={taxPercent}
-                onChange={(e) => setTaxPercent(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">الحالة</label>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as QuotationStatus)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-              >
-                {Object.entries(QUOTATION_STATUS_LABELS).map(([k, lbl]) => (
-                  <option key={k} value={k}>
-                    {lbl}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="rounded-xl bg-emerald-900 text-white p-3 flex flex-col justify-center">
-              <span className="text-[11px] text-emerald-200">إجمالي عرض السعر</span>
-              <span className="text-lg font-extrabold tabular-nums">{formatOMR(totalAmount)}</span>
-            </div>
-          </div>
-
-          <textarea
-            rows={2}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="شروط وملاحظات عرض السعر..."
-            className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm"
-          />
-
-          <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={resetForm}
-              className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700"
+              onClick={() => setViewMode('list')}
+              className={`rounded px-2.5 sm:px-3 py-1.5 sm:py-1 font-bold transition-colors whitespace-nowrap ${
+                viewMode === 'list'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'text-slate-700 hover:text-sky-800'
+              }`}
             >
-              إلغاء
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
-            >
-              {saving ? 'جارٍ الحفظ...' : editingId ? 'حفظ التعديلات' : 'حفظ وإصدار عرض السعر'}
+              <span className="sm:hidden">السجل ({quotations.length})</span>
+              <span className="hidden sm:inline">سجل عروض الأسعار ({quotations.length})</span>
             </button>
           </div>
-        </form>
-      )}
+        </div>
 
-      {/* Search */}
-      <div className="relative">
-        <Search className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="ابحث برقم العرض أو اسم العميل أو الشركة..."
-          className="w-full rounded-xl border border-slate-200 bg-white pr-10 pl-4 py-2.5 text-sm"
-        />
+        {viewMode === 'list' && (
+          <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+            <div className="relative flex-1 sm:w-64">
+              <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="بحث برقم العرض أو العميل..."
+                className="w-full h-9 rounded-lg border border-slate-300 bg-slate-50 pr-8 pl-3 text-xs focus:border-sky-600 focus:bg-white focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const chosen = filteredList.filter((q) => selectedQuoteIds.has(q.id));
+                const target = chosen.length > 0 ? chosen : filteredList;
+                if (target.length === 0) return onToast('لا توجد عروض للتصدير.', 'warning');
+                exportTableToExcel({
+                  fileName: `quotations-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                  sheetName: 'عروض الأسعار',
+                  headers: ['رقم العرض', 'التاريخ', 'العميل', 'الشركة', 'الهاتف', 'صالح حتى', 'الحالة', 'الإجمالي (ر.ع.)'],
+                  rows: target.map((q) => [
+                    q.quotationCode,
+                    formatShortDate(q.createdAt),
+                    q.customerName,
+                    q.customerCompany || '',
+                    q.customerPhone || '',
+                    q.validUntil || '',
+                    QUOTATION_STATUS_LABELS[q.status],
+                    Number(q.totalAmount.toFixed(3)),
+                  ]),
+                });
+                onToast(`تم تصدير ${target.length} عرض سعر إلى Excel`, 'success');
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              تصدير Excel
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Quotations List (Compact Single-Row Strips) */}
-      {filtered.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
-          لا توجد عروض أسعار مسجّلة حتى الآن. اضغط «إنشاء عرض سعر جديد» للبدء.
-        </div>
-      ) : (
-        <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100 overflow-hidden shadow-2xs">
-          {filtered.map((q) => (
-            <div
-              key={q.id}
-              className="px-3 py-2 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 hover:bg-slate-50/70 transition-colors"
-            >
-              <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
-                <span className="font-mono text-xs font-extrabold text-emerald-800 shrink-0">
-                  {q.quotationCode}
-                </span>
-                <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 shrink-0">
-                  {QUOTATION_STATUS_LABELS[q.status]}
-                </span>
-                {q.convertedInvoiceCode && (
-                  <span className="rounded-md bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-mono font-bold text-sky-800 shrink-0">
-                    {q.convertedInvoiceCode}
-                  </span>
-                )}
-                <span className="text-xs font-bold text-slate-900 truncate">
-                  {q.customerName}
-                  {q.customerCompany ? ` — ${q.customerCompany}` : ''}
-                </span>
-                <span className="hidden md:inline text-[11px] text-slate-500 truncate">
-                  · <span dir="ltr">{q.customerPhone}</span> · {q.items.length} أصناف ·{' '}
-                  {formatShortDate(q.createdAt)} · طباعة: {q.printCount || 0}
-                </span>
-              </div>
+      {/* SAHL-STYLE QUOTATION EDITOR IN SHADES OF BLUE */}
+      {viewMode === 'sahl' && (
+        <div
+          dir="rtl"
+          className="lg:h-[calc(100vh-134px)] lg:min-h-[600px] w-full overflow-hidden flex flex-col rounded-xl border border-sky-200/90 border-t-4 border-t-sky-600 bg-slate-100 text-slate-900 shadow-sm"
+        >
+          {/* Mobile Compact Header */}
+          <div className="lg:hidden flex items-center justify-between gap-2 bg-white border-b border-sky-200 px-3 py-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs font-extrabold text-sky-800 shrink-0">
+                {activeQuoteId ? 'تعديل عرض' : 'عرض سعر'}
+              </span>
+              <span className="font-mono text-xs font-extrabold text-slate-800">{quotationCode}</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="text-sm font-black text-sky-900 tabular-nums">
+                {formatOMR(computed.grandTotal)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSearchQuoteModalOpen(true)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-200 bg-sky-50 text-sky-700"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-xs sm:text-sm font-extrabold text-emerald-700 tabular-nums ml-1.5 whitespace-nowrap">
-                  {formatOMR(q.totalAmount)}
-                </span>
+          <div className="flex-1 min-h-0 flex flex-col lg:flex-row lg:overflow-hidden">
+            {/* 1. RIGHT NARROW COLUMN: Actions + Search/Nav above Summary */}
+            <aside className="hidden lg:flex w-[158px] shrink-0 bg-white border-l border-slate-300 flex-col justify-between p-2 gap-2 overflow-y-auto">
+              <div className="space-y-1.5">
+                <div className="rounded-lg border border-sky-200 bg-sky-50/80 px-2 py-1.5 text-center">
+                  <span className="text-sm font-extrabold text-sky-900">
+                    عرض سعر | {activeQuoteId ? 'تعديل' : 'جديد'}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={saving || (!activeQuoteId && !allowQuoteNew) || (Boolean(activeQuoteId) && !allowQuoteEdit)}
+                  onClick={() => handleSave(true)}
+                  className="w-full min-h-[42px] rounded-xl border border-sky-700 bg-sky-600 px-2 py-1.5 text-center text-white hover:bg-sky-700 active:scale-[0.99] transition-all shadow-xs disabled:opacity-50"
+                >
+                  <span className="block text-[13px] font-extrabold leading-tight">
+                    {saving ? 'جاري الحفظ...' : 'حفظ | جديد'}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => {
+                    const q = buildLocalQuotation();
                     setPreviewQuotation(q);
                     setShowCustSignPad(false);
                     setCustSignerName(q.customerSignedName || q.customerName);
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg border border-sky-300 bg-sky-50/80 px-2 py-1 text-[11.5px] font-extrabold text-sky-900 hover:bg-sky-100"
                 >
-                  <Printer className="h-3.5 w-3.5" />
-                  معاينة / PDF
+                  <Printer className="h-3.5 w-3.5 text-sky-700" />
+                  معاينة وطباعة
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openEdit(q)}
-                  title="تعديل"
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                  تعديل
-                </button>
-                <button
-                  type="button"
-                  disabled={convertingId === q.id || q.status === 'converted'}
-                  onClick={async () => {
-                    setConvertingId(q.id);
-                    try {
-                      await onConvertToInvoice(q);
-                    } finally {
-                      setConvertingId(null);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap"
-                >
-                  <ArrowLeftRight className="h-3.5 w-3.5" />
-                  {q.status === 'converted' ? 'محوّل' : 'لفاتورة'}
-                </button>
-                {canDeleteRecords && (
-                  confirmDeleteId === q.id ? (
-                    <span className="inline-flex items-center gap-1">
+
+                {activeQuoteId && (
+                  <button
+                    type="button"
+                    disabled={convertingId === activeQuoteId || status === 'converted'}
+                    onClick={async () => {
+                      const existing = quotations.find((q) => q.id === activeQuoteId);
+                      if (!existing) return;
+                      setConvertingId(existing.id);
+                      try {
+                        await onConvertToInvoice(existing);
+                      } finally {
+                        setConvertingId(null);
+                      }
+                    }}
+                    className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11.5px] font-extrabold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    {status === 'converted' ? 'تم التحويل' : 'تحويل لفاتورة'}
+                  </button>
+                )}
+
+                {activeQuoteId && allowQuoteDelete && (
+                  confirmDeleteOpen ? (
+                    <div className="rounded-lg border border-rose-300 bg-rose-50 p-1.5 space-y-1">
                       <button
                         type="button"
-                        onClick={() => {
-                          setConfirmDeleteId(null);
-                          onDeleteQuotation(q.id);
+                        onClick={async () => {
+                          await onDeleteQuotation(activeQuoteId);
+                          handleNewQuotation();
                         }}
-                        className="rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-rose-700 whitespace-nowrap"
+                        className="w-full rounded-md bg-rose-600 px-2 py-1 text-xs font-bold text-white"
                       >
                         تأكيد الحذف
                       </button>
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                        onClick={() => setConfirmDeleteOpen(false)}
+                        className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
                       >
                         إلغاء
                       </button>
-                    </span>
+                    </div>
                   ) : (
                     <button
                       type="button"
-                      title="حذف عرض السعر"
-                      onClick={() => setConfirmDeleteId(q.id)}
-                      className="inline-flex items-center rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50"
+                      onClick={() => setConfirmDeleteOpen(true)}
+                      className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
+                      حذف العرض
                     </button>
                   )
                 )}
               </div>
+
+              {/* Search & Nav ABOVE Summary */}
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSearchQuoteModalOpen(true)}
+                  className="w-full h-8 inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50/80 px-2 text-xs font-extrabold text-sky-900 hover:bg-sky-100 whitespace-nowrap"
+                >
+                  <Search className="h-3.5 w-3.5 text-sky-700" />
+                  بحث العروض
+                </button>
+
+                <div className="grid grid-cols-4 gap-1">
+                  <button type="button" title="الأول" onClick={goFirst} className="flex h-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-sky-50 hover:border-sky-300">
+                    <ChevronFirst className="h-3.5 w-3.5" />
+                  </button>
+                  <button type="button" title="السابق" onClick={goPrev} className="flex h-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-sky-50 hover:border-sky-300">
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button type="button" title="التالي" onClick={goNext} className="flex h-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-sky-50 hover:border-sky-300">
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button type="button" title="الأخير" onClick={goLast} className="flex h-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-sky-50 hover:border-sky-300">
+                    <ChevronLast className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs space-y-1 tabular-nums">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">الأصناف:</span>
+                    <strong className="text-slate-900">{rows.length}</strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">الخصم:</span>
+                    <strong className="text-rose-700">{formatOMR(computed.totalDiscount)}</strong>
+                  </div>
+                  <div className="flex items-center justify-between border-t border-slate-200 pt-1">
+                    <span className="text-slate-600">الإجمالي:</span>
+                    <strong className="text-sky-800">{formatOMR(computed.grandTotal)}</strong>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            {/* 2. CENTER WIDE AREA */}
+            <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-50">
+              <section className="relative shrink-0 bg-white border-b border-slate-300 p-1.5 flex flex-col lg:flex-row items-stretch gap-2">
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  {/* Row 1: Product Search + Quick New Product + Qty + Price + Add */}
+                  <div className="grid grid-cols-12 gap-1.5 items-center">
+                    <div className="col-span-12 sm:col-span-6 flex items-center gap-1.5">
+                      <div className="relative flex-1 min-w-0">
+                        <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-sky-600" />
+                        <input
+                          ref={searchInputRef}
+                          type="text"
+                          dir="auto"
+                          value={quickQuery}
+                          onFocus={() => setQuickDropdownOpen(true)}
+                          onBlur={() => window.setTimeout(() => setQuickDropdownOpen(false), 180)}
+                          onChange={(e) => {
+                            setQuickQuery(e.target.value);
+                            setQuickSelectedProduct(null);
+                            setQuickHighlightIdx(0);
+                            setQuickDropdownOpen(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              setQuickDropdownOpen(true);
+                              setQuickHighlightIdx((i) => Math.min(filteredQuickProducts.length - 1, i + 1));
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              setQuickHighlightIdx((i) => Math.max(0, i - 1));
+                            } else if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (quickDropdownOpen && filteredQuickProducts[quickHighlightIdx]) {
+                                addProductRowDirectly(filteredQuickProducts[quickHighlightIdx]);
+                              } else {
+                                handleCommitQuickAdd();
+                              }
+                            } else if (e.key === 'Escape') {
+                              setQuickDropdownOpen(false);
+                            }
+                          }}
+                          placeholder="ابحث عن صنف أو اكتب خدمة لعرض السعر..."
+                          className="w-full h-9 rounded-lg border-2 border-sky-500/80 bg-white pr-8 pl-2 text-sm font-bold text-slate-900 focus:border-sky-700 focus:outline-none"
+                        />
+                      </div>
+                      {onSaveProduct && (
+                        <button
+                          type="button"
+                          onClick={() => setQuickNewProductOpen(true)}
+                          className="h-9 px-2.5 inline-flex items-center justify-center gap-1 rounded-lg border border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100 text-xs font-extrabold whitespace-nowrap shrink-0"
+                        >
+                          <PackagePlus className="h-4 w-4 text-sky-700" />
+                          <span className="hidden sm:inline">صنف جديد</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="col-span-4 sm:col-span-2 flex items-center gap-1">
+                      <label className="text-[11px] font-bold text-slate-600 shrink-0">الكمية:</label>
+                      <input
+                        ref={quickQtyRef}
+                        type="number"
+                        min="0.1"
+                        step="any"
+                        value={quickQty}
+                        onChange={(e) => setQuickQty(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleCommitQuickAdd();
+                          }
+                        }}
+                        className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2 text-center text-sm font-bold tabular-nums focus:border-sky-600 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="col-span-5 sm:col-span-2 flex items-center gap-1">
+                      <label className="text-[11px] font-bold text-slate-600 shrink-0">السعر:</label>
+                      <input
+                        ref={quickPriceRef}
+                        type="number"
+                        min="0"
+                        step="0.001"
+                        value={quickPrice}
+                        onChange={(e) => setQuickPrice(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleCommitQuickAdd();
+                          }
+                        }}
+                        placeholder="0.000"
+                        className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2 text-center text-sm font-bold tabular-nums focus:border-sky-600 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="col-span-3 sm:col-span-2">
+                      <button
+                        type="button"
+                        onClick={handleCommitQuickAdd}
+                        className="w-full h-9 inline-flex items-center justify-center gap-1 rounded-lg bg-sky-600 px-2.5 text-xs font-extrabold text-white hover:bg-sky-700"
+                      >
+                        <Plus className="h-4 w-4" />
+                        إضافة
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Row 2: Customer + Phone + Company + Valid Until + Status */}
+                  <div className="grid grid-cols-12 gap-1.5 items-center">
+                    <div className="col-span-12 sm:col-span-4 relative">
+                      <input
+                        type="text"
+                        dir="auto"
+                        value={customerName}
+                        onFocus={() => setCustomerDropdownOpen(true)}
+                        onBlur={() => window.setTimeout(() => setCustomerDropdownOpen(false), 180)}
+                        onChange={(e) => {
+                          setCustomerName(e.target.value);
+                          setCustomerDropdownOpen(true);
+                        }}
+                        placeholder="اسم العميل *"
+                        className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-900 focus:border-sky-600 focus:outline-none"
+                      />
+                      {customerDropdownOpen && filteredCustomers.length > 0 && (
+                        <div className="absolute right-0 left-0 top-full z-40 mt-1 max-h-52 overflow-y-auto rounded-lg border border-sky-200 bg-white shadow-xl divide-y divide-slate-100">
+                          {filteredCustomers.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setCustomerName(c.name);
+                                if (c.phone) setCustomerPhone(c.phone);
+                                if (c.company) setCustomerCompany(c.company);
+                                setCustomerDropdownOpen(false);
+                              }}
+                              className="w-full px-3 py-2 text-right hover:bg-sky-600 hover:text-white flex items-center justify-between gap-2 text-xs transition-colors"
+                            >
+                              <span className="font-bold truncate">{c.name}</span>
+                              <span dir="ltr" className="font-mono text-[11px] opacity-80">{c.phone}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      placeholder="رقم الهاتف"
+                      className="col-span-6 sm:col-span-2 h-9 rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold text-right focus:border-sky-600 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={customerCompany}
+                      onChange={(e) => setCustomerCompany(e.target.value)}
+                      placeholder="الشركة / الجهة"
+                      className="col-span-6 sm:col-span-2 h-9 rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold focus:border-sky-600 focus:outline-none"
+                    />
+                    <input
+                      type="date"
+                      value={validUntil}
+                      onChange={(e) => setValidUntil(e.target.value)}
+                      title="صالح حتى"
+                      className="col-span-6 sm:col-span-2 h-9 rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold focus:border-sky-600 focus:outline-none"
+                    />
+                    <select
+                      value={status}
+                      onChange={(e) => setStatus(e.target.value as QuotationStatus)}
+                      className="col-span-6 sm:col-span-2 h-9 rounded-lg border border-slate-300 bg-slate-50 px-2 text-xs font-bold text-slate-800 focus:border-sky-600 focus:outline-none"
+                    >
+                      {Object.entries(QUOTATION_STATUS_LABELS).map(([k, lbl]) => (
+                        <option key={k} value={k}>
+                          {lbl}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Left Summary Card in Top Bar */}
+                <div className="hidden lg:flex w-[190px] shrink-0 rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2 flex-col justify-between">
+                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <span className="font-bold text-sky-900">رقم العرض:</span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={quotationCode}
+                      onChange={(e) => setQuotationCode(e.target.value)}
+                      className="w-24 bg-transparent font-mono text-xs font-extrabold text-sky-950 text-left focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[10.5px] text-slate-600 tabular-nums">
+                    <span dir="ltr" className="font-mono">{dateStr}</span>
+                    <span dir="ltr" className="font-mono">{timeStr}</span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-1">
+                    <span className="text-[11px] font-bold text-sky-900">الإجمالي</span>
+                    <span className="text-lg font-black tracking-tight text-sky-950 tabular-nums leading-none">
+                      {formatOMR(computed.grandTotal)}
+                    </span>
+                  </div>
+                </div>
+
+                {quickDropdownOpen && (
+                  <ProductSearchSplitDropdown
+                    products={filteredQuickProducts}
+                    highlightIdx={quickHighlightIdx}
+                    accent="blue"
+                    mode="sales"
+                    canViewCost={canViewCost}
+                    onHighlight={setQuickHighlightIdx}
+                    onSelect={(prod) => addProductRowDirectly(prod)}
+                  />
+                )}
+              </section>
+
+              {/* Table Toolbar */}
+              <div className="shrink-0 flex items-center justify-between gap-2 bg-slate-100/90 border-b border-slate-200 px-2.5 py-1 text-[11px]">
+                <span className="font-bold text-slate-600">
+                  جدول أصناف عرض السعر — اسحب حدود الأعمدة لتعديل العرض (يُحفظ تلقائياً)
+                </span>
+                <ColumnPickerButton
+                  columnDefs={columnDefs}
+                  visible={visible}
+                  accent="blue"
+                  onToggle={toggleColumn}
+                  onReset={resetColumns}
+                />
+              </div>
+
+              {/* Resizable Items Table */}
+              <div className="flex-1 min-h-[240px] flex flex-col overflow-hidden bg-white">
+                <div className="flex-1 min-h-0 overflow-auto">
+                  <table
+                    style={{ width: `${totalTableWidth}px`, minWidth: '100%' }}
+                    className="table-fixed border-collapse text-sm"
+                  >
+                    <colgroup>
+                      {visibleColumns.map((col) => (
+                        <col key={col.id} style={{ width: `${widths[col.id]}px` }} />
+                      ))}
+                    </colgroup>
+                    <thead className="sticky top-0 z-20 bg-sky-50/95 text-sky-950 border-b border-sky-200 select-none">
+                      <tr className="text-xs font-extrabold">
+                        {visibleColumns.map((col) => (
+                          <th
+                            key={col.id}
+                            className={`relative px-2 py-2 border-l border-slate-200 ${
+                              col.id === 'name' ? 'text-right' : 'text-center'
+                            }`}
+                          >
+                            <span className="block truncate">{col.label}</span>
+                            <span
+                              role="separator"
+                              aria-orientation="vertical"
+                              onMouseDown={(e) => startResize(col.id, e)}
+                              className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-sky-500/60"
+                            />
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 text-sm">
+                      {rows.length === 0 ? (
+                        <tr>
+                          <td colSpan={visibleColumns.length} className="py-12 text-center text-slate-400">
+                            <p className="text-sm font-bold text-slate-500">لا توجد أصناف في عرض السعر بعد</p>
+                            <p className="mt-1 text-xs">ابحث عن الصنف بالأعلى أو اكتب خدمة جديدة واضغط Enter.</p>
+                          </td>
+                        </tr>
+                      ) : (
+                        rows.map((row, idx) => (
+                          <tr
+                            key={row.uid}
+                            onClick={() => setSelectedRowIdx(idx)}
+                            className={`cursor-pointer transition-colors ${
+                              idx === selectedRowIdx
+                                ? 'bg-sky-50/90 ring-1 ring-inset ring-sky-300'
+                                : idx % 2 === 0
+                                  ? 'bg-white hover:bg-slate-50'
+                                  : 'bg-slate-50/50 hover:bg-slate-100/70'
+                            }`}
+                          >
+                            {visibleColumns.map((col) => renderCell(col.id, row, idx))}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </main>
+
+            {/* 3. LEFT NARROW COLUMN: Selected Row Actions + Item Reorder Arrows */}
+            <aside className="hidden lg:flex w-[98px] shrink-0 bg-white border-r border-slate-300 flex-col justify-between p-1.5 gap-1.5">
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-extrabold text-slate-600 text-center pb-1 border-b border-slate-200">
+                  الصنف المحدد
+                </p>
+                <button
+                  type="button"
+                  onClick={() => focusSelectedRowField('qty')}
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-slate-50 px-1 py-1 text-center text-xs font-extrabold text-slate-900 hover:bg-sky-50 hover:border-sky-300"
+                >
+                  الكمية
+                </button>
+                <button
+                  type="button"
+                  onClick={() => focusSelectedRowField('price')}
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-slate-50 px-1 py-1 text-center text-xs font-extrabold text-slate-900 hover:bg-sky-50 hover:border-sky-300"
+                >
+                  السعر
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteSelectedRow}
+                  className="w-full min-h-[38px] rounded-lg border border-rose-200 bg-rose-50/70 px-1 py-1 text-center text-xs font-extrabold text-rose-900 hover:bg-rose-100"
+                >
+                  حذف
+                </button>
+              </div>
+
+              <div className="space-y-1 pt-1.5 border-t border-slate-200">
+                <p className="text-[10px] font-bold text-slate-400 text-center">ترتيب الصنف</p>
+                <button
+                  type="button"
+                  title="رفع الصنف لأعلى"
+                  disabled={rows.length < 2 || selectedRowIdx <= 0}
+                  onClick={() => moveSelectedRow(-1)}
+                  className="w-full h-9 flex items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-sky-50 hover:border-sky-300 disabled:opacity-40"
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  title="خفض الصنف لأسفل"
+                  disabled={rows.length < 2 || selectedRowIdx < 0 || selectedRowIdx >= rows.length - 1}
+                  onClick={() => moveSelectedRow(1)}
+                  className="w-full h-9 flex items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-sky-50 hover:border-sky-300 disabled:opacity-40"
+                >
+                  <ArrowDown className="h-4 w-4" />
+                </button>
+              </div>
+            </aside>
+          </div>
+
+          {/* BOTTOM BAR: Discount + VAT + Notes + Mobile Save */}
+          <section className="shrink-0 bg-white border-t border-slate-300 px-2.5 py-1.5 flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex items-center gap-1">
+              <label className="font-bold text-slate-600">خصم:</label>
+              <input
+                type="number"
+                min="0"
+                step="0.001"
+                value={discountAmount}
+                onChange={(e) => handleDiscountAmountChange(e.target.value)}
+                className="h-7 w-[64px] rounded-md border border-slate-300 bg-white px-1.5 text-center font-mono text-xs tabular-nums focus:border-sky-600 focus:outline-none"
+              />
+              <input
+                type="number"
+                min="0"
+                step="0.1"
+                value={discountPercent}
+                onChange={(e) => handleDiscountPercentChange(e.target.value)}
+                className="h-7 w-[46px] rounded-md border border-slate-300 bg-white px-1 text-center font-mono text-xs tabular-nums focus:border-sky-600 focus:outline-none"
+              />
+              <span className="text-slate-500">%</span>
             </div>
-          ))}
+
+            <div className="flex items-center gap-1">
+              <label className="inline-flex items-center gap-1 font-bold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={vatEnabled}
+                  onChange={(e) => setVatEnabled(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-sky-600"
+                />
+                الضريبة:
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="30"
+                step="0.5"
+                disabled={!vatEnabled}
+                value={vatPercent}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setVatPercent(val);
+                  const num = Math.max(0, Math.min(30, Number(val) || 0));
+                  setRows((prev) => prev.map((r) => ({ ...r, taxPercent: num })));
+                }}
+                className="h-7 w-[50px] rounded-md border border-slate-300 bg-white px-1 text-center font-mono text-xs tabular-nums disabled:opacity-40"
+              />
+              <span className="text-slate-500">%</span>
+            </div>
+
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="ملاحظات وشروط عرض السعر..."
+              className="flex-1 min-w-[160px] h-7 rounded-md border border-slate-300 bg-white px-2 text-xs focus:border-sky-600 focus:outline-none"
+            />
+
+            <div className="flex lg:hidden items-center gap-1.5 w-full pt-1">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleSave(true)}
+                className="flex-1 h-10 rounded-lg bg-sky-600 text-xs font-extrabold text-white"
+              >
+                {saving ? 'جارٍ الحفظ...' : `حفظ عرض السعر · ${formatOMR(computed.grandTotal)}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const q = buildLocalQuotation();
+                  setPreviewQuotation(q);
+                  setShowCustSignPad(false);
+                  setCustSignerName(q.customerSignedName || q.customerName);
+                }}
+                className="h-10 px-3 rounded-lg border border-sky-300 bg-sky-50 text-xs font-extrabold text-sky-900"
+              >
+                طباعة
+              </button>
+            </div>
+          </section>
         </div>
       )}
 
-      {/* Distinct Executive Commercial Proposal Print / PDF / Sign Preview Modal */}
+      {/* QUOTATIONS LIST VIEW */}
+      {viewMode === 'list' && (
+        filteredList.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
+            لا توجد عروض أسعار مسجّلة حتى الآن.
+          </div>
+        ) : (
+          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-sky-50/80 border-b border-sky-200 text-sky-950 font-extrabold">
+                  <tr>
+                    <th className="p-2 w-8 text-center">
+                      <input
+                        type="checkbox"
+                        checked={filteredList.length > 0 && filteredList.every((q) => selectedQuoteIds.has(q.id))}
+                        onChange={(e) => {
+                          if (e.target.checked) setSelectedQuoteIds(new Set(filteredList.map((q) => q.id)));
+                          else setSelectedQuoteIds(new Set());
+                        }}
+                      />
+                    </th>
+                    <th className="p-2 text-right">رقم العرض</th>
+                    <th className="p-2 text-right">التاريخ</th>
+                    <th className="p-2 text-right">العميل</th>
+                    <th className="p-2 text-center">الحالة</th>
+                    <th className="p-2 text-center">الإجمالي</th>
+                    <th className="p-2 text-center">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredList.map((q) => (
+                    <tr key={q.id} className="hover:bg-sky-50/40">
+                      <td className="p-2 text-center">
+                        <input
+                          type="checkbox"
+                          checked={selectedQuoteIds.has(q.id)}
+                          onChange={() =>
+                            setSelectedQuoteIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(q.id)) next.delete(q.id);
+                              else next.add(q.id);
+                              return next;
+                            })
+                          }
+                        />
+                      </td>
+                      <td className="p-2 font-mono font-extrabold text-sky-800 whitespace-nowrap">{q.quotationCode}</td>
+                      <td className="p-2 text-slate-500 whitespace-nowrap">{formatShortDate(q.createdAt)}</td>
+                      <td className="p-2 font-bold text-slate-900">
+                        {q.customerName}
+                        {q.customerCompany ? <span className="text-slate-500 font-normal"> — {q.customerCompany}</span> : null}
+                      </td>
+                      <td className="p-2 text-center">
+                        <span className="rounded-md bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                          {QUOTATION_STATUS_LABELS[q.status]}
+                        </span>
+                      </td>
+                      <td className="p-2 text-center font-mono font-extrabold text-sky-900 whitespace-nowrap">
+                        {formatOMR(q.totalAmount)}
+                      </td>
+                      <td className="p-2">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreviewQuotation(q);
+                              setShowCustSignPad(false);
+                              setMobilePreviewOptionsOpen(false);
+                              setCustSignerName(q.customerSignedName || q.customerName);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-sky-700"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            معاينة
+                          </button>
+                          {allowQuoteEdit && (
+                            <button
+                              type="button"
+                              title="فتح وتعديل"
+                              onClick={() => {
+                                loadQuotationIntoEditor(q);
+                                setViewMode('sahl');
+                              }}
+                              className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-700 hover:bg-slate-50"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={convertingId === q.id || q.status === 'converted'}
+                            onClick={async () => {
+                              setConvertingId(q.id);
+                              try {
+                                await onConvertToInvoice(q);
+                              } finally {
+                                setConvertingId(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-45"
+                          >
+                            <ArrowLeftRight className="h-3 w-3" />
+                            {q.status === 'converted' ? 'محوّل' : 'لفاتورة'}
+                          </button>
+                          {allowQuoteDelete && (
+                            confirmDeleteId === q.id ? (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    onDeleteQuotation(q.id);
+                                  }}
+                                  className="rounded bg-rose-600 px-1.5 py-1 text-[10px] font-bold text-white"
+                                >
+                                  تأكيد
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="rounded border border-slate-200 px-1.5 py-1 text-[10px]"
+                                >
+                                  إلغاء
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(q.id)}
+                                className="rounded-md border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )
+      )}
+
+      {/* Quick Search Saved Quotations Modal */}
+      {searchQuoteModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3"
+          onClick={() => setSearchQuoteModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-sky-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between bg-sky-50 px-4 py-3 border-b border-sky-200">
+              <h4 className="text-sm font-extrabold text-sky-950">بحث واستدعاء عرض سعر محفوظ</h4>
+              <button type="button" onClick={() => setSearchQuoteModalOpen(false)} className="rounded-lg p-1 text-slate-500 hover:bg-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-3 space-y-2">
+              <input
+                type="search"
+                autoFocus
+                value={searchModalQuery}
+                onChange={(e) => setSearchModalQuery(e.target.value)}
+                placeholder="ابحث برقم العرض أو اسم العميل..."
+                className="w-full h-9 rounded-lg border border-slate-300 px-3 text-sm focus:border-sky-600 focus:outline-none"
+              />
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                {modalFilteredQuotes.map((q) => (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => {
+                      loadQuotationIntoEditor(q);
+                      setSearchQuoteModalOpen(false);
+                    }}
+                    className="w-full px-3 py-2 text-right hover:bg-sky-600 hover:text-white flex items-center justify-between gap-2 text-xs transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono font-bold">{q.quotationCode}</span>
+                      <span className="font-bold truncate">{q.customerName}</span>
+                    </div>
+                    <span className="font-mono font-extrabold shrink-0">{formatOMR(q.totalAmount)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Add New Product Modal */}
+      {onSaveProduct && (
+        <ProductQuickModal
+          open={quickNewProductOpen}
+          customCategories={customCategories}
+          accent="sky"
+          onClose={() => setQuickNewProductOpen(false)}
+          onAddStoreCategory={onAddStoreCategory}
+          onSaveProduct={async (data) => {
+            const created = await onSaveProduct(data);
+            if (created && typeof created === 'object' && 'id' in created) {
+              addProductRowDirectly(created as Product, 1, (created as Product).price);
+            }
+            return created;
+          }}
+          onNotify={onToast}
+        />
+      )}
+
+      {/* Executive Commercial Proposal Print / PDF / Sign Preview Modal */}
       {previewQuotation &&
         createPortal(
           <div
             className="print-modal-backdrop fixed inset-0 z-50 flex items-start justify-center bg-slate-900/65 backdrop-blur-xs p-2 sm:p-5 overflow-y-auto"
             onClick={() => setPreviewQuotation(null)}
           >
-          <div
-            className="print-modal-card w-full max-w-[228mm] rounded-2xl bg-white shadow-2xl overflow-hidden my-2 sm:my-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Preview Toolbar + 4 Executive Proposal Designs Selector */}
-            <div className="no-print border-b border-slate-200 bg-slate-50 px-4 sm:px-6 py-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
-                    <span>معاينة عرض السعر الاحترافي — {previewQuotation.quotationCode}</span>
-                    <span className="text-xs font-mono font-bold text-emerald-700">· A4</span>
-                  </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                    عدد مرات الطباعة: <strong className="text-slate-900">{previewQuotation.printCount || 0}</strong>
-                    {previewQuotation.lastPrintedBy
-                      ? ` · آخر طباعة بواسطة: ${previewQuotation.lastPrintedBy}`
-                      : ''}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!custSignerName.trim()) {
-                        setCustSignerName(
-                          previewQuotation.customerSignedName || previewQuotation.customerName || '',
-                        );
-                      }
-                      setShowCustSignPad((p) => !p);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 min-h-[38px] whitespace-nowrap"
-                  >
-                    <PenLine className="h-3.5 w-3.5" />
-                    {previewQuotation.customerSignature ? 'تحديث توقيع العميل' : 'توقيع العميل بالموافقة'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={sharingPdf}
-                    onClick={() => handleSharePdf(previewQuotation)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 min-h-[38px] whitespace-nowrap"
-                  >
-                    {sharingPdf ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <MessageCircle className="h-4 w-4" />
+            <div
+              className="print-modal-card w-full max-w-[228mm] rounded-2xl bg-white shadow-2xl overflow-hidden my-2 sm:my-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="no-print border-b border-slate-200 bg-slate-50 px-3 sm:px-6 py-2.5 sm:py-3.5 space-y-2 sm:space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 w-full sm:w-auto">
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                        معاينة عرض السعر — {previewQuotation.quotationCode}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="إغلاق المعاينة"
+                      onClick={() => setPreviewQuotation(null)}
+                      className="sm:hidden flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-600 bg-white border border-slate-200"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
+                    <label className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50/80 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-sky-900 cursor-pointer select-none min-h-[36px]">
+                      <input
+                        type="checkbox"
+                        checked={showStamp}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setShowStamp(checked);
+                          setShowElectronicSignature(checked);
+                        }}
+                        className="h-4 w-4 accent-sky-600"
+                      />
+                      إضافة الختم
+                    </label>
+                    <label className={`${mobilePreviewOptionsOpen ? 'inline-flex' : 'hidden'} sm:inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3 py-1.5 text-xs font-bold text-indigo-900 cursor-pointer select-none min-h-[36px]`}>
+                      <input
+                        type="checkbox"
+                        checked={showElectronicSignature}
+                        onChange={(e) => setShowElectronicSignature(e.target.checked)}
+                        className="h-4 w-4 accent-indigo-600"
+                      />
+                      التوقيع الإلكتروني
+                    </label>
+                    {!previewQuotation.id.startsWith('draft-') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!custSignerName.trim()) {
+                            setCustSignerName(previewQuotation.customerSignedName || previewQuotation.customerName || '');
+                          }
+                          setShowCustSignPad((p) => !p);
+                        }}
+                        className={`${mobilePreviewOptionsOpen ? 'inline-flex' : 'hidden'} sm:inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 min-h-[36px]`}
+                      >
+                        <PenLine className="h-3.5 w-3.5" />
+                        توقيع العميل
+                      </button>
                     )}
-                    إرسال PDF واتساب
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handlePrintPreview(previewQuotation)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 min-h-[38px] whitespace-nowrap"
-                  >
-                    <Printer className="h-4 w-4" />
-                    طباعة / PDF
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="إغلاق المعاينة"
-                    onClick={() => setPreviewQuotation(null)}
-                    className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-200"
-                  >
-                    <X className="h-5 w-5" />
-                  </button>
+                    <button
+                      type="button"
+                      disabled={sharingPdf}
+                      onClick={() => handleSharePdf(previewQuotation)}
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 min-h-[36px]"
+                    >
+                      {sharingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
+                      واتساب PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handlePrintPreview(previewQuotation)}
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 min-h-[36px]"
+                    >
+                      <Printer className="h-4 w-4" />
+                      طباعة / PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobilePreviewOptionsOpen((p) => !p)}
+                      className="sm:hidden inline-flex items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 min-h-[36px]"
+                    >
+                      <Palette className="h-3.5 w-3.5" />
+                      خيارات
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="إغلاق المعاينة"
+                      onClick={() => setPreviewQuotation(null)}
+                      className="hidden sm:flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-200"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className={`${mobilePreviewOptionsOpen ? 'flex' : 'hidden'} sm:flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar`}>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 shrink-0 pl-1">
+                    <Palette className="h-3.5 w-3.5 text-sky-700" />
+                    تصميم العرض:
+                  </span>
+                  {QUOTATION_THEMES.map((th) => (
+                    <button
+                      key={th.id}
+                      type="button"
+                      onClick={() => handleSelectQuoteTheme(th.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-colors shrink-0 border whitespace-nowrap ${
+                        quoteThemeId === th.id
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      <span className={`h-2.5 w-2.5 rounded-full ring-1 ring-black/15 ${th.swatch}`} />
+                      {th.nameAr}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              {/* 4 Distinct Executive Quotation Designs */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 shrink-0 pl-1">
-                  <Palette className="h-3.5 w-3.5 text-emerald-700" />
-                  تصميم العرض:
-                </span>
-                {QUOTATION_THEMES.map((th) => (
-                  <button
-                    key={th.id}
-                    type="button"
-                    onClick={() => handleSelectQuoteTheme(th.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-colors shrink-0 border whitespace-nowrap ${
-                      quoteThemeId === th.id
-                        ? 'border-slate-900 bg-slate-900 text-white'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
-                    }`}
-                  >
-                    <span className={`h-2.5 w-2.5 rounded-full ring-1 ring-black/15 ${th.swatch}`} />
-                    {th.nameAr}
-                  </button>
-                ))}
-              </div>
-            </div>
+              {showCustSignPad && (
+                <div className="no-print border-b border-sky-200 bg-sky-50/60 px-4 sm:px-6 py-4">
+                  <SignaturePadBox
+                    title="التوقيع الإلكتروني للعميل بالموافقة على عرض السعر"
+                    nameLabel="اسم العميل / المفوّض"
+                    namePlaceholder="اكتب الاسم الكامل"
+                    signerName={custSignerName}
+                    onSignerNameChange={setCustSignerName}
+                    submitLabel="اعتماد توقيع العميل"
+                    saving={savingSign}
+                    accent="sky"
+                    onCancel={() => setShowCustSignPad(false)}
+                    onSave={async (payload) => {
+                      setSavingSign(true);
+                      try {
+                        await onSignQuotationCustomer(previewQuotation, payload);
+                        setPreviewQuotation((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                customerSignature: payload.signatureDataUrl,
+                                customerSignedName: payload.signedName,
+                                status: 'approved',
+                              }
+                            : null,
+                        );
+                        setShowCustSignPad(false);
+                      } finally {
+                        setSavingSign(false);
+                      }
+                    }}
+                  />
+                </div>
+              )}
 
-            {/* Interactive Customer Approval Signature Drawer (Immediately Visible Under Toolbar) */}
-            {showCustSignPad && (
-              <div className="no-print border-b border-emerald-200 bg-emerald-50/60 px-4 sm:px-6 py-4">
-                <SignaturePadBox
-                  title="التوقيع الإلكتروني للعميل بالموافقة على عرض السعر"
-                  nameLabel="اسم العميل / المفوّض"
-                  namePlaceholder="اكتب الاسم الكامل"
-                  signerName={custSignerName}
-                  onSignerNameChange={setCustSignerName}
-                  submitLabel="اعتماد توقيع العميل بالموافقة"
-                  saving={savingSign}
-                  accent="sky"
-                  onCancel={() => setShowCustSignPad(false)}
-                  onSave={async (payload) => {
-                    setSavingSign(true);
-                    try {
-                      await onSignQuotationCustomer(previewQuotation, payload);
-                      setPreviewQuotation((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              customerSignature: payload.signatureDataUrl,
-                              customerSignedName: payload.signedName,
-                              status: 'approved',
-                            }
-                          : null,
-                      );
-                      setShowCustSignPad(false);
-                    } finally {
-                      setSavingSign(false);
-                    }
-                  }}
-                />
-              </div>
-            )}
-
-            {/* Executive Commercial Proposal A4 Layout (210mm × 297mm) */}
-            <div className="print-paper-tray bg-slate-200/80 p-2 sm:p-5 overflow-x-auto">
-              <div
-                id="printable-quotation"
-                className="a4-sheet rounded-sm border border-slate-300 shadow-lg p-6 sm:p-[11mm] bg-white text-slate-900"
-              >
-                <div className="space-y-5">
-                  {/* Proposal Executive Header Banner (Distinct Proposal Architecture) */}
-                  <div
-                    className={`overflow-hidden rounded-xl ${activeQuoteTheme.bannerBg} ${
-                      activeQuoteTheme.isLightBanner ? 'border-2 border-neutral-900' : ''
-                    }`}
-                  >
-                    <div className={`h-1.5 w-full ${activeQuoteTheme.bannerAccentBar}`} />
-                    <div className="px-6 py-5 space-y-4">
-                      {/* Top Row: Brand Identity + Proposal Label */}
-                      <div className="flex items-start justify-between gap-5">
-                        <div className="flex items-start gap-3.5">
-                          <MtcBrandCrest
-                            bg={activeQuoteTheme.crestBg}
-                            stroke={activeQuoteTheme.crestStroke}
-                            text={activeQuoteTheme.crestText}
-                            size={56}
-                          />
-                          <div className="space-y-0.5">
-                            <h1 className={`text-[21px] font-black leading-tight ${activeQuoteTheme.bannerTitle}`}>
-                              {SHOP_INFO.name}
-                            </h1>
-                            <p
-                              dir="ltr"
-                              className={`text-xs font-extrabold uppercase tracking-wider text-right ${activeQuoteTheme.bannerGoldText}`}
-                            >
-                              {SHOP_INFO.nameEn}
+              <div className="print-paper-tray bg-slate-200/80 p-2 sm:p-5 overflow-x-auto">
+                <div
+                  id="printable-quotation"
+                  className="a4-sheet rounded-sm border border-slate-300 shadow-lg p-6 sm:p-[11mm] bg-white text-slate-900"
+                >
+                  <div className="space-y-5">
+                    <div
+                      className={`overflow-hidden rounded-xl ${activeQuoteTheme.bannerBg} ${
+                        activeQuoteTheme.isLightBanner ? 'border-2 border-neutral-900' : ''
+                      }`}
+                    >
+                      <div className={`h-1.5 w-full ${activeQuoteTheme.bannerAccentBar}`} />
+                      <div className="px-6 py-5 space-y-4">
+                        <div className="flex items-start justify-between gap-5">
+                          <div className="flex items-start gap-3.5">
+                            <MtcBrandCrest
+                              bg={activeQuoteTheme.crestBg}
+                              stroke={activeQuoteTheme.crestStroke}
+                              text={activeQuoteTheme.crestText}
+                              size={56}
+                            />
+                            <div className="space-y-0.5">
+                              <h1 className={`text-[21px] font-black leading-tight ${activeQuoteTheme.bannerTitle}`}>
+                                {SHOP_INFO.name}
+                              </h1>
+                              <p dir="ltr" className={`text-xs font-extrabold uppercase tracking-wider text-right ${activeQuoteTheme.bannerGoldText}`}>
+                                {SHOP_INFO.nameEn}
+                              </p>
+                              <p className={`text-[10.5px] pt-0.5 ${activeQuoteTheme.bannerSub}`}>
+                                {SHOP_INFO.crLabelAr} · <span dir="ltr" className="font-mono">{SHOP_INFO.crLabelEn}</span>
+                              </p>
+                            </div>
+                          </div>
+                          <div dir="ltr" className="text-left shrink-0">
+                            <p className={`text-[10px] font-extrabold tracking-[0.22em] uppercase ${activeQuoteTheme.bannerGoldText}`}>
+                              COMMERCIAL PROPOSAL
                             </p>
-                            <p className={`text-[10.5px] pt-0.5 ${activeQuoteTheme.bannerSub}`}>
-                              {SHOP_INFO.crLabelAr} · <span dir="ltr" className="font-mono">{SHOP_INFO.crLabelEn}</span>
+                            <p className={`text-[22px] font-black tracking-tight leading-tight mt-0.5 ${activeQuoteTheme.bannerTitle}`}>
+                              QUOTATION
+                            </p>
+                            <p dir="rtl" className={`text-xs font-bold mt-0.5 text-left ${activeQuoteTheme.bannerSub}`}>
+                              عرض سعر فني ومالي معتمد
                             </p>
                           </div>
                         </div>
-
-                        <div dir="ltr" className="text-left shrink-0">
-                          <p className={`text-[10px] font-extrabold tracking-[0.22em] uppercase ${activeQuoteTheme.bannerGoldText}`}>
-                            COMMERCIAL PROPOSAL
-                          </p>
-                          <p className={`text-[22px] font-black tracking-tight leading-tight mt-0.5 ${activeQuoteTheme.bannerTitle}`}>
-                            QUOTATION
-                          </p>
-                          <p dir="rtl" className={`text-xs font-bold mt-0.5 text-left ${activeQuoteTheme.bannerSub}`}>
-                            عرض سعر فني ومالي معتمد
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Bottom Contact Strip inside Proposal Header */}
-                      <div
-                        className={`pt-3 border-t ${
-                          activeQuoteTheme.isLightBanner ? 'border-neutral-200' : 'border-white/15'
-                        } flex flex-wrap items-center justify-between gap-3 text-[10.5px] ${activeQuoteTheme.bannerSub}`}
-                      >
-                        <span>{SHOP_INFO.addressAr}</span>
-                        <span dir="ltr" className="font-mono tabular-nums font-semibold">
-                          Tel: {SHOP_INFO.phonesLine} · {SHOP_INFO.email}
-                        </span>
-                      </div>
-                    </div>
-                    <div className={`h-1 w-full ${activeQuoteTheme.bannerAccentBar}`} />
-                  </div>
-
-                  {/* 4-Column Proposal KPI Strip (Quotation-Exclusive Signature Element) */}
-                  <div
-                    className={`grid grid-cols-4 divide-x divide-x-reverse rounded-xl border ${activeQuoteTheme.kpiStripBorder} ${activeQuoteTheme.kpiStripBg} overflow-hidden text-xs`}
-                  >
-                    <div className="px-3.5 py-2.5">
-                      <p className="text-[10px] font-bold text-slate-500">رقم العرض / Quote No</p>
-                      <p dir="ltr" className={`mt-0.5 font-mono text-sm font-black text-right ${activeQuoteTheme.kpiAccent}`}>
-                        {previewQuotation.quotationCode}
-                      </p>
-                    </div>
-                    <div className="px-3.5 py-2.5">
-                      <p className="text-[10px] font-bold text-slate-500">تاريخ الإصدار / Issued</p>
-                      <p className="mt-0.5 text-xs font-bold text-slate-900 tabular-nums">
-                        {formatShortDate(previewQuotation.createdAt)}
-                      </p>
-                    </div>
-                    <div className="px-3.5 py-2.5">
-                      <p className="text-[10px] font-bold text-slate-500">صالح حتى / Valid Until</p>
-                      <p className={`mt-0.5 text-xs font-extrabold tabular-nums ${activeQuoteTheme.kpiAccent}`}>
-                        {previewQuotation.validUntil || '7 أيام من الإصدار'}
-                      </p>
-                    </div>
-                    <div className="px-3.5 py-2.5">
-                      <p className="text-[10px] font-bold text-slate-500">إجمالي العرض / Total</p>
-                      <p className={`mt-0.5 font-mono text-sm font-black tabular-nums ${activeQuoteTheme.kpiAccent}`}>
-                        {formatOMR(previewQuotation.totalAmount)}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Client & Proposal Preparation Grid */}
-                  <div className="grid grid-cols-12 gap-4 text-xs">
-                    <div
-                      className={`col-span-7 rounded-xl border ${activeQuoteTheme.clientCardBorder} ${activeQuoteTheme.clientCardBg} p-4 space-y-1`}
-                    >
-                      <p className={`text-[10.5px] font-extrabold tracking-wide uppercase ${activeQuoteTheme.kpiAccent}`}>
-                        مقدّم إلى السادة / PREPARED FOR
-                      </p>
-                      <p className="text-[15px] font-black text-slate-950 leading-snug pt-0.5">
-                        {previewQuotation.customerName}
-                      </p>
-                      {previewQuotation.customerCompany && (
-                        <p className="text-xs font-semibold text-slate-700">
-                          {previewQuotation.customerCompany}
-                        </p>
-                      )}
-                      <p dir="ltr" className="font-mono text-xs font-semibold text-slate-600 text-right tabular-nums">
-                        {previewQuotation.customerPhone}
-                      </p>
-                    </div>
-
-                    <div
-                      className={`col-span-5 rounded-xl border ${activeQuoteTheme.clientCardBorder} ${activeQuoteTheme.kpiStripBg} p-4 space-y-1.5`}
-                    >
-                      <p className={`text-[10.5px] font-extrabold tracking-wide uppercase ${activeQuoteTheme.kpiAccent}`}>
-                        تفاصيل الإعداد / PROPOSAL INFO
-                      </p>
-                      <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <span className="text-slate-500">حالة العرض:</span>
-                        <span className="font-bold text-slate-900">
-                          {QUOTATION_STATUS_LABELS[previewQuotation.status]}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500">معدّ العرض:</span>
-                        <span className="font-bold text-slate-900 truncate">
-                          {previewQuotation.createdByName}
-                        </span>
-                      </div>
-                      <p className="text-[10.5px] text-slate-500 pt-1 leading-snug">
-                        عرض سعر رسمي قابل للتحويل الفوري إلى فاتورة ضريبية / مبيعات عند الاعتماد.
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Technical & Financial Line Items Table */}
-                  <div className="overflow-hidden rounded-lg border border-slate-200">
-                    <table className="w-full border-collapse text-xs">
-                      <thead>
-                        <tr
-                          className={`${activeQuoteTheme.tableHeadBg} ${activeQuoteTheme.tableHeadText} border-b-2 ${activeQuoteTheme.tableHeadBorder}`}
+                        <div
+                          className={`pt-3 border-t ${
+                            activeQuoteTheme.isLightBanner ? 'border-neutral-200' : 'border-white/15'
+                          } flex flex-wrap items-center justify-between gap-3 text-[10.5px] ${activeQuoteTheme.bannerSub}`}
                         >
-                          <th className="py-3 px-3 text-center w-10 font-bold">#</th>
-                          <th className="py-3 px-3 text-start font-bold">
-                            البند والمواصفات الفنية / Scope &amp; Specifications
-                          </th>
-                          <th className="py-3 px-3 text-center w-20 font-bold">الكمية / Qty</th>
-                          <th className="py-3 px-3 text-end w-28 font-bold">سعر الوحدة / Unit</th>
-                          <th className="py-3 px-3 text-end w-32 font-bold">الإجمالي / Amount</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {previewQuotation.items.map((it, idx) => (
-                          <tr
-                            key={idx}
-                            className={idx % 2 === 1 ? activeQuoteTheme.tableStripeBg : 'bg-white'}
-                          >
-                            <td className="py-3 px-3 text-center font-mono text-[11px] font-semibold text-slate-500 tabular-nums">
-                              {String(idx + 1).padStart(2, '0')}
-                            </td>
-                            <td className="py-3 px-3 font-semibold text-slate-900 leading-relaxed">
-                              {it.description}
-                            </td>
-                            <td className="py-3 px-3 text-center font-mono font-semibold text-slate-800 tabular-nums">
-                              {it.qty}
-                            </td>
-                            <td className="py-3 px-3 text-end font-mono text-slate-700 tabular-nums whitespace-nowrap">
-                              {formatOMR(it.unitPrice)}
-                            </td>
-                            <td className="py-3 px-3 text-end font-mono font-bold text-slate-950 tabular-nums whitespace-nowrap">
-                              {formatOMR(it.qty * it.unitPrice)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Terms & Financial Summary */}
-                  <div className="grid grid-cols-12 gap-5 items-start pt-1">
-                    <div
-                      className={`col-span-7 rounded-xl border ${activeQuoteTheme.termsBorder} ${activeQuoteTheme.termsBg} p-4 text-xs space-y-2`}
-                    >
-                      <p className={`text-[11px] font-extrabold ${activeQuoteTheme.termsTitle}`}>
-                        الشروط التجارية وملاحظات العرض / Commercial Terms &amp; Validity
-                      </p>
-                      <p className="text-[11px] text-slate-700 leading-relaxed">
-                        {previewQuotation.notes ||
-                          'الأسعار سارية خلال فترة صلاحية العرض المحددة أعلاه وتشمل التجهيز والفحص الفني في المركز.'}
-                      </p>
-                      <p className="text-[10.5px] text-slate-500 pt-1 border-t border-slate-200/80">
-                        هذا المستند عرض سعر رسمي وليس فاتورة نهائية؛ يتم إصدار الفاتورة الرسمية فور موافقة وتوقيع العميل.
-                      </p>
-                    </div>
-
-                    <div
-                      className={`col-span-5 overflow-hidden rounded-xl border ${activeQuoteTheme.totalCardBorder} ${activeQuoteTheme.totalCardBg}`}
-                    >
-                      <div className="p-3.5 space-y-2 text-xs">
-                        <div className="flex items-center justify-between text-slate-600">
-                          <span>المجموع الفرعي / Subtotal</span>
-                          <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                            {formatOMR(previewQuotation.subtotal)}
+                          <span>{SHOP_INFO.addressAr}</span>
+                          <span dir="ltr" className="font-mono tabular-nums font-semibold">
+                            Tel: {SHOP_INFO.phonesLine} · {SHOP_INFO.email}
                           </span>
                         </div>
-                        {previewQuotation.discount > 0 && (
-                          <div className="flex items-center justify-between text-rose-700">
-                            <span>الخصم الخاص / Discount</span>
-                            <span className="font-mono font-semibold tabular-nums">
-                              -{formatOMR(previewQuotation.discount)}
-                            </span>
-                          </div>
-                        )}
-                        {previewQuotation.taxAmount > 0 && (
-                          <div className="flex items-center justify-between text-slate-600">
-                            <span>الضريبة / VAT ({previewQuotation.taxPercent}%)</span>
-                            <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                              {formatOMR(previewQuotation.taxAmount)}
-                            </span>
-                          </div>
-                        )}
                       </div>
-                      <div
-                        className={`px-4 py-3 flex items-center justify-between ${activeQuoteTheme.grandBarBg}`}
-                      >
-                        <div>
-                          <p className={`text-[11px] font-bold ${activeQuoteTheme.grandBarText}`}>
-                            إجمالي عرض السعر
-                          </p>
-                          <p className={`text-[9.5px] uppercase tracking-wider opacity-80 ${activeQuoteTheme.grandBarText}`}>
-                            QUOTATION TOTAL (OMR)
-                          </p>
-                        </div>
-                        <span className={`font-mono text-lg font-black tabular-nums ${activeQuoteTheme.grandAmountText}`}>
+                      <div className={`h-1 w-full ${activeQuoteTheme.bannerAccentBar}`} />
+                    </div>
+
+                    <div className={`grid grid-cols-4 divide-x divide-x-reverse rounded-xl border ${activeQuoteTheme.kpiStripBorder} ${activeQuoteTheme.kpiStripBg} overflow-hidden text-xs`}>
+                      <div className="px-3.5 py-2.5">
+                        <p className="text-[10px] font-bold text-slate-500">رقم العرض / Quote No</p>
+                        <p dir="ltr" className={`mt-0.5 font-mono text-sm font-black text-right ${activeQuoteTheme.kpiAccent}`}>
+                          {previewQuotation.quotationCode}
+                        </p>
+                      </div>
+                      <div className="px-3.5 py-2.5">
+                        <p className="text-[10px] font-bold text-slate-500">تاريخ الإصدار / Issued</p>
+                        <p className="mt-0.5 text-xs font-bold text-slate-900 tabular-nums">
+                          {formatShortDate(previewQuotation.createdAt)}
+                        </p>
+                      </div>
+                      <div className="px-3.5 py-2.5">
+                        <p className="text-[10px] font-bold text-slate-500">صالح حتى / Valid Until</p>
+                        <p className={`mt-0.5 text-xs font-extrabold tabular-nums ${activeQuoteTheme.kpiAccent}`}>
+                          {previewQuotation.validUntil || '7 أيام من الإصدار'}
+                        </p>
+                      </div>
+                      <div className="px-3.5 py-2.5">
+                        <p className="text-[10px] font-bold text-slate-500">إجمالي العرض / Total</p>
+                        <p className={`mt-0.5 font-mono text-sm font-black tabular-nums ${activeQuoteTheme.kpiAccent}`}>
                           {formatOMR(previewQuotation.totalAmount)}
-                        </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-12 gap-4 text-xs">
+                      <div className={`col-span-7 rounded-xl border ${activeQuoteTheme.clientCardBorder} ${activeQuoteTheme.clientCardBg} p-4 space-y-1`}>
+                        <p className={`text-[10.5px] font-extrabold tracking-wide uppercase ${activeQuoteTheme.kpiAccent}`}>
+                          مقدّم إلى السادة / PREPARED FOR
+                        </p>
+                        <p className="text-[15px] font-black text-slate-950 leading-snug pt-0.5">
+                          {previewQuotation.customerName}
+                        </p>
+                        {previewQuotation.customerCompany && (
+                          <p className="text-xs font-semibold text-slate-700">{previewQuotation.customerCompany}</p>
+                        )}
+                        <p dir="ltr" className="font-mono text-xs font-semibold text-slate-600 text-right tabular-nums">
+                          {previewQuotation.customerPhone}
+                        </p>
+                      </div>
+                      <div className={`col-span-5 rounded-xl border ${activeQuoteTheme.clientCardBorder} ${activeQuoteTheme.kpiStripBg} p-4 space-y-1.5`}>
+                        <p className={`text-[10.5px] font-extrabold tracking-wide uppercase ${activeQuoteTheme.kpiAccent}`}>
+                          تفاصيل الإعداد / PROPOSAL INFO
+                        </p>
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <span className="text-slate-500">حالة العرض:</span>
+                          <span className="font-bold text-slate-900">{QUOTATION_STATUS_LABELS[previewQuotation.status]}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500">معدّ العرض:</span>
+                          <span className="font-bold text-slate-900 truncate">{previewQuotation.createdByName}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="overflow-hidden rounded-lg border border-slate-200">
+                      <table className="w-full border-collapse text-xs">
+                        <thead>
+                          <tr className={`${activeQuoteTheme.tableHeadBg} ${activeQuoteTheme.tableHeadText} border-b-2 ${activeQuoteTheme.tableHeadBorder}`}>
+                            <th className="py-3 px-3 text-center w-10 font-bold">#</th>
+                            <th className="py-3 px-3 text-start font-bold">البند والمواصفات الفنية / Scope</th>
+                            <th className="py-3 px-3 text-center w-20 font-bold">الكمية</th>
+                            <th className="py-3 px-3 text-end w-28 font-bold">سعر الوحدة</th>
+                            <th className="py-3 px-3 text-end w-32 font-bold">الإجمالي</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {previewQuotation.items.map((it, idx) => (
+                            <tr key={idx} className={idx % 2 === 1 ? activeQuoteTheme.tableStripeBg : 'bg-white'}>
+                              <td className="py-3 px-3 text-center font-mono text-[11px] font-semibold text-slate-500">{String(idx + 1).padStart(2, '0')}</td>
+                              <td className="py-3 px-3 font-semibold text-slate-900 leading-relaxed">{it.description}</td>
+                              <td className="py-3 px-3 text-center font-mono font-semibold text-slate-800">{it.qty}</td>
+                              <td className="py-3 px-3 text-end font-mono text-slate-700 whitespace-nowrap">{formatOMR(it.unitPrice)}</td>
+                              <td className="py-3 px-3 text-end font-mono font-bold text-slate-950 whitespace-nowrap">{formatOMR(it.qty * it.unitPrice)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="grid grid-cols-12 gap-5 items-start pt-1">
+                      <div className={`col-span-7 rounded-xl border ${activeQuoteTheme.termsBorder} ${activeQuoteTheme.termsBg} p-4 text-xs space-y-2`}>
+                        <p className={`text-[11px] font-extrabold ${activeQuoteTheme.termsTitle}`}>
+                          الشروط التجارية وملاحظات العرض / Commercial Terms
+                        </p>
+                        <p className="text-[11px] text-slate-700 leading-relaxed">
+                          {previewQuotation.notes || 'الأسعار سارية خلال فترة صلاحية العرض المحددة أعلاه.'}
+                        </p>
+                      </div>
+                      <div className={`col-span-5 overflow-hidden rounded-xl border ${activeQuoteTheme.totalCardBorder} ${activeQuoteTheme.totalCardBg}`}>
+                        <div className="p-3.5 space-y-2 text-xs">
+                          <div className="flex items-center justify-between text-slate-600">
+                            <span>المجموع الفرعي</span>
+                            <span className="font-mono font-semibold text-slate-900">{formatOMR(previewQuotation.subtotal)}</span>
+                          </div>
+                          {previewQuotation.discount > 0 && (
+                            <div className="flex items-center justify-between text-rose-700">
+                              <span>الخصم الخاص</span>
+                              <span className="font-mono font-semibold">-{formatOMR(previewQuotation.discount)}</span>
+                            </div>
+                          )}
+                          {previewQuotation.taxAmount > 0 && (
+                            <div className="flex items-center justify-between text-slate-600">
+                              <span>الضريبة ({previewQuotation.taxPercent}%)</span>
+                              <span className="font-mono font-semibold text-slate-900">{formatOMR(previewQuotation.taxAmount)}</span>
+                            </div>
+                          )}
+                        </div>
+                        <div className={`px-4 py-3 flex items-center justify-between ${activeQuoteTheme.grandBarBg}`}>
+                          <div>
+                            <p className={`text-[11px] font-bold ${activeQuoteTheme.grandBarText}`}>إجمالي عرض السعر</p>
+                            <p className={`text-[9.5px] uppercase tracking-wider opacity-80 ${activeQuoteTheme.grandBarText}`}>QUOTATION TOTAL (OMR)</p>
+                          </div>
+                          <span className={`font-mono text-lg font-black tabular-nums ${activeQuoteTheme.grandAmountText}`}>
+                            {formatOMR(previewQuotation.totalAmount)}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
 
-                {/* A4 Bottom Footer: Formal Client Acceptance + Technician Signature & Official Circular Stamp */}
-                <div className="print-avoid-break mt-6 pt-4 border-t border-slate-200">
-                  <div className="grid grid-cols-2 gap-6 items-end text-xs">
-                    <div className="space-y-1.5">
-                      <p className="font-bold text-slate-800">
-                        توقيع العميل بالموافقة / Client Acceptance
-                      </p>
-                      <p className="text-[10px] text-slate-500">
-                        أوافق على الأسعار والمواصفات المذكورة أعلاه وأفوّض المركز بالتنفيذ.
-                      </p>
-                      {previewQuotation.customerSignature ? (
-                        <div className="space-y-1">
-                          <div className="min-h-[68px] border-b border-slate-400 flex items-end max-w-[230px]">
-                            <SignatureImage
-                              src={previewQuotation.customerSignature}
-                              alt="توقيع العميل"
-                              className="h-16 w-auto object-contain"
-                            />
-                          </div>
-                          <p className="text-[11px] font-bold text-slate-900">
-                            {previewQuotation.customerSignedName || previewQuotation.customerName}
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="pt-11">
-                          <div className="w-52 border-b border-slate-400" />
-                          <p className="mt-1 text-[10px] text-slate-400">
-                            الاسم والتوقيع والختم / Authorized Signature
-                          </p>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-end justify-end gap-4">
-                      <CompanyStamp size="md" />
-                      <div className="text-end space-y-1.5 min-w-[160px]">
-                        <p className="font-bold text-slate-800">
-                          توقيع الفني / الموظف المعتمد
-                        </p>
-                        {previewQuotation.staffSignature || approvedStaffSignature ? (
+                  <div className="print-avoid-break mt-6 pt-4 border-t border-slate-200">
+                    <div className="grid grid-cols-2 gap-6 items-end text-xs">
+                      <div className="space-y-1.5">
+                        <p className="font-bold text-slate-800">توقيع العميل بالموافقة / Client Acceptance</p>
+                        {previewQuotation.customerSignature ? (
                           <div className="space-y-1">
-                            <div className="min-h-[68px] border-b border-slate-400 flex items-end justify-end">
-                              <SignatureImage
-                                src={previewQuotation.staffSignature || approvedStaffSignature}
-                                alt="توقيع المركز"
-                                className="h-16 w-auto object-contain"
-                              />
+                            <div className="min-h-[68px] border-b border-slate-400 flex items-end max-w-[230px]">
+                              <SignatureImage src={previewQuotation.customerSignature} alt="توقيع العميل" className="h-16 w-auto object-contain" />
                             </div>
                             <p className="text-[11px] font-bold text-slate-900">
-                              {previewQuotation.staffSignedName || previewQuotation.createdByName}
+                              {previewQuotation.customerSignedName || previewQuotation.customerName}
                             </p>
                           </div>
                         ) : (
-                          <div className="pt-12">
-                            <div className="mr-auto w-44 border-b border-slate-400" />
-                            <p className="mt-1 text-[10px] text-slate-400">
-                              {previewQuotation.createdByName}
-                            </p>
+                          <div className="pt-11">
+                            <div className="w-52 border-b border-slate-400" />
+                            <p className="mt-1 text-[10px] text-slate-400">الاسم والتوقيع والختم</p>
                           </div>
                         )}
                       </div>
+                      <div className="flex items-end justify-end gap-4">
+                        {showStamp && <CompanyStamp size="md" />}
+                        <div className="text-end space-y-1.5 min-w-[160px]">
+                          <p className="font-bold text-slate-800">توقيع الفني / الموظف المعتمد</p>
+                          {showElectronicSignature ? (
+                            <ElectronicSignatureGraphic
+                              src={previewQuotation.staffSignature || approvedStaffSignature}
+                              signerName={previewQuotation.staffSignedName || previewQuotation.createdByName}
+                              align="end"
+                            />
+                          ) : (
+                            <div className="pt-12">
+                              <div className="mr-auto w-44 border-b border-slate-400" />
+                              <p className="mt-1 text-[10px] text-slate-400">{previewQuotation.createdByName}</p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </div>
+                    <StationeryFooterBar />
                   </div>
-
-                  <StationeryFooterBar />
                 </div>
               </div>
             </div>
-          </div>
-        </div>,
+          </div>,
           document.body,
         )}
     </div>

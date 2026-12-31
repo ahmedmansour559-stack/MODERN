@@ -197,14 +197,30 @@ function attachTableResizers(root: ParentNode, savedAll: SavedWidthsMap) {
  */
 export function useGlobalTableColumnResize() {
   useEffect(() => {
-    let rafId: number | null = null;
+    let timerId: number | null = null;
     const run = () => {
-      rafId = null;
+      timerId = null;
       attachTableResizers(document, loadSavedWidths());
     };
-    const schedule = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(run);
+    const schedule = (mutations: MutationRecord[]) => {
+      let hasTableRelevantNode = false;
+      for (let i = 0; i < mutations.length; i++) {
+        const added = mutations[i].addedNodes;
+        for (let j = 0; j < added.length; j++) {
+          const node = added[j];
+          if (node.nodeType !== 1) continue;
+          const el = node as HTMLElement;
+          const tag = el.tagName;
+          if (tag === 'TABLE' || tag === 'THEAD' || tag === 'TH' || el.querySelector?.('table')) {
+            hasTableRelevantNode = true;
+            break;
+          }
+        }
+        if (hasTableRelevantNode) break;
+      }
+      if (!hasTableRelevantNode) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(run, 250);
     };
 
     run();
@@ -213,7 +229,7 @@ export function useGlobalTableColumnResize() {
 
     return () => {
       observer.disconnect();
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (timerId !== null) window.clearTimeout(timerId);
     };
   }, []);
 }

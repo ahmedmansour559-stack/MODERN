@@ -2167,11 +2167,15 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!supName.trim()) return;
+                  const trimmedName = supName.trim();
+                  if (trimmedName.length < 2) {
+                    onToast('يرجى إدخال اسم المورد (حرفان على الأقل).', 'warning');
+                    return;
+                  }
                   setBusy(true);
                   try {
                     const payload = {
-                      name: supName.trim(),
+                      name: trimmedName,
                       phone: supPhone.trim(),
                       company: supCompany.trim(),
                       taxNumber: supTaxNumber.trim().slice(0, 40),
@@ -2187,6 +2191,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       await onAddSupplier(payload);
                     }
                     resetSupplierForm();
+                  } catch (err) {
+                    console.error('Supplier save error:', err);
+                    onToast('تعذّر حفظ بيانات المورد، تحقق من الصلاحيات وحاول مجدداً.', 'error');
                   } finally {
                     setBusy(false);
                   }
@@ -3979,7 +3986,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 {allowAddCustomer && (
                   <button
                     type="button"
-                    onClick={() => setShowAddCustomerForm((p) => !p)}
+                    onClick={() => {
+                      if (showAddCustomerForm && !editingCustomerId) {
+                        resetCustomerForm();
+                      } else {
+                        resetCustomerForm();
+                        setShowAddCustomerForm(true);
+                      }
+                    }}
                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -4025,20 +4039,37 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!custName.trim()) return;
+                  const trimmedName = custName.trim();
+                  if (trimmedName.length < 2) {
+                    onToast('يرجى إدخال اسم العميل (حرفان على الأقل).', 'warning');
+                    return;
+                  }
+                  if (!editingCustomerId) {
+                    const norm = (s: string) =>
+                      s
+                        .toLowerCase()
+                        .replace(/[أإآ]/g, 'ا')
+                        .replace(/ة/g, 'ه')
+                        .replace(/ى/g, 'ي')
+                        .replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ')
+                        .trim();
+                    const duplicate = customersLedger.find((c) => norm(c.name) === norm(trimmedName));
+                    if (duplicate) {
+                      onToast(`العميل «${duplicate.name}» مسجّل بالفعل في الدليل!`, 'warning');
+                      return;
+                    }
+                  }
                   setBusy(true);
                   try {
                     const payload = {
-                      name: custName.trim(),
+                      name: trimmedName,
                       phone: custPhone.trim(),
                       company: custCompany.trim(),
-                      ...(custTaxNumber.trim()
-                        ? { taxNumber: custTaxNumber.trim().slice(0, 40) }
-                        : { taxNumber: '' }),
-                      ...(custEmail.trim() ? { email: custEmail.trim().slice(0, 120) } : { email: '' }),
-                      ...(custAddress.trim() ? { address: custAddress.trim().slice(0, 180) } : { address: '' }),
-                      ...(Number(custCreditLimit) > 0 ? { creditLimit: Number(custCreditLimit) } : { creditLimit: 0 }),
-                      ...(custNotes.trim() ? { notes: custNotes.trim().slice(0, 280) } : { notes: '' }),
+                      taxNumber: custTaxNumber.trim().slice(0, 40),
+                      email: custEmail.trim().slice(0, 120),
+                      address: custAddress.trim().slice(0, 180),
+                      creditLimit: Number(custCreditLimit) > 0 ? Number(custCreditLimit) : 0,
+                      notes: custNotes.trim().slice(0, 280),
                       openingBalance: Number(custOpening) || 0,
                     };
                     if (editingCustomerId && onUpdateCustomerLedger) {
@@ -4047,6 +4078,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       await onAddCustomerLedger(payload);
                     }
                     resetCustomerForm();
+                  } catch (err) {
+                    console.error('Customer save error:', err);
+                    onToast('تعذّر حفظ بيانات العميل، تحقق من الصلاحيات وحاول مجدداً.', 'error');
                   } finally {
                     setBusy(false);
                   }
@@ -4072,6 +4106,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     <input
                       type="text"
                       required
+                      autoFocus
                       placeholder="اسم العميل *"
                       value={custName}
                       onChange={(e) => setCustName(e.target.value)}

@@ -924,7 +924,7 @@ export default function App() {
       quotations: 120,
       maintenance: 100,
       orders: 100,
-      customers_ledger: 1500,
+      customers_ledger: 3000,
       suppliers: 1000,
       purchases: 200,
       expenses: 250,
@@ -1747,7 +1747,7 @@ export default function App() {
     if (canReadCustomersLedger) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'customers_ledger'), limit(1500)),
+          query(collection(db, 'customers_ledger'), limit(3000)),
           (snap) => {
             markCloudColLoaded('customers_ledger', snap.metadata.fromCache);
             setCustomersLedger(
@@ -3658,36 +3658,94 @@ export default function App() {
     showToast(`تم تحويل عرض السعر إلى الفاتورة ${invoiceCode} بنجاح`, 'success');
   };
 
+  // Build strict Firestore-rule-compliant party payload (matching isValidParty keys)
+  const sanitizePartyPayload = (
+    data: Partial<Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>>,
+    isCreate: boolean,
+  ) => {
+    const cleanTax = typeof data.taxNumber === 'string' ? data.taxNumber.trim().slice(0, 40) : '';
+    const creditNum = Number(data.creditLimit) || 0;
+    const rawNotes = typeof data.notes === 'string' ? data.notes.trim() : '';
+    const hasCreditNote = rawNotes.includes('الحد الائتماني:');
+    const mergedNotes = [
+      rawNotes,
+      creditNum > 0 && !hasCreditNote ? `الحد الائتماني: ${creditNum}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ')
+      .slice(0, 300);
+
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (isCreate) {
+      payload.createdAt = serverTimestamp();
+    }
+    if (isCreate || typeof data.name === 'string') {
+      payload.name = String(data.name || '').trim().slice(0, 100);
+    }
+    if (isCreate || typeof data.phone === 'string') {
+      payload.phone = String(data.phone || '').trim().slice(0, 24);
+    }
+    if (isCreate || typeof data.company === 'string') {
+      payload.company = String(data.company || '').trim().slice(0, 120);
+    }
+    if (cleanTax) {
+      payload.taxNumber = cleanTax;
+    } else if (!isCreate && typeof data.taxNumber === 'string') {
+      payload.taxNumber = '';
+    }
+    if (typeof data.email === 'string') {
+      payload.email = data.email.trim().slice(0, 160);
+    }
+    if (typeof data.address === 'string') {
+      payload.address = data.address.trim().slice(0, 240);
+    }
+    if (isCreate || typeof data.notes === 'string' || creditNum > 0) {
+      payload.notes = mergedNotes;
+    }
+    if (isCreate || typeof data.openingBalance === 'number') {
+      const ob = Number(data.openingBalance);
+      payload.openingBalance = Number.isFinite(ob) ? Math.max(-500000, Math.min(500000, ob)) : 0;
+    }
+    return { payload, cleanTax, mergedNotes };
+  };
+
   // Accounting & ERP handlers
   const handleAddSupplier = async (
     data: Omit<Supplier, 'id' | 'createdAt' | 'updatedAt'>,
     options?: { silent?: boolean },
   ) => {
-    const cleanTax = (data.taxNumber || '').trim().slice(0, 40);
-    const { taxNumber: _ignoredTax, ...baseData } = data;
-    const payload: Record<string, unknown> = {
-      ...baseData,
-      ...(cleanTax ? { taxNumber: cleanTax } : {}),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
+    const cleanName = String(data.name || '').trim();
+    if (cleanName.length < 2) {
+      showToast('يرجى إدخال اسم المورد (حرفان على الأقل).', 'warning');
+      throw new Error('اسم المورد يجب أن يكون حرفين على الأقل');
+    }
+    const { payload, cleanTax, mergedNotes } = sanitizePartyPayload(data, true);
     try {
       await addDoc(collection(db, 'suppliers'), payload);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      if (cleanTax && code === 'permission-denied') {
-        await addDoc(collection(db, 'suppliers'), {
-          ...baseData,
-          notes: [baseData.notes, `الرقم الضريبي: ${cleanTax}`].filter(Boolean).join(' | ').slice(0, 300),
+      if (code === 'permission-denied') {
+        const fallbackPayload: Record<string, unknown> = {
+          name: payload.name,
+          phone: payload.phone,
+          company: payload.company || '',
+          openingBalance: payload.openingBalance ?? 0,
+          notes: [mergedNotes, cleanTax ? `الرقم الضريبي: ${cleanTax}` : '']
+            .filter(Boolean)
+            .join(' | ')
+            .slice(0, 300),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        await addDoc(collection(db, 'suppliers'), fallbackPayload);
       } else {
         throw err;
       }
     }
     if (!options?.silent) {
-      showToast(`تم تسجيل المورد ${data.name}`, 'success');
+      showToast(`تم تسجيل المورد ${cleanName}`, 'success');
     }
   };
 
@@ -3695,32 +3753,19 @@ export default function App() {
     id: string,
     updates: Partial<Omit<Supplier, 'id' | 'createdAt' | 'updatedAt'>>,
   ) => {
-    const cleanTax = typeof updates.taxNumber === 'string' ? updates.taxNumber.trim().slice(0, 40) : undefined;
-    const { taxNumber: _ignoredTax, creditLimit: _ignoredCredit, ...baseUpdates } = updates;
-    const payload: Record<string, unknown> = {
-      ...baseUpdates,
-      ...(cleanTax !== undefined ? { taxNumber: cleanTax } : {}),
-      ...(typeof updates.creditLimit === 'number' ? { creditLimit: updates.creditLimit } : {}),
-      updatedAt: serverTimestamp(),
-    };
+    const { payload, cleanTax, mergedNotes } = sanitizePartyPayload(updates, false);
     try {
       await updateDoc(doc(db, 'suppliers', id), payload);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'permission-denied') {
-        const extraNote = [
-          baseUpdates.notes,
-          cleanTax ? `الرقم الضريبي: ${cleanTax}` : '',
-          typeof updates.creditLimit === 'number' && updates.creditLimit > 0
-            ? `الحد الائتماني: ${updates.creditLimit}`
-            : '',
-        ]
-          .filter(Boolean)
-          .join(' | ')
-          .slice(0, 300);
+        const { taxNumber: _t, email: _e, address: _a, ...safeBase } = payload;
         await updateDoc(doc(db, 'suppliers', id), {
-          ...baseUpdates,
-          ...(extraNote ? { notes: extraNote } : {}),
+          ...safeBase,
+          notes: [mergedNotes, cleanTax ? `الرقم الضريبي: ${cleanTax}` : '']
+            .filter(Boolean)
+            .join(' | ')
+            .slice(0, 300),
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -3739,31 +3784,36 @@ export default function App() {
     data: Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>,
     options?: { silent?: boolean },
   ) => {
-    const cleanTax = (data.taxNumber || '').trim().slice(0, 40);
-    const { taxNumber: _ignoredTax, ...baseData } = data;
-    const payload: Record<string, unknown> = {
-      ...baseData,
-      ...(cleanTax ? { taxNumber: cleanTax } : {}),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
+    const cleanName = String(data.name || '').trim();
+    if (cleanName.length < 2) {
+      showToast('يرجى إدخال اسم العميل (حرفان على الأقل).', 'warning');
+      throw new Error('اسم العميل يجب أن يكون حرفين على الأقل');
+    }
+    const { payload, cleanTax, mergedNotes } = sanitizePartyPayload(data, true);
     try {
       await addDoc(collection(db, 'customers_ledger'), payload);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      if (cleanTax && code === 'permission-denied') {
-        await addDoc(collection(db, 'customers_ledger'), {
-          ...baseData,
-          notes: [baseData.notes, `الرقم الضريبي: ${cleanTax}`].filter(Boolean).join(' | ').slice(0, 300),
+      if (code === 'permission-denied') {
+        const fallbackPayload: Record<string, unknown> = {
+          name: payload.name,
+          phone: payload.phone,
+          company: payload.company || '',
+          openingBalance: payload.openingBalance ?? 0,
+          notes: [mergedNotes, cleanTax ? `الرقم الضريبي: ${cleanTax}` : '']
+            .filter(Boolean)
+            .join(' | ')
+            .slice(0, 300),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        await addDoc(collection(db, 'customers_ledger'), fallbackPayload);
       } else {
         throw err;
       }
     }
     if (!options?.silent) {
-      showToast(`تم إضافة العميل ${data.name} لدفتر المديونية`, 'success');
+      showToast(`تم إضافة العميل ${cleanName} لدفتر المديونية`, 'success');
     }
   };
 
@@ -3771,32 +3821,19 @@ export default function App() {
     id: string,
     updates: Partial<Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>>,
   ) => {
-    const cleanTax = typeof updates.taxNumber === 'string' ? updates.taxNumber.trim().slice(0, 40) : undefined;
-    const { taxNumber: _ignoredTax, creditLimit: _ignoredCredit, ...baseUpdates } = updates;
-    const payload: Record<string, unknown> = {
-      ...baseUpdates,
-      ...(cleanTax !== undefined ? { taxNumber: cleanTax } : {}),
-      ...(typeof updates.creditLimit === 'number' ? { creditLimit: updates.creditLimit } : {}),
-      updatedAt: serverTimestamp(),
-    };
+    const { payload, cleanTax, mergedNotes } = sanitizePartyPayload(updates, false);
     try {
       await updateDoc(doc(db, 'customers_ledger', id), payload);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'permission-denied') {
-        const extraNote = [
-          baseUpdates.notes,
-          cleanTax ? `الرقم الضريبي: ${cleanTax}` : '',
-          typeof updates.creditLimit === 'number' && updates.creditLimit > 0
-            ? `الحد الائتماني: ${updates.creditLimit}`
-            : '',
-        ]
-          .filter(Boolean)
-          .join(' | ')
-          .slice(0, 300);
+        const { taxNumber: _t, email: _e, address: _a, ...safeBase } = payload;
         await updateDoc(doc(db, 'customers_ledger', id), {
-          ...baseUpdates,
-          ...(extraNote ? { notes: extraNote } : {}),
+          ...safeBase,
+          notes: [mergedNotes, cleanTax ? `الرقم الضريبي: ${cleanTax}` : '']
+            .filter(Boolean)
+            .join(' | ')
+            .slice(0, 300),
           updatedAt: serverTimestamp(),
         });
       } else {

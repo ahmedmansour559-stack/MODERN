@@ -5367,104 +5367,144 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Alt+←→</kbd> التبويبات</span>
               </div>
 
-              <div className="divide-y divide-slate-100 rounded-xl bg-white border border-slate-200 overflow-hidden">
+              <div className="rounded-xl bg-white border border-slate-200 overflow-x-auto">
                 {pagedProducts.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-500">
                     {products.length === 0 ? 'لا توجد أصناف مسجلة حالياً.' : 'لا توجد أصناف مطابقة للفلتر.'}
                   </div>
                 ) : (
-                  pagedProducts.map((p, pIdx) => {
-                    const isChecked = selectedProductIds.has(p.id);
-                    const isRowActive = pIdx === activeProductRowIdx;
-                    const stockLabel =
-                      p.stockQty < 0
-                        ? `سالب (${p.stockQty})`
-                        : p.stockQty === 0
-                          ? 'نفد'
-                          : p.stockQty <= 3
-                            ? 'منخفض'
-                            : 'متوفر';
-                    const stockCls =
-                      p.stockQty <= 0
-                        ? 'bg-rose-50 text-rose-700 border-rose-200'
-                        : p.stockQty <= 3
-                          ? 'bg-amber-50 text-amber-700 border-amber-200'
-                          : 'bg-emerald-50 text-emerald-700 border-emerald-200';
-                    const prodIsService = isServiceProduct(p);
-                    const effectiveStockLabel = prodIsService ? 'خدمة' : stockLabel;
-                    const effectiveStockCls = prodIsService
-                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                      : stockCls;
-                    const effectiveCat = resolveProductCategory(p, customCategories);
-                    const smartCode = generateSmartProductCode(p.name, p.brand);
-
-                    return (
-                      <div
-                        key={p.id}
-                        onClick={() => setActiveProductRowIdx(pIdx)}
-                        onDoubleClick={() => {
-                          setActiveProductRowIdx(pIdx);
-                          if (canEditProductPerm) handleEditProduct(p);
-                        }}
-                        title={
-                          canEditProductPerm
-                            ? 'ضغطة واحدة للتحديد · اضغط مرتين (أو Enter) للفتح والتعديل · F4 لتعديل السعر'
-                            : undefined
-                        }
-                        className={`px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 cursor-pointer transition-colors ${
-                          isRowActive
-                            ? 'bg-sky-50 ring-2 ring-inset ring-sky-400/80'
-                            : isChecked
-                              ? 'bg-sky-50/80'
-                              : 'hover:bg-slate-50/70'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden text-xs">
+                  <table className="w-full text-start text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-sky-50/70 text-[11px] font-extrabold text-sky-950">
+                        <th className="py-2 px-2 w-8 text-center">
                           <input
                             type="checkbox"
-                            checked={isChecked}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={() => toggleSelectProduct(p.id)}
-                            className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500 shrink-0"
+                            checked={
+                              pagedProducts.length > 0 &&
+                              pagedProducts.every((pr) => selectedProductIds.has(pr.id))
+                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedProductIds(new Set(pagedProducts.map((pr) => pr.id)));
+                              } else {
+                                setSelectedProductIds(new Set());
+                              }
+                            }}
+                            aria-label="تحديد جميع أصناف الصفحة"
+                            className="h-4 w-4 rounded border-slate-300 text-sky-600 cursor-pointer"
                           />
-                          <span className="font-mono text-[10px] font-bold rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-slate-700 shrink-0">
-                            {smartCode}
-                          </span>
-                          <span className="font-bold text-slate-900 truncate">{p.name}</span>
-                          <span className="hidden sm:inline text-[11px] text-slate-500 shrink-0">
-                            · {getCategoryLabel(effectiveCat, customCategories)}
-                            {prodIsService ? (
-                              <span className="text-indigo-700 font-bold mr-1"> · خدمة (بدون كمية)</span>
-                            ) : (
-                              <>
-                                {' '}· كمية:{' '}
-                                <strong
-                                  className={`tabular-nums ${
-                                    p.stockQty <= 3 ? 'text-rose-600' : 'text-slate-700'
-                                  }`}
-                                >
-                                  {p.stockQty}
-                                </strong>
-                              </>
-                            )}
-                            {canViewProductCost && (p.costPrice || 0) > 0 && (
-                              <span className="text-amber-700 mr-1.5 tabular-nums">
-                                · شراء: {formatOMR(p.costPrice || 0)}
+                        </th>
+                        <th className="py-2 px-2 text-start w-20">الكود</th>
+                        <th className="py-2 px-2 text-start max-w-[340px]">اسم الصنف</th>
+                        <th className="py-2 px-2.5 text-end whitespace-nowrap w-28">سعر البيع</th>
+                        {canViewProductCost && (
+                          <th className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap w-24">سعر الشراء</th>
+                        )}
+                        <th className="py-2 px-2 text-center whitespace-nowrap w-28">الكمية / الحالة</th>
+                        <th className="hidden sm:table-cell py-2 px-2 text-start">التصنيف</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pagedProducts.map((p, pIdx) => {
+                        const isChecked = selectedProductIds.has(p.id);
+                        const isRowActive = pIdx === activeProductRowIdx;
+                        const stockLabel =
+                          p.stockQty < 0
+                            ? `سالب (${p.stockQty})`
+                            : p.stockQty === 0
+                              ? 'نفد'
+                              : p.stockQty <= 3
+                                ? 'منخفض'
+                                : 'متوفر';
+                        const stockCls =
+                          p.stockQty <= 0
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : p.stockQty <= 3
+                              ? 'bg-amber-50 text-amber-700 border-amber-200'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                        const prodIsService = isServiceProduct(p);
+                        const effectiveStockLabel = prodIsService ? 'خدمة' : stockLabel;
+                        const effectiveStockCls = prodIsService
+                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          : stockCls;
+                        const effectiveCat = resolveProductCategory(p, customCategories);
+                        const smartCode = generateSmartProductCode(p.name, p.brand);
+
+                        return (
+                          <tr
+                            key={p.id}
+                            onClick={() => setActiveProductRowIdx(pIdx)}
+                            onDoubleClick={() => {
+                              setActiveProductRowIdx(pIdx);
+                              if (canEditProductPerm) handleEditProduct(p);
+                            }}
+                            title={
+                              canEditProductPerm
+                                ? 'ضغطة واحدة للتحديد · اضغط مرتين (أو Enter) للفتح والتعديل · F4 لتعديل السعر'
+                                : undefined
+                            }
+                            className={`cursor-pointer transition-colors select-none ${
+                              isRowActive
+                                ? 'bg-sky-50 ring-2 ring-inset ring-sky-400/80'
+                                : isChecked
+                                  ? 'bg-sky-50/60'
+                                  : 'hover:bg-slate-50/70'
+                            }`}
+                          >
+                            <td className="py-1.5 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleSelectProduct(p.id)}
+                                className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2 whitespace-nowrap">
+                              <span className="font-mono text-[10px] font-bold rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-slate-700">
+                                {smartCode}
                               </span>
+                            </td>
+                            <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[340px] truncate">
+                              {p.name}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-end font-extrabold text-emerald-900 tabular-nums whitespace-nowrap">
+                              {formatOMR(p.price)}
+                            </td>
+                            {canViewProductCost && (
+                              <td className="hidden md:table-cell py-1.5 px-2 text-end font-semibold text-amber-800 tabular-nums whitespace-nowrap">
+                                {(p.costPrice || 0) > 0 ? formatOMR(p.costPrice || 0) : '—'}
+                              </td>
                             )}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${effectiveStockCls}`}>
-                            {effectiveStockLabel}
-                          </span>
-                          <span className="text-xs font-extrabold text-slate-900 tabular-nums min-w-[68px] text-end">
-                            {formatOMR(p.price)}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })
+                            <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1.5">
+                                {!prodIsService && (
+                                  <strong
+                                    className={`font-mono tabular-nums ${
+                                      p.stockQty <= 0
+                                        ? 'text-rose-700'
+                                        : p.stockQty <= 3
+                                          ? 'text-amber-700'
+                                          : 'text-slate-800'
+                                    }`}
+                                  >
+                                    {p.stockQty}
+                                  </strong>
+                                )}
+                                <span
+                                  className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${effectiveStockCls}`}
+                                >
+                                  {effectiveStockLabel}
+                                </span>
+                              </span>
+                            </td>
+                            <td className="hidden sm:table-cell py-1.5 px-2 text-[11px] text-slate-500 whitespace-nowrap">
+                              {getCategoryLabel(effectiveCat, customCategories)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 )}
               </div>
 

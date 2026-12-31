@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowUpDown,
@@ -337,6 +337,10 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   const [supDebtSortDir, setSupDebtSortDir] = useState<'asc' | 'desc'>('desc');
   const [supDebtFilter, setSupDebtFilter] = useState<'all' | 'credit' | 'debit' | 'zero'>('all');
   const [supDebtPage, setSupDebtPage] = useState(1);
+  const [activeDebtPane, setActiveDebtPane] = useState<'customers' | 'suppliers'>('customers');
+  const [activeCustDebtIdx, setActiveCustDebtIdx] = useState<number>(-1);
+  const [activeSupDebtIdx, setActiveSupDebtIdx] = useState<number>(-1);
+  const reportsRootRef = useRef<HTMLDivElement>(null);
 
   const toggleCustDebtSort = (field: 'amount' | 'name' | 'status') => {
     if (custDebtSortBy === field) {
@@ -1825,6 +1829,110 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     [supplierDebtRows],
   );
 
+  // Desktop keyboard navigation for Debts & Receivables tab (↑↓, Space, PgUp/PgDn, ←/→ to switch pane)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (subTab !== 'debts') return;
+      if (!reportsRootRef.current || reportsRootRef.current.offsetParent === null) return;
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (inEditable) return;
+
+      if (e.key === 'ArrowLeft' && !e.altKey) {
+        e.preventDefault();
+        setActiveDebtPane('suppliers');
+        if (activeSupDebtIdx < 0 && pagedSupplierDebts.length > 0) setActiveSupDebtIdx(0);
+        return;
+      }
+      if (e.key === 'ArrowRight' && !e.altKey) {
+        e.preventDefault();
+        setActiveDebtPane('customers');
+        if (activeCustDebtIdx < 0 && pagedCustomerDebts.length > 0) setActiveCustDebtIdx(0);
+        return;
+      }
+
+      if (activeDebtPane === 'customers' && pagedCustomerDebts.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setActiveCustDebtIdx((prev) =>
+            prev < 0 ? 0 : Math.min(pagedCustomerDebts.length - 1, prev + 1),
+          );
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setActiveCustDebtIdx((prev) => (prev <= 0 ? 0 : prev - 1));
+          return;
+        }
+        if (e.key === 'PageDown' && safeCustDebtPage < custDebtTotalPages) {
+          e.preventDefault();
+          setCustDebtPage((p) => Math.min(custDebtTotalPages, p + 1));
+          setActiveCustDebtIdx(0);
+          return;
+        }
+        if (e.key === 'PageUp' && safeCustDebtPage > 1) {
+          e.preventDefault();
+          setCustDebtPage((p) => Math.max(1, p - 1));
+          setActiveCustDebtIdx(0);
+          return;
+        }
+        if (e.key === ' ' && activeCustDebtIdx >= 0 && pagedCustomerDebts[activeCustDebtIdx]) {
+          e.preventDefault();
+          toggleRowSelect('debts_customers', pagedCustomerDebts[activeCustDebtIdx].ledger.id);
+          return;
+        }
+      } else if (activeDebtPane === 'suppliers' && pagedSupplierDebts.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setActiveSupDebtIdx((prev) =>
+            prev < 0 ? 0 : Math.min(pagedSupplierDebts.length - 1, prev + 1),
+          );
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setActiveSupDebtIdx((prev) => (prev <= 0 ? 0 : prev - 1));
+          return;
+        }
+        if (e.key === 'PageDown' && safeSupDebtPage < supDebtTotalPages) {
+          e.preventDefault();
+          setSupDebtPage((p) => Math.min(supDebtTotalPages, p + 1));
+          setActiveSupDebtIdx(0);
+          return;
+        }
+        if (e.key === 'PageUp' && safeSupDebtPage > 1) {
+          e.preventDefault();
+          setSupDebtPage((p) => Math.max(1, p - 1));
+          setActiveSupDebtIdx(0);
+          return;
+        }
+        if (e.key === ' ' && activeSupDebtIdx >= 0 && pagedSupplierDebts[activeSupDebtIdx]) {
+          e.preventDefault();
+          toggleRowSelect('debts_suppliers', pagedSupplierDebts[activeSupDebtIdx].supplier.id);
+          return;
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    subTab,
+    activeDebtPane,
+    activeCustDebtIdx,
+    activeSupDebtIdx,
+    pagedCustomerDebts,
+    pagedSupplierDebts,
+    safeCustDebtPage,
+    custDebtTotalPages,
+    safeSupDebtPage,
+    supDebtTotalPages,
+  ]);
+
   const handleCopyAllNumbers = async () => {
     const { rows: target } = pickSelectedOrAll('marketing', filteredCustomers, (c) => c.key);
     const uniquePhones = Array.from(
@@ -2356,7 +2464,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   ];
 
   return (
-    <div className="font-formal space-y-4">
+    <div ref={reportsRootRef} className="font-formal space-y-4">
       {/* Header & Sub-tabs */}
       <div className="flex flex-col gap-2.5">
         <div>
@@ -4130,60 +4238,81 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                   : 'لا توجد سجلات مطابقة للبحث أو الفرز.'}
               </p>
             ) : (
-              <div className="divide-y divide-slate-100 text-xs">
-                {pagedCustomerDebts.map(({ ledger: c, netDebt }) => {
-                  const checked = isRowSelected('debts_customers', c.id);
-                  const statusLbl =
-                    netDebt > 0.001 ? 'مدين (عليه)' : netDebt < -0.001 ? 'دائن (له)' : 'خالص';
-                  const statusTone =
-                    netDebt > 0.001
-                      ? 'bg-rose-50 text-rose-700 border-rose-200'
-                      : netDebt < -0.001
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        : 'bg-slate-50 text-slate-600 border-slate-200';
-                  return (
-                    <div
-                      key={c.id}
-                      className={`py-2 px-1.5 rounded-lg flex items-center justify-between gap-2 ${
-                        checked ? 'bg-emerald-50/70' : ''
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleRowSelect('debts_customers', c.id)}
-                          aria-label={`تحديد العميل ${c.name}`}
-                          className="h-4 w-4 rounded accent-emerald-600 cursor-pointer shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="font-bold text-slate-900 truncate">{c.name}</p>
-                          {c.phone && (
-                            <p className="text-[11px] text-slate-500 tabular-nums" dir="ltr">
-                              {c.phone}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusTone}`}>
-                          {statusLbl}
-                        </span>
-                        <span
-                          className={`font-extrabold tabular-nums whitespace-nowrap ${
-                            netDebt > 0.001
-                              ? 'text-rose-700'
-                              : netDebt < -0.001
-                                ? 'text-emerald-700'
-                                : 'text-slate-600'
+              <div className="overflow-x-auto">
+                <table className="w-full text-start text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-emerald-200 bg-emerald-50/60 text-[11px] font-extrabold text-emerald-950">
+                      <th className="py-1.5 px-1.5 w-7 text-center" />
+                      <th className="py-1.5 px-2 text-start max-w-[200px]">العميل</th>
+                      <th className="py-1.5 px-2 text-end whitespace-nowrap">الرصيد والحالة</th>
+                      <th className="hidden sm:table-cell py-1.5 px-2 text-start whitespace-nowrap">الهاتف</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pagedCustomerDebts.map(({ ledger: c, netDebt }, idx) => {
+                      const checked = isRowSelected('debts_customers', c.id);
+                      const isRowActive = activeDebtPane === 'customers' && activeCustDebtIdx === idx;
+                      const statusLbl =
+                        netDebt > 0.001 ? 'مدين (عليه)' : netDebt < -0.001 ? 'دائن (له)' : 'خالص';
+                      const statusTone =
+                        netDebt > 0.001
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : netDebt < -0.001
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-50 text-slate-600 border-slate-200';
+                      return (
+                        <tr
+                          key={c.id}
+                          onClick={() => {
+                            setActiveDebtPane('customers');
+                            setActiveCustDebtIdx(idx);
+                          }}
+                          className={`cursor-pointer select-none transition-colors ${
+                            isRowActive
+                              ? 'bg-emerald-50 ring-2 ring-inset ring-emerald-400/80'
+                              : checked
+                                ? 'bg-emerald-50/60'
+                                : 'hover:bg-slate-50'
                           }`}
                         >
-                          {formatOMR(Math.abs(netDebt))}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
+                          <td className="py-1.5 px-1.5 text-center" onClick={(e) => e.stopPropagation()}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleRowSelect('debts_customers', c.id)}
+                              aria-label={`تحديد العميل ${c.name}`}
+                              className="h-4 w-4 rounded accent-emerald-600 cursor-pointer"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[200px] truncate">
+                            {c.name}
+                          </td>
+                          <td className="py-1.5 px-2 text-end whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusTone}`}>
+                                {statusLbl}
+                              </span>
+                              <span
+                                className={`font-extrabold tabular-nums ${
+                                  netDebt > 0.001
+                                    ? 'text-rose-700'
+                                    : netDebt < -0.001
+                                      ? 'text-emerald-700'
+                                      : 'text-slate-600'
+                                }`}
+                              >
+                                {formatOMR(Math.abs(netDebt))}
+                              </span>
+                            </span>
+                          </td>
+                          <td dir="ltr" className="hidden sm:table-cell py-1.5 px-2 text-[11px] font-mono text-slate-500 whitespace-nowrap text-right">
+                            {c.phone || '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
 
@@ -4337,60 +4466,81 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                   : 'لا توجد سجلات مطابقة للبحث أو الفرز.'}
               </p>
             ) : (
-              <div className="divide-y divide-slate-100 text-xs">
-                {pagedSupplierDebts.map(({ supplier: s, netPayable }) => {
-                  const checked = isRowSelected('debts_suppliers', s.id);
-                  const statusLbl =
-                    netPayable > 0.001 ? 'دائن (له)' : netPayable < -0.001 ? 'مدين (لنا)' : 'خالص';
-                  const statusTone =
-                    netPayable > 0.001
-                      ? 'bg-rose-50 text-rose-700 border-rose-200'
-                      : netPayable < -0.001
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        : 'bg-slate-50 text-slate-600 border-slate-200';
-                  return (
-                    <div
-                      key={s.id}
-                      className={`py-2 px-1.5 rounded-lg flex items-center justify-between gap-2 ${
-                        checked ? 'bg-emerald-50/70' : ''
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleRowSelect('debts_suppliers', s.id)}
-                          aria-label={`تحديد المورد ${s.name}`}
-                          className="h-4 w-4 rounded accent-emerald-600 cursor-pointer shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="font-bold text-slate-900 truncate">{s.name}</p>
-                          {s.phone && (
-                            <p className="text-[11px] text-slate-500 tabular-nums" dir="ltr">
-                              {s.phone}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusTone}`}>
-                          {statusLbl}
-                        </span>
-                        <span
-                          className={`font-extrabold tabular-nums whitespace-nowrap ${
-                            netPayable > 0.001
-                              ? 'text-rose-700'
-                              : netPayable < -0.001
-                                ? 'text-emerald-700'
-                                : 'text-slate-600'
+              <div className="overflow-x-auto">
+                <table className="w-full text-start text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-rose-200 bg-rose-50/60 text-[11px] font-extrabold text-rose-950">
+                      <th className="py-1.5 px-1.5 w-7 text-center" />
+                      <th className="py-1.5 px-2 text-start max-w-[200px]">المورد</th>
+                      <th className="py-1.5 px-2 text-end whitespace-nowrap">الرصيد والحالة</th>
+                      <th className="hidden sm:table-cell py-1.5 px-2 text-start whitespace-nowrap">الهاتف</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pagedSupplierDebts.map(({ supplier: s, netPayable }, idx) => {
+                      const checked = isRowSelected('debts_suppliers', s.id);
+                      const isRowActive = activeDebtPane === 'suppliers' && activeSupDebtIdx === idx;
+                      const statusLbl =
+                        netPayable > 0.001 ? 'دائن (له)' : netPayable < -0.001 ? 'مدين (لنا)' : 'خالص';
+                      const statusTone =
+                        netPayable > 0.001
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : netPayable < -0.001
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-50 text-slate-600 border-slate-200';
+                      return (
+                        <tr
+                          key={s.id}
+                          onClick={() => {
+                            setActiveDebtPane('suppliers');
+                            setActiveSupDebtIdx(idx);
+                          }}
+                          className={`cursor-pointer select-none transition-colors ${
+                            isRowActive
+                              ? 'bg-rose-50 ring-2 ring-inset ring-rose-400/80'
+                              : checked
+                                ? 'bg-rose-50/60'
+                                : 'hover:bg-slate-50'
                           }`}
                         >
-                          {formatOMR(Math.abs(netPayable))}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
+                          <td className="py-1.5 px-1.5 text-center" onClick={(e) => e.stopPropagation()}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleRowSelect('debts_suppliers', s.id)}
+                              aria-label={`تحديد المورد ${s.name}`}
+                              className="h-4 w-4 rounded accent-emerald-600 cursor-pointer"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[200px] truncate">
+                            {s.name}
+                          </td>
+                          <td className="py-1.5 px-2 text-end whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusTone}`}>
+                                {statusLbl}
+                              </span>
+                              <span
+                                className={`font-extrabold tabular-nums ${
+                                  netPayable > 0.001
+                                    ? 'text-rose-700'
+                                    : netPayable < -0.001
+                                      ? 'text-emerald-700'
+                                      : 'text-slate-600'
+                                }`}
+                              >
+                                {formatOMR(Math.abs(netPayable))}
+                              </span>
+                            </span>
+                          </td>
+                          <td dir="ltr" className="hidden sm:table-cell py-1.5 px-2 text-[11px] font-mono text-slate-500 whitespace-nowrap text-right">
+                            {s.phone || '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
 

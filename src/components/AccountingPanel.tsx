@@ -10,6 +10,7 @@ import {
   Coins,
   Download,
   FileSpreadsheet,
+  Keyboard,
   Landmark,
   MessageCircle,
   Plus,
@@ -265,6 +266,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const [quickExpNotes, setQuickExpNotes] = useState('');
   const [showAddCustomerForm, setShowAddCustomerForm] = useState(false);
   const [showAddSupplierForm, setShowAddSupplierForm] = useState(false);
+  const [activeSupplierRowIdx, setActiveSupplierRowIdx] = useState<number>(-1);
+  const [activeCustomerRowIdx, setActiveCustomerRowIdx] = useState<number>(-1);
+  const rootRef = useRef<HTMLDivElement>(null);
 
   const normalizePartyPhone = (p?: string) => (p || '').replace(/\D/g, '').slice(-8);
 
@@ -1124,6 +1128,188 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     [sortedCustomers, safeCustPage],
   );
 
+  // Desktop keyboard navigation for Suppliers & Customers (ArrowUp/Down, Enter, Space, F2, F4, PgUp/PgDn, Esc)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!rootRef.current || rootRef.current.offsetParent === null) return;
+      if (subTab !== 'suppliers' && subTab !== 'receivables') return;
+
+      if (e.key === 'Escape') {
+        if (subTab === 'suppliers') {
+          if (quickExpSupplierId) { e.preventDefault(); setQuickExpSupplierId(null); return; }
+          if (showAddSupplierForm) { e.preventDefault(); resetSupplierForm(); return; }
+        }
+        if (subTab === 'receivables') {
+          if (quickRecCustomerId) { e.preventDefault(); setQuickRecCustomerId(null); return; }
+          if (showAddCustomerForm) { e.preventDefault(); resetCustomerForm(); return; }
+        }
+        return;
+      }
+
+      if (e.key === 'F2') {
+        if (subTab === 'suppliers' && allowAddSupplier) {
+          e.preventDefault();
+          resetSupplierForm();
+          setShowAddSupplierForm(true);
+          return;
+        }
+        if (subTab === 'receivables' && allowAddCustomer) {
+          e.preventDefault();
+          resetCustomerForm();
+          setShowAddCustomerForm(true);
+          return;
+        }
+      }
+
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (inEditable) return;
+
+      if (subTab === 'suppliers' && pagedSuppliers.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setActiveSupplierRowIdx((prev) =>
+            prev < 0 ? 0 : Math.min(pagedSuppliers.length - 1, prev + 1),
+          );
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setActiveSupplierRowIdx((prev) => (prev <= 0 ? 0 : prev - 1));
+          return;
+        }
+        if (e.key === 'PageDown' && safeSupPage < supTotalPages) {
+          e.preventDefault();
+          setSupPage((p) => Math.min(supTotalPages, p + 1));
+          setActiveSupplierRowIdx(0);
+          return;
+        }
+        if (e.key === 'PageUp' && safeSupPage > 1) {
+          e.preventDefault();
+          setSupPage((p) => Math.max(1, p - 1));
+          setActiveSupplierRowIdx(0);
+          return;
+        }
+        const activeEntry =
+          (activeSupplierRowIdx >= 0 ? pagedSuppliers[activeSupplierRowIdx] : null) ||
+          (selectedSupplierIds.size === 1
+            ? pagedSuppliers.find((x) => selectedSupplierIds.has(x.supplier.id)) || null
+            : null);
+        if (activeEntry) {
+          if (e.key === ' ') {
+            e.preventDefault();
+            setSelectedSupplierIds((prev) => {
+              const next = new Set(prev);
+              if (next.has(activeEntry.supplier.id)) next.delete(activeEntry.supplier.id);
+              else next.add(activeEntry.supplier.id);
+              return next;
+            });
+            return;
+          }
+          if (e.key === 'Enter' && allowAddSupplier && onUpdateSupplier) {
+            e.preventDefault();
+            openSupplierForEdit(activeEntry.supplier);
+            return;
+          }
+          if (e.key === 'F4') {
+            e.preventDefault();
+            setQuickExpSupplierId(activeEntry.supplier.id);
+            setQuickExpAmount(
+              activeEntry.netPayable > 0 ? String(Number(activeEntry.netPayable.toFixed(3))) : '',
+            );
+            setQuickExpNotes('');
+            return;
+          }
+        }
+      }
+
+      if (subTab === 'receivables' && pagedCustomers.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setActiveCustomerRowIdx((prev) =>
+            prev < 0 ? 0 : Math.min(pagedCustomers.length - 1, prev + 1),
+          );
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setActiveCustomerRowIdx((prev) => (prev <= 0 ? 0 : prev - 1));
+          return;
+        }
+        if (e.key === 'PageDown' && safeCustPage < custTotalPages) {
+          e.preventDefault();
+          setCustPage((p) => Math.min(custTotalPages, p + 1));
+          setActiveCustomerRowIdx(0);
+          return;
+        }
+        if (e.key === 'PageUp' && safeCustPage > 1) {
+          e.preventDefault();
+          setCustPage((p) => Math.max(1, p - 1));
+          setActiveCustomerRowIdx(0);
+          return;
+        }
+        const activeEntry =
+          (activeCustomerRowIdx >= 0 ? pagedCustomers[activeCustomerRowIdx] : null) ||
+          (selectedCustomerIds.size === 1
+            ? pagedCustomers.find((x) => selectedCustomerIds.has(x.ledger.id)) || null
+            : null);
+        if (activeEntry) {
+          if (e.key === ' ') {
+            e.preventDefault();
+            setSelectedCustomerIds((prev) => {
+              const next = new Set(prev);
+              if (next.has(activeEntry.ledger.id)) next.delete(activeEntry.ledger.id);
+              else next.add(activeEntry.ledger.id);
+              return next;
+            });
+            return;
+          }
+          if (e.key === 'Enter' && allowAddCustomer) {
+            e.preventDefault();
+            openEditCustomer(activeEntry.ledger);
+            return;
+          }
+          if (e.key === 'F4') {
+            e.preventDefault();
+            setQuickRecCustomerId(activeEntry.ledger.id);
+            setQuickRecAmount(
+              activeEntry.netDebt > 0 ? String(Number(activeEntry.netDebt.toFixed(3))) : '',
+            );
+            setQuickRecRefInvoice('');
+            setQuickRecNotes('');
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    subTab,
+    pagedSuppliers,
+    pagedCustomers,
+    activeSupplierRowIdx,
+    activeCustomerRowIdx,
+    selectedSupplierIds,
+    selectedCustomerIds,
+    safeSupPage,
+    supTotalPages,
+    safeCustPage,
+    custTotalPages,
+    allowAddSupplier,
+    allowAddCustomer,
+    onUpdateSupplier,
+    showAddSupplierForm,
+    showAddCustomerForm,
+    quickExpSupplierId,
+    quickRecCustomerId,
+  ]);
+
   const handleImportParties = async (file: File, kind: 'customers' | 'suppliers') => {
     setBusy(true);
     try {
@@ -1190,7 +1376,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div ref={rootRef} className="space-y-4">
       {/* Section Header & Sub-tabs (Contextual per lockedView) */}
       {lockedView === 'receipts' ? (
         <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 rounded-xl bg-white border border-emerald-200/90 border-t-4 border-t-emerald-600 px-3 sm:px-4 py-2 sm:py-3 shadow-xs">
@@ -1952,95 +2138,126 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   />
                 </div>
 
-                <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
-                  <div className="px-3 py-1.5 bg-rose-50/70 flex items-center justify-between text-[11px] font-extrabold text-rose-950">
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={pagedSuppliers.length > 0 && pagedSuppliers.every((x) => selectedSupplierIds.has(x.supplier.id))}
-                        onChange={(e) => {
-                          if (e.target.checked) setSelectedSupplierIds(new Set(pagedSuppliers.map((x) => x.supplier.id)));
-                          else setSelectedSupplierIds(new Set());
-                        }}
-                      />
-                      اسم المورد
-                    </label>
-                    <span>الرصيد</span>
-                  </div>
+                {/* Desktop Keyboard Hint Strip for Suppliers */}
+                <div className="hidden sm:flex flex-wrap items-center gap-3 px-2 text-[10.5px] font-bold text-slate-500 select-none">
+                  <span className="inline-flex items-center gap-1 text-rose-700">
+                    <Keyboard className="h-3.5 w-3.5" />
+                    تحكم الموردين:
+                  </span>
+                  <span>ضغطة: تحديد</span>
+                  <span>ضغطتان / <kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Enter</kbd>: تعديل</span>
+                  <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F2</kbd> مورد جديد</span>
+                  <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F4</kbd> سند صرف</span>
+                  <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">↑↓</kbd> تنقل</span>
+                  <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Space</kbd> اختيار</span>
+                </div>
+
+                {/* Compact Structured Table (Balance directly beside Name — no huge gap!) */}
+                <div className="rounded-xl border border-slate-200 overflow-x-auto bg-white">
                   {pagedSuppliers.length === 0 ? (
                     <div className="p-4 text-center text-xs text-slate-500">لا توجد نتائج مطابقة.</div>
                   ) : (
-                    pagedSuppliers.map(({ supplier, totalBought, netPayable }) => {
-                      const statusLabel = netPayable > 0 ? 'دائن' : netPayable < 0 ? 'مدين' : 'متزن';
-                      const statusCls =
-                        netPayable > 0
-                          ? 'bg-rose-50 text-rose-700 border-rose-200'
-                          : netPayable < 0
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-slate-100 text-slate-600 border-slate-200';
-                      const isChecked = selectedSupplierIds.has(supplier.id);
-                      return (
-                        <div
-                          key={supplier.id}
-                          title="اضغط لتعديل بيانات المورد"
-                          onClick={() => {
-                            if (allowAddSupplier && onUpdateSupplier) {
-                              openSupplierForEdit(supplier);
-                            } else {
-                              setSelectedSupplierIds((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(supplier.id)) next.delete(supplier.id);
-                                else next.add(supplier.id);
-                                return next;
-                              });
-                            }
-                          }}
-                          className={`px-3 py-1.5 cursor-pointer flex items-center justify-between gap-2 text-xs transition-colors ${
-                            isChecked ? 'bg-rose-50/80' : 'bg-white hover:bg-slate-50/70'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                    <table className="w-full text-start text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-rose-200/80 bg-rose-50/70 text-[11px] font-extrabold text-rose-950">
+                          <th className="py-2 px-2 w-8 text-center">
                             <input
                               type="checkbox"
-                              checked={isChecked}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={() =>
-                                setSelectedSupplierIds((prev) => {
-                                  const next = new Set(prev);
-                                  if (next.has(supplier.id)) next.delete(supplier.id);
-                                  else next.add(supplier.id);
-                                  return next;
-                                })
-                              }
+                              checked={pagedSuppliers.length > 0 && pagedSuppliers.every((x) => selectedSupplierIds.has(x.supplier.id))}
+                              onChange={(e) => {
+                                if (e.target.checked) setSelectedSupplierIds(new Set(pagedSuppliers.map((x) => x.supplier.id)));
+                                else setSelectedSupplierIds(new Set());
+                              }}
                             />
-                            <span className="font-bold text-slate-900 shrink-0">{supplier.name}</span>
-                            <span dir="ltr" className="text-[11px] text-slate-500 shrink-0">{supplier.phone}</span>
-                            {supplier.company && (
-                              <span className="hidden sm:inline text-slate-500 truncate">· {supplier.company}</span>
-                            )}
-                            <span className="hidden md:inline text-slate-500 shrink-0 tabular-nums">
-                              · مشتريات: <strong className="text-slate-700">{formatOMR(totalBought)}</strong>
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusCls}`}>
-                              {statusLabel}
-                            </span>
-                            <span
-                              className={`font-extrabold tabular-nums ${
-                                netPayable > 0
-                                  ? 'text-rose-700'
-                                  : netPayable < 0
-                                    ? 'text-emerald-700'
-                                    : 'text-slate-600'
+                          </th>
+                          <th className="py-2 px-2 text-start max-w-[260px]">اسم المورد</th>
+                          <th className="py-2 px-2.5 text-end whitespace-nowrap w-36">الرصيد والحالة</th>
+                          <th className="py-2 px-2 text-start whitespace-nowrap w-28">الهاتف</th>
+                          <th className="hidden sm:table-cell py-2 px-2 text-start">الشركة</th>
+                          <th className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap w-28">المشتريات</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {pagedSuppliers.map(({ supplier, totalBought, netPayable }, sIdx) => {
+                          const statusLabel = netPayable > 0 ? 'دائن' : netPayable < 0 ? 'مدين' : 'متزن';
+                          const statusCls =
+                            netPayable > 0
+                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : netPayable < 0
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200';
+                          const isChecked = selectedSupplierIds.has(supplier.id);
+                          const isRowActive = sIdx === activeSupplierRowIdx;
+                          return (
+                            <tr
+                              key={supplier.id}
+                              title="ضغطة للتحديد · ضغطتان (أو Enter) لتعديل المورد · F4 لسند صرف مباشر"
+                              onClick={() => setActiveSupplierRowIdx(sIdx)}
+                              onDoubleClick={() => {
+                                setActiveSupplierRowIdx(sIdx);
+                                if (allowAddSupplier && onUpdateSupplier) {
+                                  openSupplierForEdit(supplier);
+                                }
+                              }}
+                              className={`cursor-pointer transition-colors select-none ${
+                                isRowActive
+                                  ? 'bg-rose-50 ring-2 ring-inset ring-rose-400/80'
+                                  : editingSupplierId === supplier.id
+                                    ? 'bg-rose-100/80'
+                                    : isChecked
+                                      ? 'bg-rose-50/50'
+                                      : 'bg-white hover:bg-slate-50/70'
                               }`}
                             >
-                              {formatOMR(Math.abs(netPayable))}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })
+                              <td className="py-1.5 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() =>
+                                    setSelectedSupplierIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(supplier.id)) next.delete(supplier.id);
+                                      else next.add(supplier.id);
+                                      return next;
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[260px] truncate">
+                                {supplier.name}
+                              </td>
+                              <td className="py-1.5 px-2.5 text-end whitespace-nowrap">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusCls}`}>
+                                    {statusLabel}
+                                  </span>
+                                  <span
+                                    className={`font-extrabold tabular-nums ${
+                                      netPayable > 0
+                                        ? 'text-rose-700'
+                                        : netPayable < 0
+                                          ? 'text-emerald-700'
+                                          : 'text-slate-600'
+                                    }`}
+                                  >
+                                    {formatOMR(Math.abs(netPayable))}
+                                  </span>
+                                </span>
+                              </td>
+                              <td dir="ltr" className="py-1.5 px-2 text-[11px] font-mono text-slate-600 whitespace-nowrap text-right">
+                                {supplier.phone || '—'}
+                              </td>
+                              <td className="hidden sm:table-cell py-1.5 px-2 text-slate-600 truncate max-w-[200px]">
+                                {supplier.company || '—'}
+                              </td>
+                              <td className="hidden md:table-cell py-1.5 px-2 text-end font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                                {formatOMR(totalBought)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   )}
                 </div>
 
@@ -3626,105 +3843,137 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   />
                 </div>
 
-                <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
-                  <div className="px-3 py-1.5 bg-emerald-50/70 flex items-center justify-between text-[11px] font-extrabold text-emerald-950">
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={pagedCustomers.length > 0 && pagedCustomers.every((x) => selectedCustomerIds.has(x.ledger.id))}
-                        onChange={(e) => {
-                          if (e.target.checked) setSelectedCustomerIds(new Set(pagedCustomers.map((x) => x.ledger.id)));
-                          else setSelectedCustomerIds(new Set());
-                        }}
-                      />
-                      اسم العميل
-                    </label>
-                    <span>الرصيد</span>
-                  </div>
+                {/* Desktop Keyboard Hint Strip for Customers */}
+                <div className="hidden sm:flex flex-wrap items-center gap-3 px-2 text-[10.5px] font-bold text-slate-500 select-none">
+                  <span className="inline-flex items-center gap-1 text-emerald-700">
+                    <Keyboard className="h-3.5 w-3.5" />
+                    تحكم العملاء:
+                  </span>
+                  <span>ضغطة: تحديد</span>
+                  <span>ضغطتان / <kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Enter</kbd>: تعديل</span>
+                  <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F2</kbd> عميل جديد</span>
+                  <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F4</kbd> سند قبض</span>
+                  <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">↑↓</kbd> تنقل</span>
+                  <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Space</kbd> اختيار</span>
+                </div>
+
+                {/* Compact Structured Table (Balance directly beside Name — no huge gap!) */}
+                <div className="rounded-xl border border-slate-200 overflow-x-auto bg-white">
                   {pagedCustomers.length === 0 ? (
                     <div className="p-4 text-center text-xs text-slate-500">لا توجد نتائج مطابقة.</div>
                   ) : (
-                    pagedCustomers.map(({ ledger, invoiced, paidReceipts, receiptCount, netDebt }) => {
-                      const statusLabel = netDebt > 0 ? 'مدين' : netDebt < 0 ? 'دائن' : 'متزن';
-                      const statusCls =
-                        netDebt > 0
-                          ? 'bg-rose-50 text-rose-700 border-rose-200'
-                          : netDebt < 0
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-slate-100 text-slate-600 border-slate-200';
-                      const isChecked = selectedCustomerIds.has(ledger.id);
-                      return (
-                        <div
-                          key={ledger.id}
-                          title="اضغط على العميل لفتح التعديل"
-                          onClick={() => openEditCustomer(ledger)}
-                          className={`px-3 py-1.5 cursor-pointer flex items-center justify-between gap-2 text-xs transition-colors ${
-                            editingCustomerId === ledger.id
-                              ? 'bg-emerald-100/90 ring-1 ring-inset ring-emerald-400'
-                              : isChecked
-                                ? 'bg-emerald-50/80'
-                                : 'bg-white hover:bg-emerald-50/40'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                    <table className="w-full text-start text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-emerald-200/80 bg-emerald-50/70 text-[11px] font-extrabold text-emerald-950">
+                          <th className="py-2 px-2 w-8 text-center">
                             <input
                               type="checkbox"
-                              checked={isChecked}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={() =>
-                                setSelectedCustomerIds((prev) => {
-                                  const next = new Set(prev);
-                                  if (next.has(ledger.id)) next.delete(ledger.id);
-                                  else next.add(ledger.id);
-                                  return next;
-                                })
-                              }
+                              checked={pagedCustomers.length > 0 && pagedCustomers.every((x) => selectedCustomerIds.has(x.ledger.id))}
+                              onChange={(e) => {
+                                if (e.target.checked) setSelectedCustomerIds(new Set(pagedCustomers.map((x) => x.ledger.id)));
+                                else setSelectedCustomerIds(new Set());
+                              }}
                             />
-                            <span className="font-bold text-slate-900 shrink-0">{ledger.name}</span>
-                            <span dir="ltr" className="text-[11px] text-slate-500 shrink-0">
-                              {ledger.phone}
-                            </span>
-                            {ledger.company && (
-                              <span className="hidden sm:inline text-slate-500 truncate">
-                                · {ledger.company}
-                              </span>
-                            )}
-                            {ledger.taxNumber && (
-                              <span
-                                dir="ltr"
-                                className="hidden md:inline-block rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-700 shrink-0"
-                              >
-                                VAT: {ledger.taxNumber}
-                              </span>
-                            )}
-                            <span className="hidden lg:inline text-slate-500 shrink-0 tabular-nums">
-                              · آجل: {formatOMR(invoiced)} · قبض: {formatOMR(paidReceipts)}
-                            </span>
-                            {receiptCount > 0 && (
-                              <span className="hidden md:inline-flex items-center rounded-md bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[10px] font-bold text-teal-800 shrink-0">
-                                {receiptCount} سند
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusCls}`}>
-                              {statusLabel}
-                            </span>
-                            <span
-                              className={`font-extrabold tabular-nums ${
-                                netDebt > 0
-                                  ? 'text-rose-700'
-                                  : netDebt < 0
-                                    ? 'text-emerald-700'
-                                    : 'text-slate-600'
+                          </th>
+                          <th className="py-2 px-2 text-start max-w-[260px]">اسم العميل</th>
+                          <th className="py-2 px-2.5 text-end whitespace-nowrap w-36">الرصيد والحالة</th>
+                          <th className="py-2 px-2 text-start whitespace-nowrap w-28">الهاتف</th>
+                          <th className="hidden sm:table-cell py-2 px-2 text-start">الشركة / VAT</th>
+                          <th className="hidden lg:table-cell py-2 px-2 text-end whitespace-nowrap">آجل / مقبوضات</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {pagedCustomers.map(({ ledger, invoiced, paidReceipts, receiptCount, netDebt }, cIdx) => {
+                          const statusLabel = netDebt > 0 ? 'مدين' : netDebt < 0 ? 'دائن' : 'متزن';
+                          const statusCls =
+                            netDebt > 0
+                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : netDebt < 0
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200';
+                          const isChecked = selectedCustomerIds.has(ledger.id);
+                          const isRowActive = cIdx === activeCustomerRowIdx;
+                          return (
+                            <tr
+                              key={ledger.id}
+                              title="ضغطة للتحديد · ضغطتان (أو Enter) لتعديل العميل · F4 لسند قبض مباشر"
+                              onClick={() => setActiveCustomerRowIdx(cIdx)}
+                              onDoubleClick={() => {
+                                setActiveCustomerRowIdx(cIdx);
+                                if (allowAddCustomer) openEditCustomer(ledger);
+                              }}
+                              className={`cursor-pointer transition-colors select-none ${
+                                isRowActive
+                                  ? 'bg-emerald-50 ring-2 ring-inset ring-emerald-400/80'
+                                  : editingCustomerId === ledger.id
+                                    ? 'bg-emerald-100/90'
+                                    : isChecked
+                                      ? 'bg-emerald-50/50'
+                                      : 'bg-white hover:bg-emerald-50/30'
                               }`}
                             >
-                              {formatOMR(Math.abs(netDebt))}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })
+                              <td className="py-1.5 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() =>
+                                    setSelectedCustomerIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(ledger.id)) next.delete(ledger.id);
+                                      else next.add(ledger.id);
+                                      return next;
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[260px] truncate">
+                                {ledger.name}
+                              </td>
+                              <td className="py-1.5 px-2.5 text-end whitespace-nowrap">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${statusCls}`}>
+                                    {statusLabel}
+                                  </span>
+                                  <span
+                                    className={`font-extrabold tabular-nums ${
+                                      netDebt > 0
+                                        ? 'text-rose-700'
+                                        : netDebt < 0
+                                          ? 'text-emerald-700'
+                                          : 'text-slate-600'
+                                    }`}
+                                  >
+                                    {formatOMR(Math.abs(netDebt))}
+                                  </span>
+                                </span>
+                              </td>
+                              <td dir="ltr" className="py-1.5 px-2 text-[11px] font-mono text-slate-600 whitespace-nowrap text-right">
+                                {ledger.phone || '—'}
+                              </td>
+                              <td className="hidden sm:table-cell py-1.5 px-2 text-slate-600 truncate max-w-[200px]">
+                                {ledger.company || '—'}
+                                {ledger.taxNumber && (
+                                  <span
+                                    dir="ltr"
+                                    className="mr-1.5 inline-block rounded bg-slate-100 border border-slate-200 px-1 py-0.5 text-[10px] font-mono font-semibold text-slate-700"
+                                  >
+                                    VAT: {ledger.taxNumber}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="hidden lg:table-cell py-1.5 px-2 text-end text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                                آجل: {formatOMR(invoiced)} · قبض: {formatOMR(paidReceipts)}
+                                {receiptCount > 0 && (
+                                  <span className="mr-1.5 inline-flex items-center rounded bg-teal-50 border border-teal-200 px-1 py-0.5 text-[10px] font-bold text-teal-800">
+                                    {receiptCount} سند
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   )}
                 </div>
 

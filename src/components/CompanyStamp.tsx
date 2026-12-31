@@ -237,6 +237,13 @@ function renderOfficialStampDataUrl(): string | null {
   }
 }
 
+export function getOfficialStampDataUrl(): string | null {
+  if (cachedStampDataUrl) return cachedStampDataUrl;
+  const url = renderOfficialStampDataUrl();
+  if (url) cachedStampDataUrl = url;
+  return url;
+}
+
 export const CompanyStamp: React.FC<CompanyStampProps> = ({ size = 'md', className = '' }) => {
   const [stampUrl, setStampUrl] = useState<string | null>(() => cachedStampDataUrl);
 

@@ -41,6 +41,7 @@ import {
   type ToastTone,
 } from '../types';
 import { SearchableEntitySelect, type EntityOption } from './SearchableEntitySelect';
+import { getOfficialStampDataUrl } from './CompanyStamp';
 import type { PrintableVoucher } from './VoucherPrintModal';
 
 interface CustomerStatementReportProps {
@@ -55,6 +56,8 @@ interface CustomerStatementReportProps {
   selectedCustomerKey: string;
   onSelectCustomerKey: (key: string) => void;
   dualPartyIndex?: DualPartyIndex;
+  ownerSignature?: string;
+  ownerName?: string;
   onOpenSupplierStatement?: (supplierKey: string) => void;
   onOpenVoucherPrint: (voucher: PrintableVoucher) => void;
   onNotify: (msg: string, tone?: ToastTone) => void;
@@ -137,6 +140,8 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
   selectedCustomerKey,
   onSelectCustomerKey,
   dualPartyIndex,
+  ownerSignature = '',
+  ownerName = 'المالك / الإدارة',
   onOpenSupplierStatement,
   onOpenVoucherPrint,
   onNotify,
@@ -145,6 +150,22 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
   const [showItemDetails, setShowItemDetails] = useState(true);
   const [useAllTime, setUseAllTime] = useState(false);
   const [customerInputText, setCustomerInputText] = useState('');
+  const [showStamp, setShowStamp] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('mtc_statement_show_stamp_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const toggleShowStamp = (checked: boolean) => {
+    setShowStamp(checked);
+    try {
+      localStorage.setItem('mtc_statement_show_stamp_v1', checked ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  };
 
   // Build unified directory of all customers (registered ledger + walk-in/invoice/receipt/ticket customers)
   const unifiedCustomers = useMemo<UnifiedCustomerProfile[]>(() => {
@@ -660,6 +681,24 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
       )
       .join('');
 
+    const stampDataUrl = showStamp ? getOfficialStampDataUrl() : null;
+    const hasOwnerSig = Boolean(ownerSignature && ownerSignature.startsWith('data:image/'));
+    const ownerSigBlock = hasOwnerSig
+      ? `<div style="text-align:center;min-width:170px">
+          <div style="font-weight:800;color:#0f172a;margin-bottom:4px">توقيع المالك / الإدارة</div>
+          <img src="${ownerSignature}" alt="توقيع المالك" style="height:56px;max-width:160px;object-fit:contain;display:block;margin:0 auto" />
+          <div style="border-top:1px solid #94a3b8;margin-top:4px;padding-top:3px;font-size:10.5px;color:#334155;font-weight:700">${esc(ownerName)}</div>
+        </div>`
+      : `<div style="text-align:center;min-width:170px">
+          <div style="font-weight:800;color:#0f172a;margin-bottom:36px">توقيع المالك / الإدارة</div>
+          <div style="border-top:1px solid #94a3b8;padding-top:3px;font-size:10.5px;color:#334155;font-weight:700">${esc(ownerName)}</div>
+        </div>`;
+    const stampBlock = showStamp
+      ? stampDataUrl
+        ? `<div style="text-align:center"><img src="${stampDataUrl}" alt="الختم الرسمي" style="width:116px;height:116px;object-fit:contain;display:block;margin:0 auto" /></div>`
+        : `<div style="width:108px;height:108px;border:3px solid #153D8F;border-radius:999px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#153D8F;font-size:10px;font-weight:800;text-align:center"><span>${esc(SHOP_INFO.name)}</span><span>س.ت ${esc(SHOP_INFO.crNumber)}</span></div>`
+      : '';
+
     const html = `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -741,9 +780,13 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
     </tbody>
   </table>
 
-  <div class="foot">
-    <div>توقيع المحاسب / الإدارة: _______________________</div>
-    <div>توقيع ومصادقة العميل: _______________________</div>
+  <div class="foot" style="align-items:flex-end">
+    ${ownerSigBlock}
+    ${stampBlock}
+    <div style="text-align:center;min-width:170px">
+      <div style="font-weight:800;color:#0f172a;margin-bottom:36px">توقيع ومصادقة العميل</div>
+      <div style="border-top:1px solid #94a3b8;padding-top:3px;font-size:10.5px;color:#475569">${esc(activeCustomer.name)}</div>
+    </div>
   </div>
 </body>
 </html>`;
@@ -835,6 +878,16 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
             >
               {useAllTime ? '✓ عرض كامل السجل (كل الفترات)' : `فترة التقرير: ${dateWindow.label}`}
             </button>
+
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-2 text-xs font-extrabold text-sky-900 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showStamp}
+                onChange={(e) => toggleShowStamp(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-sky-700"
+              />
+              إظهار الختم
+            </label>
 
             <button
               type="button"

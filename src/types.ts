@@ -841,6 +841,97 @@ export function encodeNegStockSpecs(specs: string, stockQty: number): string {
   return cleaned || 'مواصفات قياسية';
 }
 
+const OPEN_STOCK_TAG_REGEX = /\s*\[OPEN_STOCK:(-?\d+)\]/g;
+
+export function stripOpenStockTag(specs?: string): string {
+  return (specs || '').replace(OPEN_STOCK_TAG_REGEX, '').trim();
+}
+
+export function cleanProductSpecsDisplay(specs?: string): string {
+  return stripOpenStockTag(stripNegStockTag(specs || ''));
+}
+
+export function getProductOpeningStock(item?: { specs?: string } | null): number | null {
+  if (!item || typeof item.specs !== 'string') return null;
+  const m = item.specs.match(/\[OPEN_STOCK:(-?\d+)\]/);
+  if (!m) return null;
+  const parsed = parseInt(m[1], 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function encodeOpeningStockSpecs(specs: string, openingStock: number | null): string {
+  const cleaned = stripOpenStockTag(specs || 'لا توجد ملاحظات');
+  if (openingStock === null || !Number.isFinite(openingStock)) {
+    return cleaned || 'لا توجد ملاحظات';
+  }
+  const tag = ` [OPEN_STOCK:${Math.trunc(openingStock)}]`;
+  return `${cleaned.slice(0, Math.max(2, 395 - tag.length))}${tag}`;
+}
+
+export const TREASURY_OPENING_DOC_ID = 'treasury_opening_balances';
+export const TREASURY_OPENING_NOTES_PREFIX = '[OPENING_BALANCES]';
+export const TREASURY_OPENING_LS_KEY = 'mtc_treasury_opening_v1';
+
+export function isTreasuryOpeningRecord(tr?: { id?: string; notes?: string } | null): boolean {
+  if (!tr) return false;
+  return (
+    tr.id === TREASURY_OPENING_DOC_ID ||
+    (typeof tr.notes === 'string' && tr.notes.startsWith(TREASURY_OPENING_NOTES_PREFIX))
+  );
+}
+
+export function parseTreasuryOpeningBalances(
+  transfers?: { id?: string; notes?: string }[] | null,
+): Record<TreasuryAccount, number> {
+  const fallback: Record<TreasuryAccount, number> = {
+    cash: 0,
+    bank_muscat: 0,
+    oman_arab_bank: 0,
+  };
+  const found = (transfers || []).find((tr) => isTreasuryOpeningRecord(tr));
+  if (found && typeof found.notes === 'string') {
+    const raw = found.notes.slice(TREASURY_OPENING_NOTES_PREFIX.length).trim();
+    try {
+      const parsed = JSON.parse(raw) as Partial<Record<TreasuryAccount, unknown>>;
+      const res: Record<TreasuryAccount, number> = {
+        cash: Number.isFinite(Number(parsed.cash)) ? Number(Number(parsed.cash).toFixed(3)) : 0,
+        bank_muscat: Number.isFinite(Number(parsed.bank_muscat))
+          ? Number(Number(parsed.bank_muscat).toFixed(3))
+          : 0,
+        oman_arab_bank: Number.isFinite(Number(parsed.oman_arab_bank))
+          ? Number(Number(parsed.oman_arab_bank).toFixed(3))
+          : 0,
+      };
+      try {
+        localStorage.setItem(TREASURY_OPENING_LS_KEY, JSON.stringify(res));
+      } catch {
+        // ignore storage errors
+      }
+      return res;
+    } catch {
+      // fall through to localStorage
+    }
+  }
+  try {
+    const saved = localStorage.getItem(TREASURY_OPENING_LS_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved) as Partial<Record<TreasuryAccount, unknown>>;
+      return {
+        cash: Number.isFinite(Number(parsed.cash)) ? Number(Number(parsed.cash).toFixed(3)) : 0,
+        bank_muscat: Number.isFinite(Number(parsed.bank_muscat))
+          ? Number(Number(parsed.bank_muscat).toFixed(3))
+          : 0,
+        oman_arab_bank: Number.isFinite(Number(parsed.oman_arab_bank))
+          ? Number(Number(parsed.oman_arab_bank).toFixed(3))
+          : 0,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
 export function getTodayDayKey(): string {
   const now = new Date();
   const y = now.getFullYear();

@@ -125,6 +125,9 @@ import {
   ROLE_LABELS,
   ROLE_PRESET_PERMISSIONS,
   stripNegStockTag,
+  TREASURY_OPENING_DOC_ID,
+  TREASURY_OPENING_LS_KEY,
+  TREASURY_OPENING_NOTES_PREFIX,
   type AppView,
   type CartItem,
   type CustomerLedger,
@@ -151,6 +154,7 @@ import {
   type TicketPartUsed,
   type TicketStatus,
   type ToastTone,
+  type TreasuryAccount,
   type TreasuryTransfer,
   type UserPermissions,
   type UserProfile,
@@ -4192,6 +4196,38 @@ export default function App() {
     showToast('تم ترحيل المبلغ بين الحسابات بنجاح', 'success');
   };
 
+  const handleSaveTreasuryOpeningBalances = async (opening: Record<TreasuryAccount, number>) => {
+    const clean: Record<TreasuryAccount, number> = {
+      cash: Number.isFinite(Number(opening.cash)) ? Number(Number(opening.cash).toFixed(3)) : 0,
+      bank_muscat: Number.isFinite(Number(opening.bank_muscat))
+        ? Number(Number(opening.bank_muscat).toFixed(3))
+        : 0,
+      oman_arab_bank: Number.isFinite(Number(opening.oman_arab_bank))
+        ? Number(Number(opening.oman_arab_bank).toFixed(3))
+        : 0,
+    };
+    try {
+      localStorage.setItem(TREASURY_OPENING_LS_KEY, JSON.stringify(clean));
+    } catch {
+      // ignore localStorage errors
+    }
+    try {
+      await setDoc(doc(db, 'treasury_transfers', TREASURY_OPENING_DOC_ID), {
+        fromAccount: 'cash',
+        toAccount: 'bank_muscat',
+        amount: 0.001,
+        notes: `${TREASURY_OPENING_NOTES_PREFIX}${JSON.stringify(clean)}`,
+        createdBy: user?.uid || 'owner',
+        createdByName: currentUserProfile?.displayName || 'المالك',
+        createdAt: serverTimestamp(),
+      });
+      showToast('تم حفظ الأرصدة الافتتاحية للخزائن والبنوك بنجاح', 'success');
+    } catch (error) {
+      showToast('تم حفظ الأرصدة محلياً، وتعذّرت مزامنتها سحابياً — تحقق من الصلاحيات.', 'warning');
+      handleFirestoreError(error, OperationType.WRITE, `treasury_transfers/${TREASURY_OPENING_DOC_ID}`);
+    }
+  };
+
   const handleDeletePurchase = async (id: string) => {
     try {
       await deleteDoc(doc(db, 'purchases', id));
@@ -5353,6 +5389,7 @@ export default function App() {
                 onRecordReturn={handleRecordReturn}
                 onDeleteReturn={handleDeleteReturn}
                 onRecordTransfer={handleRecordTransfer}
+                onSaveTreasuryOpeningBalances={handleSaveTreasuryOpeningBalances}
                 onDeleteTransfer={handleDeleteTransfer}
                 onUpdateFeedbackStatus={handleUpdateFeedbackStatus}
                 onDeleteFeedback={handleDeleteFeedback}

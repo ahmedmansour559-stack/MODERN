@@ -57,6 +57,8 @@ import {
   getExpenseDetails,
   INVOICE_STATUS_LABELS,
   isServiceProduct,
+  isTreasuryOpeningRecord,
+  parseTreasuryOpeningBalances,
   QUOTATION_STATUS_LABELS,
   TICKET_STATUS_LABELS,
   TREASURY_ACCOUNT_LABELS,
@@ -92,6 +94,8 @@ interface OwnerReportsPanelProps {
   returnsLedger: ReturnRecord[];
   transfers: TreasuryTransfer[];
   approvedStaffSignature?: string;
+  ownerSignature?: string;
+  ownerName?: string;
   onConvertServiceToGoods?: (product: Product) => Promise<void>;
   onNotify: (msg: string, tone?: ToastTone) => void;
 }
@@ -164,6 +168,8 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   returnsLedger,
   transfers,
   approvedStaffSignature = '',
+  ownerSignature = '',
+  ownerName = 'المالك / الإدارة',
   onConvertServiceToGoods,
   onNotify,
 }) => {
@@ -1687,14 +1693,21 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
         map[acc].purchaseReturnsIn += Number(ret.totalAmount) || 0;
       }
     });
+    const openingBalances = parseTreasuryOpeningBalances(transfers);
     transfers.forEach((tr) => {
+      if (isTreasuryOpeningRecord(tr)) return;
       map[tr.fromAccount].transfersOut += Number(tr.amount) || 0;
       map[tr.toAccount].transfersIn += Number(tr.amount) || 0;
     });
 
     accounts.forEach((acc) => {
       const row = map[acc];
-      row.totalIn = row.salesIn + row.receiptsIn + row.transfersIn + row.purchaseReturnsIn;
+      row.totalIn =
+        (openingBalances[acc] || 0) +
+        row.salesIn +
+        row.receiptsIn +
+        row.transfersIn +
+        row.purchaseReturnsIn;
       row.totalOut =
         row.purchasesOut +
         row.operatingExpensesOut +
@@ -1807,6 +1820,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     });
 
     transfers.forEach((tr) => {
+      if (isTreasuryOpeningRecord(tr)) return;
       list.push({
         id: `tr-out-${tr.id}`,
         ms: getMs(tr.createdAt),
@@ -5651,6 +5665,8 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
           selectedCustomerKey={statementCustomerKey}
           onSelectCustomerKey={setStatementCustomerKey}
           dualPartyIndex={dualPartyIndex}
+          ownerSignature={ownerSignature || approvedStaffSignature}
+          ownerName={ownerName}
           onOpenSupplierStatement={openSupplierStatement}
           onOpenVoucherPrint={(v) => setPrintableVoucher(v)}
           onNotify={onNotify}
@@ -5667,6 +5683,8 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
           selectedSupplierKey={statementSupplierKey}
           onSelectSupplierKey={setStatementSupplierKey}
           dualPartyIndex={dualPartyIndex}
+          ownerSignature={ownerSignature || approvedStaffSignature}
+          ownerName={ownerName}
           onOpenCustomerStatement={openCustomerStatement}
           onOpenVoucherPrint={(v) => setPrintableVoucher(v)}
           onNotify={onNotify}

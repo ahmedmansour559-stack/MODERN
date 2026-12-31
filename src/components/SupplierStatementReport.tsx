@@ -32,6 +32,7 @@ import {
   type ToastTone,
 } from '../types';
 import { SearchableEntitySelect, type EntityOption } from './SearchableEntitySelect';
+import { getOfficialStampDataUrl } from './CompanyStamp';
 import type { PrintableVoucher } from './VoucherPrintModal';
 
 interface SupplierStatementReportProps {
@@ -43,6 +44,8 @@ interface SupplierStatementReportProps {
   selectedSupplierKey: string;
   onSelectSupplierKey: (key: string) => void;
   dualPartyIndex?: DualPartyIndex;
+  ownerSignature?: string;
+  ownerName?: string;
   onOpenCustomerStatement?: (customerKey: string) => void;
   onOpenVoucherPrint: (voucher: PrintableVoucher) => void;
   onNotify: (msg: string, tone?: ToastTone) => void;
@@ -113,6 +116,8 @@ export const SupplierStatementReport: React.FC<SupplierStatementReportProps> = (
   selectedSupplierKey,
   onSelectSupplierKey,
   dualPartyIndex,
+  ownerSignature = '',
+  ownerName = 'المالك / الإدارة',
   onOpenCustomerStatement,
   onOpenVoucherPrint,
   onNotify,
@@ -121,6 +126,22 @@ export const SupplierStatementReport: React.FC<SupplierStatementReportProps> = (
   const [showItemDetails, setShowItemDetails] = useState(true);
   const [useAllTime, setUseAllTime] = useState(false);
   const [supplierInputText, setSupplierInputText] = useState('');
+  const [showStamp, setShowStamp] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('mtc_statement_show_stamp_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const toggleShowStamp = (checked: boolean) => {
+    setShowStamp(checked);
+    try {
+      localStorage.setItem('mtc_statement_show_stamp_v1', checked ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  };
 
   // Unified supplier directory (registered suppliers + walk-in purchase/voucher suppliers)
   const unifiedSuppliers = useMemo<UnifiedSupplierProfile[]>(() => {
@@ -591,6 +612,24 @@ export const SupplierStatementReport: React.FC<SupplierStatementReportProps> = (
       )
       .join('');
 
+    const stampDataUrl = showStamp ? getOfficialStampDataUrl() : null;
+    const hasOwnerSig = Boolean(ownerSignature && ownerSignature.startsWith('data:image/'));
+    const ownerSigBlock = hasOwnerSig
+      ? `<div style="text-align:center;min-width:170px">
+          <div style="font-weight:800;color:#0f172a;margin-bottom:4px">توقيع المالك / الإدارة</div>
+          <img src="${ownerSignature}" alt="توقيع المالك" style="height:56px;max-width:160px;object-fit:contain;display:block;margin:0 auto" />
+          <div style="border-top:1px solid #94a3b8;margin-top:4px;padding-top:3px;font-size:10.5px;color:#334155;font-weight:700">${esc(ownerName)}</div>
+        </div>`
+      : `<div style="text-align:center;min-width:170px">
+          <div style="font-weight:800;color:#0f172a;margin-bottom:36px">توقيع المالك / الإدارة</div>
+          <div style="border-top:1px solid #94a3b8;padding-top:3px;font-size:10.5px;color:#334155;font-weight:700">${esc(ownerName)}</div>
+        </div>`;
+    const stampBlock = showStamp
+      ? stampDataUrl
+        ? `<div style="text-align:center"><img src="${stampDataUrl}" alt="الختم الرسمي" style="width:116px;height:116px;object-fit:contain;display:block;margin:0 auto" /></div>`
+        : `<div style="width:108px;height:108px;border:3px solid #153D8F;border-radius:999px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#153D8F;font-size:10px;font-weight:800;text-align:center"><span>${esc(SHOP_INFO.name)}</span><span>س.ت ${esc(SHOP_INFO.crNumber)}</span></div>`
+      : '';
+
     const html = `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -667,9 +706,13 @@ export const SupplierStatementReport: React.FC<SupplierStatementReportProps> = (
       ${rowsHtml || '<tr><td colspan="8" style="text-align:center;padding:16px;color:#64748b">لا توجد حركات مسجلة في هذه الفترة</td></tr>'}
     </tbody>
   </table>
-  <div class="foot">
-    <div>توقيع المحاسب / الإدارة: _______________________</div>
-    <div>مصادقة المورد: _______________________</div>
+  <div class="foot" style="align-items:flex-end">
+    ${ownerSigBlock}
+    ${stampBlock}
+    <div style="text-align:center;min-width:170px">
+      <div style="font-weight:800;color:#0f172a;margin-bottom:36px">مصادقة المورد</div>
+      <div style="border-top:1px solid #94a3b8;padding-top:3px;font-size:10.5px;color:#475569">${esc(activeSupplier.name)}</div>
+    </div>
   </div>
 </body>
 </html>`;
@@ -761,6 +804,16 @@ export const SupplierStatementReport: React.FC<SupplierStatementReportProps> = (
             >
               {useAllTime ? '✓ عرض كامل السجل (كل الفترات)' : `فترة التقرير: ${dateWindow.label}`}
             </button>
+
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-2 text-xs font-extrabold text-rose-900 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showStamp}
+                onChange={(e) => toggleShowStamp(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-rose-700"
+              />
+              إظهار الختم
+            </label>
 
             <button
               type="button"

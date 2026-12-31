@@ -100,6 +100,7 @@ import {
   formatOMR,
   formatShortDate,
   generateCode,
+  getProductOpeningStock,
   isServiceProduct,
   ORDER_STATUS_LABELS,
   ROLE_LABELS,
@@ -324,6 +325,7 @@ interface AdminDashboardProps {
   onRecordReturn: (data: Omit<ReturnRecord, 'id' | 'createdAt'>) => Promise<void>;
   onDeleteReturn?: (id: string) => Promise<void>;
   onRecordTransfer: (data: Omit<TreasuryTransfer, 'id' | 'createdAt'>) => Promise<void>;
+  onSaveTreasuryOpeningBalances?: (opening: Record<TreasuryAccount, number>) => Promise<void>;
   onDeleteTransfer?: (id: string) => Promise<void>;
   onUpdateFeedbackStatus: (id: string, status: 'read' | 'resolved') => Promise<void>;
   onDeleteFeedback?: (id: string) => Promise<void>;
@@ -431,6 +433,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onRecordReturn,
   onDeleteReturn,
   onRecordTransfer,
+  onSaveTreasuryOpeningBalances,
   onDeleteTransfer,
   onUpdateFeedbackStatus,
   onDeleteFeedback,
@@ -3233,6 +3236,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             returnsLedger={returnsLedger}
             transfers={transfers}
             approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
+            ownerSignature={
+              usersList.find((u) => isOwnerEmail(u.email) && u.approvedSignature)?.approvedSignature ||
+              currentUserProfile?.approvedSignature ||
+              ''
+            }
+            ownerName={
+              usersList.find((u) => isOwnerEmail(u.email))?.displayName ||
+              currentUserProfile?.displayName ||
+              'المالك / الإدارة'
+            }
             onConvertServiceToGoods={async (prod) => {
               const { id, createdAt: _c, updatedAt: _u, ...rest } = prod;
               await onSaveProduct({ ...rest, isService: false }, id);
@@ -3402,6 +3415,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onRecordReturn={onRecordReturn}
               onDeleteReturn={onDeleteReturn}
               onRecordTransfer={onRecordTransfer}
+              onSaveTreasuryOpeningBalances={onSaveTreasuryOpeningBalances}
               onDeleteTransfer={onDeleteTransfer}
               onToast={onNotify}
             />
@@ -3451,6 +3465,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onRecordReturn={onRecordReturn}
               onDeleteReturn={onDeleteReturn}
               onRecordTransfer={onRecordTransfer}
+              onSaveTreasuryOpeningBalances={onSaveTreasuryOpeningBalances}
               onDeleteTransfer={onDeleteTransfer}
               onToast={onNotify}
             />
@@ -3500,6 +3515,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onRecordReturn={onRecordReturn}
               onDeleteReturn={onDeleteReturn}
               onRecordTransfer={onRecordTransfer}
+              onSaveTreasuryOpeningBalances={onSaveTreasuryOpeningBalances}
               onDeleteTransfer={onDeleteTransfer}
               onToast={onNotify}
             />
@@ -3549,6 +3565,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onRecordReturn={onRecordReturn}
               onDeleteReturn={onDeleteReturn}
               onRecordTransfer={onRecordTransfer}
+              onSaveTreasuryOpeningBalances={onSaveTreasuryOpeningBalances}
               onDeleteTransfer={onDeleteTransfer}
               onToast={onNotify}
             />
@@ -3598,6 +3615,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onRecordReturn={onRecordReturn}
               onDeleteReturn={onDeleteReturn}
               onRecordTransfer={onRecordTransfer}
+              onSaveTreasuryOpeningBalances={onSaveTreasuryOpeningBalances}
               onDeleteTransfer={onDeleteTransfer}
               onToast={onNotify}
             />
@@ -5664,6 +5682,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   {effectiveStockLabel}
                                 </span>
                               </span>
+                              {!prodIsService && (
+                                <div className="mt-0.5 text-[9.5px] font-semibold text-slate-400 tabular-nums">
+                                  افتتاحي: {getProductOpeningStock(p) ?? 0}
+                                </div>
+                              )}
                             </td>
                             <td
                               className="py-1 px-2 text-[11px] whitespace-nowrap"

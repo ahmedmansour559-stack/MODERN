@@ -31,6 +31,9 @@ import {
 import {
   BUILT_IN_CATEGORY_KEYS,
   CATEGORY_LABELS,
+  cleanProductSpecsDisplay,
+  encodeOpeningStockSpecs,
+  getProductOpeningStock,
   isServiceProduct,
   type Product,
   type ProductCategory,
@@ -85,6 +88,7 @@ export const ProductQuickModal: React.FC<ProductQuickModalProps> = ({
   const [isService, setIsService] = useState(false);
   const [price, setPrice] = useState('');
   const [costPrice, setCostPrice] = useState('');
+  const [openingStock, setOpeningStock] = useState('');
   const [warranty, setWarranty] = useState<string>('ضمان سنة كاملة');
   const [notes, setNotes] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -109,10 +113,11 @@ export const ProductQuickModal: React.FC<ProductQuickModalProps> = ({
       setCostPrice(
         editingProduct.costPrice !== undefined ? String(editingProduct.costPrice) : '',
       );
+      const savedOpen = getProductOpeningStock(editingProduct);
+      setOpeningStock(savedOpen !== null ? String(savedOpen) : '');
       setWarranty(editingProduct.warranty || 'بدون ضمان');
-      setNotes(
-        editingProduct.specs === 'لا توجد ملاحظات' ? '' : editingProduct.specs || '',
-      );
+      const cleanedNotes = cleanProductSpecsDisplay(editingProduct.specs);
+      setNotes(cleanedNotes === 'لا توجد ملاحظات' ? '' : cleanedNotes);
       setImageUrl(resolveProductImage(editingProduct, customCategories));
     } else {
       setName(initialName.trim());
@@ -120,6 +125,7 @@ export const ProductQuickModal: React.FC<ProductQuickModalProps> = ({
       setIsService(false);
       setPrice('');
       setCostPrice('');
+      setOpeningStock('');
       setWarranty('ضمان سنة كاملة');
       setNotes('');
       setImageUrl('');
@@ -234,13 +240,34 @@ export const ProductQuickModal: React.FC<ProductQuickModalProps> = ({
       ? Math.max(0, Math.min(50000, Number(costPrice)))
       : 0;
 
-    const preservedStock = editingProduct
-      ? isService
-        ? 0
-        : editingProduct.stockQty
-      : 0;
-    const cleanNotes =
-      notes.trim().length >= 2 ? notes.trim().slice(0, 400) : 'لا توجد ملاحظات';
+    const parsedOpen =
+      openingStock.trim() !== '' && Number.isFinite(Number(openingStock))
+        ? Math.max(-9999, Math.min(9999, Math.trunc(Number(openingStock))))
+        : null;
+
+    let finalStockQty = 0;
+    if (isService) {
+      finalStockQty = 0;
+    } else if (editingProduct) {
+      const prevOpen = getProductOpeningStock(editingProduct);
+      if (parsedOpen !== null) {
+        if (prevOpen !== null) {
+          finalStockQty = editingProduct.stockQty + (parsedOpen - prevOpen);
+        } else {
+          finalStockQty = editingProduct.stockQty + parsedOpen;
+        }
+      } else {
+        finalStockQty = editingProduct.stockQty;
+      }
+    } else {
+      finalStockQty = parsedOpen !== null ? parsedOpen : 0;
+    }
+
+    const baseNotes =
+      notes.trim().length >= 2 ? notes.trim().slice(0, 360) : 'لا توجد ملاحظات';
+    const cleanNotes = isService
+      ? baseNotes
+      : encodeOpeningStockSpecs(baseNotes, parsedOpen);
     const cleanWarranty = (warranty.trim() || 'بدون ضمان').slice(0, 80);
     const resolvedImage =
       imageUrl && isSafeCompactImageUrl(imageUrl)
@@ -254,13 +281,15 @@ export const ProductQuickModal: React.FC<ProductQuickModalProps> = ({
       category,
       price: numericPrice,
       costPrice: numericCost,
-      stockQty: preservedStock,
+      stockQty: finalStockQty,
       isService,
       status: isService
         ? 'in_stock'
-        : editingProduct
-          ? editingProduct.status
-          : 'in_stock',
+        : finalStockQty <= 0
+          ? 'out_of_stock'
+          : finalStockQty <= 3
+            ? 'low_stock'
+            : 'in_stock',
       warranty: cleanWarranty,
       specs: cleanNotes,
       imageUrl: resolvedImage,
@@ -510,24 +539,53 @@ export const ProductQuickModal: React.FC<ProductQuickModalProps> = ({
             )}
           </div>
 
-          {/* 4. Warranty Dropdown */}
-          <div>
-            <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-700">
-              <ShieldCheck className="h-3 w-3 text-violet-600" />
-              حالة الضمان
-            </label>
-            <select
-              value={warranty}
-              onChange={(e) => setWarranty(e.target.value)}
-              className="w-full h-9 rounded-lg border border-violet-200 bg-violet-50/25 px-2.5 text-xs font-semibold text-slate-900 focus:border-violet-500 focus:bg-white focus:ring-2 focus:ring-violet-500/15 focus:outline-none transition-all"
-            >
-              {hasCustomWarranty && <option value={warranty}>{warranty}</option>}
-              {WARRANTY_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
+          {/* 4. Opening Stock Balance (for goods) + Warranty Dropdown */}
+          <div className={`grid gap-2 ${!isService ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            {!isService && (
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="flex items-center gap-1 text-[11px] font-bold text-sky-900">
+                    <Package className="h-3 w-3 text-sky-600" />
+                    الرصيد الافتتاحي (كمية)
+                  </label>
+                  {editingProduct && (
+                    <span className="text-[10px] font-bold text-slate-500 tabular-nums">
+                      الحالي: {editingProduct.stockQty}
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="number"
+                  step={1}
+                  min={-9999}
+                  max={9999}
+                  dir="ltr"
+                  value={openingStock}
+                  onChange={(e) => setOpeningStock(e.target.value)}
+                  placeholder="0"
+                  className="w-full h-9 rounded-lg border border-sky-200 bg-sky-50/40 px-2.5 text-center text-xs font-extrabold text-sky-950 tabular-nums focus:border-sky-500 focus:bg-white focus:ring-2 focus:ring-sky-500/15 focus:outline-none transition-all"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 flex items-center gap-1 text-[11px] font-bold text-slate-700">
+                <ShieldCheck className="h-3 w-3 text-violet-600" />
+                حالة الضمان
+              </label>
+              <select
+                value={warranty}
+                onChange={(e) => setWarranty(e.target.value)}
+                className="w-full h-9 rounded-lg border border-violet-200 bg-violet-50/25 px-2.5 text-xs font-semibold text-slate-900 focus:border-violet-500 focus:bg-white focus:ring-2 focus:ring-violet-500/15 focus:outline-none transition-all"
+              >
+                {hasCustomWarranty && <option value={warranty}>{warranty}</option>}
+                {WARRANTY_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {/* 5. Notes */}

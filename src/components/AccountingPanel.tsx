@@ -51,6 +51,8 @@ import {
   formatShortDate,
   generateCode,
   getExpenseDetails,
+  isTreasuryOpeningRecord,
+  parseTreasuryOpeningBalances,
   TREASURY_ACCOUNT_LABELS,
   type CustomerLedger,
   type CustomerReceiptRecord,
@@ -125,6 +127,7 @@ interface AccountingPanelProps {
   onRecordReturn: (data: Omit<ReturnRecord, 'id' | 'createdAt'>) => Promise<void>;
   onDeleteReturn?: (id: string) => Promise<void>;
   onRecordTransfer: (data: Omit<TreasuryTransfer, 'id' | 'createdAt'>) => Promise<void>;
+  onSaveTreasuryOpeningBalances?: (opening: Record<TreasuryAccount, number>) => Promise<void>;
   onDeleteTransfer?: (id: string) => Promise<void>;
   onToast: (msg: string, tone?: 'success' | 'error' | 'warning' | 'info') => void;
 }
@@ -149,10 +152,11 @@ export function computeTreasuryBalances(params: {
   returnsLedger: ReturnRecord[];
   transfers: TreasuryTransfer[];
 }): Record<TreasuryAccount, number> {
+  const opening = parseTreasuryOpeningBalances(params.transfers);
   const balances: Record<TreasuryAccount, number> = {
-    cash: 0,
-    bank_muscat: 0,
-    oman_arab_bank: 0,
+    cash: opening.cash || 0,
+    bank_muscat: opening.bank_muscat || 0,
+    oman_arab_bank: opening.oman_arab_bank || 0,
   };
 
   // Paid invoices credit treasury
@@ -190,8 +194,9 @@ export function computeTreasuryBalances(params: {
     }
   });
 
-  // Inter-account transfers
+  // Inter-account transfers (skipping the special opening-balances config record)
   params.transfers.forEach((tr) => {
+    if (isTreasuryOpeningRecord(tr)) return;
     const amt = Number(tr.amount) || 0;
     balances[tr.fromAccount] -= amt;
     balances[tr.toAccount] += amt;
@@ -238,6 +243,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   onRecordReturn,
   onDeleteReturn,
   onRecordTransfer,
+  onSaveTreasuryOpeningBalances,
   onDeleteTransfer,
   onToast,
 }) => {
@@ -761,8 +767,64 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     [invoices, purchases, expenses, receipts, returnsLedger, transfers],
   );
 
-  // Compute live customer debt balances & total dealings (all cash + credit invoices)
+  // Treasury opening balances (persisted across devices via treasury_transfers config doc + localStorage)
+  const treasuryOpening = useMemo(
+    () => parseTreasuryOpeningBalances(transfers),
+    [transfers],
+  );
+  const [openCashInput, setOpenCashInput] = useState<string>(() => String(treasuryOpening.cash || 0));
+  const [openMuscatInput, setOpenMuscatInput] = useState<string>(() => String(treasuryOpening.bank_muscat || 0));
+  const [openOabInput, setOpenOabInput] = useState<string>(() => String(treasuryOpening.oman_arab_bank || 0));
+  const [savingTreasuryOpening, setSavingTreasuryOpening] = useState(false);
+
+  useEffect(() => {
+    setOpenCashInput(String(treasuryOpening.cash || 0));
+    setOpenMuscatInput(String(treasuryOpening.bank_muscat || 0));
+    setOpenOabInput(String(treasuryOpening.oman_arab_bank || 0));
+  }, [treasuryOpening.cash, treasuryOpening.bank_muscat, treasuryOpening.oman_arab_bank]);
+
+  const realTransfers = useMemo(
+    () => transfers.filter((tr) => !isTreasuryOpeningRecord(tr)),
+    [transfers],
+  );
+
+  // Compute live customer debt balances, total dealings & latest 3 dealings with smart item codes
   const customerBalances = useMemo(() => {
+    const productById = new Map<string, Product>();
+    const productByName = new Map<string, Product>();
+    products.forEach((pr) => {
+      productById.set(pr.id, pr);
+      const nk = pr.name.trim().toLowerCase();
+      if (nk && !productByName.has(nk)) productByName.set(nk, pr);
+    });
+
+    const getTsMs = (ts?: { toMillis?: () => number; seconds?: number } | Date | null): number => {
+      if (!ts) return 0;
+      if (ts instanceof Date) return ts.getTime();
+      if (typeof ts.toMillis === 'function') return ts.toMillis();
+      if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+      return 0;
+    };
+
+    type CustomerRecentDealing = {
+      id: string;
+      kind: 'invoice_cash' | 'invoice_credit' | 'receipt' | 'return';
+      docCode: string;
+      dateMs: number;
+      dateLabel: string;
+      amount: number;
+      summary: string;
+      items: {
+        code: string;
+        name: string;
+        qty: number;
+        unitCost: number;
+        total: number;
+        stockQty?: number;
+        sellPrice?: number;
+      }[];
+    };
+
     const entries = customersLedger.map((c) => ({
       ledger: c,
       phoneKey: (c.phone || '').replace(/\D/g, ''),
@@ -773,6 +835,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       paidReceipts: 0,
       receiptCount: 0,
       netDebt: Number(c.openingBalance) || 0,
+      allDealings: [] as CustomerRecentDealing[],
     }));
 
     const byId = new Map<string, (typeof entries)[number]>();
@@ -804,31 +867,102 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       const amt = Number(inv.totalAmount) || 0;
       entry.totalDealings += amt;
       entry.invoicesCount += 1;
-      if (inv.status === 'issued') {
+      const isCredit = inv.status === 'issued';
+      if (isCredit) {
         entry.invoiced += amt;
         entry.netDebt += amt;
       }
+      entry.allDealings.push({
+        id: `inv-${inv.id}`,
+        kind: isCredit ? 'invoice_credit' : 'invoice_cash',
+        docCode: inv.invoiceCode,
+        dateMs: getTsMs(inv.createdAt),
+        dateLabel: formatShortDate(inv.createdAt),
+        amount: amt,
+        summary: isCredit ? 'آجل' : 'نقدي',
+        items: (inv.items || []).map((it) => {
+          const matchedProd =
+            (it.productId ? productById.get(it.productId) : undefined) ||
+            productByName.get(it.description.trim().toLowerCase());
+          return {
+            code: generateSmartProductCode(it.description, matchedProd?.brand),
+            name: it.description,
+            qty: Number(it.qty) || 0,
+            unitCost: Number(it.unitPrice) || 0,
+            total: Number(((Number(it.qty) || 0) * (Number(it.unitPrice) || 0)).toFixed(3)),
+            stockQty: matchedProd?.stockQty,
+            sellPrice: matchedProd?.price,
+          };
+        }),
+      });
     });
 
     receipts.forEach((r) => {
       const entry = matchEntry(r.customerId, r.customerPhone, r.customerName);
       if (entry) {
-        entry.paidReceipts += Number(r.amount) || 0;
+        const amt = Number(r.amount) || 0;
+        entry.paidReceipts += amt;
         entry.receiptCount += 1;
-        entry.netDebt -= Number(r.amount) || 0;
+        entry.netDebt -= amt;
+        entry.allDealings.push({
+          id: `rec-${r.id}`,
+          kind: 'receipt',
+          docCode: r.receiptCode,
+          dateMs: getTsMs(r.createdAt),
+          dateLabel: formatShortDate(r.createdAt),
+          amount: amt,
+          summary: `قبض (${TREASURY_ACCOUNT_LABELS[r.paymentAccount || 'cash']?.ar || 'نقدي'})`,
+          items: [],
+        });
       }
     });
 
-    return entries.map(({ ledger, invoiced, totalDealings, invoicesCount, paidReceipts, receiptCount, netDebt }) => ({
-      ledger,
-      invoiced,
-      totalDealings: Number(totalDealings.toFixed(3)),
-      invoicesCount,
-      paidReceipts,
-      receiptCount,
-      netDebt: Number(netDebt.toFixed(3)),
-    }));
-  }, [customersLedger, invoices, receipts]);
+    returnsLedger
+      .filter((ret) => ret.returnType === 'sales')
+      .forEach((ret) => {
+        const entry = matchEntry(undefined, ret.partyPhone, ret.partyName);
+        if (!entry) return;
+        const matchedProd =
+          (ret.productId ? productById.get(ret.productId) : undefined) ||
+          productByName.get(ret.itemName.trim().toLowerCase());
+        entry.allDealings.push({
+          id: `ret-${ret.id}`,
+          kind: 'return',
+          docCode: ret.returnCode,
+          dateMs: getTsMs(ret.createdAt),
+          dateLabel: formatShortDate(ret.createdAt),
+          amount: Number(ret.totalAmount) || 0,
+          summary: 'مرتجع بيع',
+          items: [
+            {
+              code: generateSmartProductCode(ret.itemName, matchedProd?.brand),
+              name: ret.itemName,
+              qty: Number(ret.qty) || 0,
+              unitCost: Number(ret.unitPrice) || 0,
+              total: Number(ret.totalAmount) || 0,
+              stockQty: matchedProd?.stockQty,
+              sellPrice: matchedProd?.price,
+            },
+          ],
+        });
+      });
+
+    return entries.map(
+      ({ ledger, invoiced, totalDealings, invoicesCount, paidReceipts, receiptCount, netDebt, allDealings }) => {
+        allDealings.sort((a, b) => b.dateMs - a.dateMs);
+        return {
+          ledger,
+          invoiced,
+          totalDealings: Number(totalDealings.toFixed(3)),
+          invoicesCount,
+          paidReceipts,
+          receiptCount,
+          netDebt: Number(netDebt.toFixed(3)),
+          recentDealings: allDealings.slice(0, 3),
+        };
+      },
+    );
+  }, [customersLedger, invoices, receipts, returnsLedger, products]);
 
   // Dual-party index (customers who are also suppliers — shows what they owe us & what we owe them + net offset)
   const dualPartyIndex = useMemo(
@@ -1755,7 +1889,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
             <div className="rounded-xl bg-gradient-to-br from-emerald-600 to-emerald-800 text-white px-3.5 py-2.5 shadow-sm flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[11px] sm:text-xs text-emerald-100 font-semibold">الخزينة (كاش)</div>
-                <div className="text-[10px] text-emerald-200/90">الصندوق النقدي</div>
+                <div className="text-[10px] text-emerald-200/90 tabular-nums">
+                  افتتاحي: {formatOMR(treasuryOpening.cash)}
+                </div>
               </div>
               <span className="text-sm sm:text-base font-extrabold tabular-nums whitespace-nowrap">
                 {formatOMR(balances.cash)}
@@ -1764,7 +1900,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
             <div className="rounded-xl bg-gradient-to-br from-rose-700 to-red-900 text-white px-3.5 py-2.5 shadow-sm flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[11px] sm:text-xs text-rose-100 font-semibold">بنك مسقط</div>
-                <div className="text-[10px] text-rose-200/90">حساب بنكي</div>
+                <div className="text-[10px] text-rose-200/90 tabular-nums">
+                  افتتاحي: {formatOMR(treasuryOpening.bank_muscat)}
+                </div>
               </div>
               <span className="text-sm sm:text-base font-extrabold tabular-nums whitespace-nowrap">
                 {formatOMR(balances.bank_muscat)}
@@ -1773,7 +1911,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
             <div className="rounded-xl bg-gradient-to-br from-sky-700 to-indigo-900 text-white px-3.5 py-2.5 shadow-sm flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[11px] sm:text-xs text-sky-100 font-semibold">بنك عمان العربي</div>
-                <div className="text-[10px] text-sky-200/90">حساب بنكي</div>
+                <div className="text-[10px] text-sky-200/90 tabular-nums">
+                  افتتاحي: {formatOMR(treasuryOpening.oman_arab_bank)}
+                </div>
               </div>
               <span className="text-sm sm:text-base font-extrabold tabular-nums whitespace-nowrap">
                 {formatOMR(balances.oman_arab_bank)}
@@ -1782,7 +1922,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
             <div className="rounded-xl bg-gradient-to-br from-slate-800 to-slate-950 text-white px-3.5 py-2.5 shadow-sm flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[11px] sm:text-xs text-slate-300 font-semibold">إجمالي الأرصدة</div>
-                <div className="text-[10px] text-slate-400">كل الخزائن والبنوك</div>
+                <div className="text-[10px] text-slate-400 tabular-nums">
+                  افتتاحي: {formatOMR(treasuryOpening.cash + treasuryOpening.bank_muscat + treasuryOpening.oman_arab_bank)}
+                </div>
               </div>
               <span className="text-sm sm:text-base font-extrabold text-amber-300 tabular-nums whitespace-nowrap">
                 {formatOMR(balances.cash + balances.bank_muscat + balances.oman_arab_bank)}
@@ -1794,6 +1936,83 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       {/* 1. TREASURY & BANKS TAB */}
       {subTab === 'treasury' && canManageAccounting && (
         <div className="space-y-3">
+          {/* Opening Balances Setup per Treasury / Bank */}
+          {onSaveTreasuryOpeningBalances && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingTreasuryOpening(true);
+                try {
+                  await onSaveTreasuryOpeningBalances({
+                    cash: Number(openCashInput) || 0,
+                    bank_muscat: Number(openMuscatInput) || 0,
+                    oman_arab_bank: Number(openOabInput) || 0,
+                  });
+                } finally {
+                  setSavingTreasuryOpening(false);
+                }
+              }}
+              className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs sm:text-sm font-extrabold text-emerald-950 flex items-center gap-2">
+                  <Wallet className="h-4 w-4 text-emerald-700" />
+                  الأرصدة الافتتاحية للخزائن والبنوك (ر.ع.)
+                </h4>
+                <span className="text-[11px] text-slate-500">
+                  تُضاف تلقائياً إلى صافي حركة كل خزينة وحساب بنكي
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-emerald-900">
+                    افتتاحي الخزينة (كاش)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    dir="ltr"
+                    value={openCashInput}
+                    onChange={(e) => setOpenCashInput(e.target.value)}
+                    className="w-full rounded-xl border border-emerald-300 bg-white px-3 py-2 text-center text-xs font-extrabold text-slate-900 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-rose-900">
+                    افتتاحي بنك مسقط
+                  </label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    dir="ltr"
+                    value={openMuscatInput}
+                    onChange={(e) => setOpenMuscatInput(e.target.value)}
+                    className="w-full rounded-xl border border-rose-300 bg-white px-3 py-2 text-center text-xs font-extrabold text-slate-900 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-sky-900">
+                    افتتاحي بنك عمان العربي
+                  </label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    dir="ltr"
+                    value={openOabInput}
+                    onChange={(e) => setOpenOabInput(e.target.value)}
+                    className="w-full rounded-xl border border-sky-300 bg-white px-3 py-2 text-center text-xs font-extrabold text-slate-900 tabular-nums"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingTreasuryOpening}
+                  className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  {savingTreasuryOpening ? 'جاري الحفظ...' : 'حفظ الأرصدة الافتتاحية'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {/* Transfer between Cash & Banks */}
           <form
@@ -1881,11 +2100,11 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
           {/* Transfers History */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2">
             <h4 className="text-sm font-bold text-slate-900">سجل الترحيلات بين الحسابات</h4>
-            {transfers.length === 0 ? (
+            {realTransfers.length === 0 ? (
               <p className="text-xs text-slate-500 py-4 text-center">لا توجد ترحيلات مسجلة بعد.</p>
             ) : (
               <div className="divide-y divide-slate-100">
-                {transfers.map((tr) => (
+                {realTransfers.map((tr) => (
                   <div key={tr.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div>
                       <p className="font-bold text-slate-900">
@@ -2479,6 +2698,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                     {formatOMR(Math.abs(netPayable))}
                                   </span>
                                 </span>
+                                <div className="mt-0.5 text-[9.5px] font-semibold text-slate-400 tabular-nums">
+                                  افتتاحي: {formatOMR(Number(supplier.openingBalance) || 0)}
+                                </div>
                                 {(() => {
                                   const dm = dualPartyIndex.bySupplierId.get(supplier.id);
                                   if (!dm) return null;
@@ -4222,15 +4444,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                               }}
                             />
                           </th>
-                          <th className="py-2 px-2 text-start max-w-[260px]">اسم العميل</th>
+                          <th className="py-2 px-2 text-start max-w-[230px]">اسم العميل</th>
                           <th className="py-2 px-2.5 text-end whitespace-nowrap w-40">الرصيد والحالة</th>
-                          <th className="py-2 px-2 text-start whitespace-nowrap w-28">الهاتف</th>
-                          <th className="hidden sm:table-cell py-2 px-2 text-start">الشركة / VAT</th>
+                          <th className="py-2 px-2 text-start">آخر 3 فواتير / تعاملات ورموز الأصناف</th>
                           <th className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap">إجمالي تعاملاته</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {pagedCustomers.map(({ ledger, totalDealings, invoicesCount, netDebt }, cIdx) => {
+                        {pagedCustomers.map(({ ledger, totalDealings, invoicesCount, netDebt, recentDealings }, cIdx) => {
                           const statusLabel = netDebt > 0 ? 'مدين' : netDebt < 0 ? 'دائن' : 'متزن';
                           const statusCls =
                             netDebt > 0
@@ -4306,6 +4527,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                     {formatOMR(Math.abs(netDebt))}
                                   </span>
                                 </span>
+                                <div className="mt-0.5 text-[9.5px] font-semibold text-slate-400 tabular-nums">
+                                  افتتاحي: {formatOMR(Number(ledger.openingBalance) || 0)}
+                                </div>
                                 {dualMatch && (() => {
                                   const desc = describeDualNetCombined(dualMatch.netCombined);
                                   return (
@@ -4326,18 +4550,92 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                   );
                                 })()}
                               </td>
-                              <td dir="ltr" className="py-1.5 px-2 text-[11px] font-mono text-slate-600 whitespace-nowrap text-right">
-                                {ledger.phone || '—'}
-                              </td>
-                              <td className="hidden sm:table-cell py-1.5 px-2 text-slate-600 truncate max-w-[200px]">
-                                {ledger.company || '—'}
-                                {ledger.taxNumber && (
-                                  <span
-                                    dir="ltr"
-                                    className="mr-1.5 inline-block rounded bg-slate-100 border border-slate-200 px-1 py-0.5 text-[10px] font-mono font-semibold text-slate-700"
-                                  >
-                                    VAT: {ledger.taxNumber}
-                                  </span>
+                              <td className="py-1.5 px-2 text-[11px] min-w-[250px]" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+                                {recentDealings.length === 0 ? (
+                                  <span className="text-slate-400 text-[10.5px]">لا توجد تعاملات مسجلة بعد</span>
+                                ) : (
+                                  <div className="space-y-1">
+                                    {recentDealings.map((dl) => {
+                                      const tagCls =
+                                        dl.kind === 'invoice_credit'
+                                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                          : dl.kind === 'invoice_cash'
+                                            ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                            : dl.kind === 'receipt'
+                                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                              : 'bg-amber-50 text-amber-800 border-amber-200';
+                                      return (
+                                        <div key={dl.id} className="flex flex-wrap items-center gap-1 leading-tight">
+                                          <span className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${tagCls}`}>
+                                            {dl.docCode}
+                                          </span>
+                                          <span className="font-extrabold text-slate-800 tabular-nums text-[10.5px]">
+                                            {formatOMR(dl.amount)}
+                                          </span>
+                                          <span className="text-[10px] text-slate-500">
+                                            ({dl.summary} · {dl.dateLabel})
+                                          </span>
+                                          {dl.items.length > 0 && (
+                                            <span className="inline-flex flex-wrap items-center gap-1">
+                                              {dl.items.slice(0, 5).map((it, iIdx) => (
+                                                <button
+                                                  key={`${dl.id}-${iIdx}`}
+                                                  type="button"
+                                                  onMouseEnter={(e) => {
+                                                    const r = e.currentTarget.getBoundingClientRect();
+                                                    setHoveredCodeTip({
+                                                      code: it.code,
+                                                      name: it.name,
+                                                      qty: it.qty,
+                                                      unitCost: it.unitCost,
+                                                      total: it.total,
+                                                      docCode: dl.docCode,
+                                                      dateLabel: dl.dateLabel,
+                                                      stockQty: it.stockQty,
+                                                      sellPrice: it.sellPrice,
+                                                      x: Math.min(window.innerWidth - 270, Math.max(12, r.left)),
+                                                      y: r.top,
+                                                    });
+                                                  }}
+                                                  onMouseLeave={() => setHoveredCodeTip(null)}
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    const r = e.currentTarget.getBoundingClientRect();
+                                                    setHoveredCodeTip((prev) =>
+                                                      prev && prev.code === it.code && prev.docCode === dl.docCode
+                                                        ? null
+                                                        : {
+                                                            code: it.code,
+                                                            name: it.name,
+                                                            qty: it.qty,
+                                                            unitCost: it.unitCost,
+                                                            total: it.total,
+                                                            docCode: dl.docCode,
+                                                            dateLabel: dl.dateLabel,
+                                                            stockQty: it.stockQty,
+                                                            sellPrice: it.sellPrice,
+                                                            x: Math.min(window.innerWidth - 270, Math.max(12, r.left)),
+                                                            y: r.top,
+                                                          },
+                                                    );
+                                                  }}
+                                                  title={`${it.name} — الكمية: ${it.qty} × ${formatOMR(it.unitCost)} = ${formatOMR(it.total)}`}
+                                                  className="inline-flex items-center rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-sky-800 underline decoration-dotted hover:bg-sky-600 hover:text-white hover:border-sky-600 transition-colors cursor-help"
+                                                >
+                                                  {it.code}
+                                                </button>
+                                              ))}
+                                              {dl.items.length > 5 && (
+                                                <span className="text-[9.5px] font-bold text-slate-400">
+                                                  +{dl.items.length - 5}
+                                                </span>
+                                              )}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
                                 )}
                               </td>
                               <td className="hidden md:table-cell py-1.5 px-2 text-end text-[11px] tabular-nums whitespace-nowrap">

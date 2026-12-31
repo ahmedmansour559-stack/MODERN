@@ -34,6 +34,7 @@ import {
 } from '../lib/excelUtils';
 import { smartMatch } from '../lib/smartSearch';
 import { scrollActiveRowIntoView, useViewportPageSize } from '../lib/useViewportPageSize';
+import { buildDualPartyIndex, describeDualNetCombined } from '../lib/dualPartyUtils';
 import {
   ExcelImportModal,
   type BulkImportProgressCb,
@@ -258,6 +259,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     isOwner ||
     (granularPermissions?.suppliers_new ?? granularPermissions?.acc_suppliers_new) !== false;
   const allowSummaries = (canViewTotals ?? isOwner) && showSummaries;
+  const allowTreasuryBalances = Boolean(canViewTotals ?? isOwner);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [selectedCustomerIds, setSelectedCustomerIds] = useState<Set<string>>(() => new Set());
   const [selectedSupplierIds, setSelectedSupplierIds] = useState<Set<string>>(() => new Set());
@@ -497,13 +499,13 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const [supSearch, setSupSearch] = useState('');
   const [supSortBy, setSupSortBy] = useState<'name' | 'amount' | 'status'>('amount');
   const [supSortDir, setSupSortDir] = useState<'asc' | 'desc'>('desc');
-  const [supStatusFilter, setSupStatusFilter] = useState<'all' | 'credit' | 'debit' | 'zero'>('all');
+  const [supStatusFilter, setSupStatusFilter] = useState<'all' | 'credit' | 'debit' | 'zero' | 'dual'>('all');
   const [supPage, setSupPage] = useState(1);
 
   const [custSearch, setCustSearch] = useState('');
   const [custSortBy, setCustSortBy] = useState<'name' | 'amount' | 'status'>('amount');
   const [custSortDir, setCustSortDir] = useState<'asc' | 'desc'>('desc');
-  const [custStatusFilter, setCustStatusFilter] = useState<'all' | 'debit' | 'credit' | 'zero'>('all');
+  const [custStatusFilter, setCustStatusFilter] = useState<'all' | 'debit' | 'credit' | 'zero' | 'dual'>('all');
   const [custPage, setCustPage] = useState(1);
 
   const [recSortBy, setRecSortBy] = useState<'date' | 'name' | 'amount'>('date');
@@ -746,13 +748,15 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     [invoices, purchases, expenses, receipts, returnsLedger, transfers],
   );
 
-  // Compute live customer debt balances (match receipts by customerId first, then phone, then name)
+  // Compute live customer debt balances & total dealings (all cash + credit invoices)
   const customerBalances = useMemo(() => {
     const entries = customersLedger.map((c) => ({
       ledger: c,
       phoneKey: (c.phone || '').replace(/\D/g, ''),
       nameKey: c.name.trim().toLowerCase(),
       invoiced: 0,
+      totalDealings: 0,
+      invoicesCount: 0,
       paidReceipts: 0,
       receiptCount: 0,
       netDebt: Number(c.openingBalance) || 0,
@@ -781,12 +785,15 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     };
 
     invoices.forEach((inv) => {
+      if (inv.status === 'draft') return;
+      const entry = matchEntry(undefined, inv.customerPhone, inv.customerName);
+      if (!entry) return;
+      const amt = Number(inv.totalAmount) || 0;
+      entry.totalDealings += amt;
+      entry.invoicesCount += 1;
       if (inv.status === 'issued') {
-        const entry = matchEntry(undefined, inv.customerPhone, inv.customerName);
-        if (entry) {
-          entry.invoiced += Number(inv.totalAmount) || 0;
-          entry.netDebt += Number(inv.totalAmount) || 0;
-        }
+        entry.invoiced += amt;
+        entry.netDebt += amt;
       }
     });
 
@@ -799,14 +806,30 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       }
     });
 
-    return entries.map(({ ledger, invoiced, paidReceipts, receiptCount, netDebt }) => ({
+    return entries.map(({ ledger, invoiced, totalDealings, invoicesCount, paidReceipts, receiptCount, netDebt }) => ({
       ledger,
       invoiced,
+      totalDealings: Number(totalDealings.toFixed(3)),
+      invoicesCount,
       paidReceipts,
       receiptCount,
       netDebt: Number(netDebt.toFixed(3)),
     }));
   }, [customersLedger, invoices, receipts]);
+
+  // Dual-party index (customers who are also suppliers — shows what they owe us & what we owe them + net offset)
+  const dualPartyIndex = useMemo(
+    () =>
+      buildDualPartyIndex({
+        customersLedger,
+        suppliers,
+        invoices,
+        receipts,
+        purchases,
+        expenses,
+      }),
+    [customersLedger, suppliers, invoices, receipts, purchases, expenses],
+  );
 
   const selectedRecCustomerBalance = useMemo(() => {
     if (!recCustomerId && !recCustomerName.trim()) return null;
@@ -1056,6 +1079,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
 
   const sortedSuppliers = useMemo(() => {
     const filtered = supplierBalances.filter(({ supplier, netPayable }) => {
+      if (supStatusFilter === 'dual' && !dualPartyIndex.bySupplierId.has(supplier.id)) return false;
       if (supStatusFilter === 'credit' && !(netPayable > 0)) return false;
       if (supStatusFilter === 'debit' && !(netPayable < 0)) return false;
       if (supStatusFilter === 'zero' && netPayable !== 0) return false;
@@ -1082,7 +1106,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       if (rankA !== rankB) return (rankA - rankB) * dir;
       return (Math.abs(b.netPayable) - Math.abs(a.netPayable)) * dir;
     });
-  }, [supplierBalances, supSearch, supStatusFilter, supSortBy, supSortDir]);
+  }, [supplierBalances, supSearch, supStatusFilter, supSortBy, supSortDir, dualPartyIndex]);
 
   const supTotalPages = Math.max(1, Math.ceil(sortedSuppliers.length / PAGE_SIZE));
   const safeSupPage = Math.min(supPage, supTotalPages);
@@ -1093,6 +1117,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
 
   const sortedCustomers = useMemo(() => {
     const filtered = customerBalances.filter(({ ledger, netDebt }) => {
+      if (custStatusFilter === 'dual' && !dualPartyIndex.byCustomerId.has(ledger.id)) return false;
       if (custStatusFilter === 'debit' && !(netDebt > 0)) return false;
       if (custStatusFilter === 'credit' && !(netDebt < 0)) return false;
       if (custStatusFilter === 'zero' && netDebt !== 0) return false;
@@ -1120,7 +1145,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       if (rankA !== rankB) return (rankA - rankB) * dir;
       return (Math.abs(b.netDebt) - Math.abs(a.netDebt)) * dir;
     });
-  }, [customerBalances, custSearch, custStatusFilter, custSortBy, custSortDir]);
+  }, [customerBalances, custSearch, custStatusFilter, custSortBy, custSortDir, dualPartyIndex]);
 
   const custTotalPages = Math.max(1, Math.ceil(sortedCustomers.length / PAGE_SIZE));
   const safeCustPage = Math.min(custPage, custTotalPages);
@@ -1592,32 +1617,44 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
         </div>
       )}
 
-      {/* LIVE TREASURY BALANCES BAR AT TOP (always visible in Treasury, Payment Vouchers & Receipt Vouchers so changes appear immediately on the same screen) */}
+      {/* LIVE TREASURY BALANCES BAR AT TOP (always visible in Treasury & Transfers, Payment Vouchers & Receipt Vouchers so live balances appear immediately on the same screen) */}
       {(subTab === 'treasury' || subTab === 'expenses' || subTab === 'receipts') &&
         canManageAccounting &&
-        allowSummaries && (
+        allowTreasuryBalances && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sticky top-0 z-10 bg-slate-50/95 backdrop-blur-xs py-1">
-            <div className="rounded-xl bg-gradient-to-br from-emerald-600 to-emerald-800 text-white px-3.5 py-2 shadow-sm flex items-center justify-between gap-2">
-              <span className="text-[11px] sm:text-xs text-emerald-100 font-semibold">الخزينة (كاش)</span>
-              <span className="text-sm sm:text-base font-extrabold tabular-nums">
+            <div className="rounded-xl bg-gradient-to-br from-emerald-600 to-emerald-800 text-white px-3.5 py-2.5 shadow-sm flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] sm:text-xs text-emerald-100 font-semibold">الخزينة (كاش)</div>
+                <div className="text-[10px] text-emerald-200/90">الصندوق النقدي</div>
+              </div>
+              <span className="text-sm sm:text-base font-extrabold tabular-nums whitespace-nowrap">
                 {formatOMR(balances.cash)}
               </span>
             </div>
-            <div className="rounded-xl bg-gradient-to-br from-rose-700 to-red-900 text-white px-3.5 py-2 shadow-sm flex items-center justify-between gap-2">
-              <span className="text-[11px] sm:text-xs text-rose-100 font-semibold">بنك مسقط</span>
-              <span className="text-sm sm:text-base font-extrabold tabular-nums">
+            <div className="rounded-xl bg-gradient-to-br from-rose-700 to-red-900 text-white px-3.5 py-2.5 shadow-sm flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] sm:text-xs text-rose-100 font-semibold">بنك مسقط</div>
+                <div className="text-[10px] text-rose-200/90">حساب بنكي</div>
+              </div>
+              <span className="text-sm sm:text-base font-extrabold tabular-nums whitespace-nowrap">
                 {formatOMR(balances.bank_muscat)}
               </span>
             </div>
-            <div className="rounded-xl bg-gradient-to-br from-sky-700 to-indigo-900 text-white px-3.5 py-2 shadow-sm flex items-center justify-between gap-2">
-              <span className="text-[11px] sm:text-xs text-sky-100 font-semibold">بنك عمان العربي</span>
-              <span className="text-sm sm:text-base font-extrabold tabular-nums">
+            <div className="rounded-xl bg-gradient-to-br from-sky-700 to-indigo-900 text-white px-3.5 py-2.5 shadow-sm flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] sm:text-xs text-sky-100 font-semibold">بنك عمان العربي</div>
+                <div className="text-[10px] text-sky-200/90">حساب بنكي</div>
+              </div>
+              <span className="text-sm sm:text-base font-extrabold tabular-nums whitespace-nowrap">
                 {formatOMR(balances.oman_arab_bank)}
               </span>
             </div>
-            <div className="rounded-xl bg-gradient-to-br from-slate-800 to-slate-950 text-white px-3.5 py-2 shadow-sm flex items-center justify-between gap-2">
-              <span className="text-[11px] sm:text-xs text-slate-300 font-semibold">إجمالي الأرصدة</span>
-              <span className="text-sm sm:text-base font-extrabold text-amber-300 tabular-nums">
+            <div className="rounded-xl bg-gradient-to-br from-slate-800 to-slate-950 text-white px-3.5 py-2.5 shadow-sm flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] sm:text-xs text-slate-300 font-semibold">إجمالي الأرصدة</div>
+                <div className="text-[10px] text-slate-400">كل الخزائن والبنوك</div>
+              </div>
+              <span className="text-sm sm:text-base font-extrabold text-amber-300 tabular-nums whitespace-nowrap">
                 {formatOMR(balances.cash + balances.bank_muscat + balances.oman_arab_bank)}
               </span>
             </div>
@@ -1668,6 +1705,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
                   <option key={acc} value={acc}>
                     من: {TREASURY_ACCOUNT_LABELS[acc].ar}
+                    {allowTreasuryBalances ? ` (${formatOMR(balances[acc])})` : ''}
                   </option>
                 ))}
               </select>
@@ -1679,6 +1717,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
                   <option key={acc} value={acc}>
                     إلى: {TREASURY_ACCOUNT_LABELS[acc].ar}
+                    {allowTreasuryBalances ? ` (${formatOMR(balances[acc])})` : ''}
                   </option>
                 ))}
               </select>
@@ -2085,7 +2124,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 <select
                   value={supStatusFilter}
                   onChange={(e) => {
-                    setSupStatusFilter(e.target.value as 'all' | 'credit' | 'debit' | 'zero');
+                    setSupStatusFilter(e.target.value as 'all' | 'credit' | 'debit' | 'zero' | 'dual');
                     setSupPage(1);
                   }}
                   className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
@@ -2094,6 +2133,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   <option value="credit">دائن (له)</option>
                   <option value="debit">مدين (لنا)</option>
                   <option value="zero">متزن</option>
+                  {dualPartyIndex.dualParties.length > 0 && (
+                    <option value="dual">مورد وعميل ({dualPartyIndex.dualParties.length})</option>
+                  )}
                 </select>
               </div>
             </div>
@@ -2277,8 +2319,19 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                   }
                                 />
                               </td>
-                              <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[260px] truncate">
-                                {supplier.name}
+                              <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[260px]">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="truncate">{supplier.name}</span>
+                                  {dualPartyIndex.bySupplierId.has(supplier.id) && (
+                                    <span
+                                      title="هذا المورد مسجل أيضاً كعميل — انظر المقاصة في عمود الرصيد"
+                                      className="shrink-0 inline-flex items-center gap-0.5 rounded bg-indigo-100 border border-indigo-200 px-1.5 py-0.5 text-[9.5px] font-extrabold text-indigo-800"
+                                    >
+                                      <ArrowLeftRight className="h-2.5 w-2.5" />
+                                      مورد وعميل
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="py-1.5 px-2.5 text-end whitespace-nowrap">
                                 <span className="inline-flex items-center gap-1.5">
@@ -2297,6 +2350,27 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                     {formatOMR(Math.abs(netPayable))}
                                   </span>
                                 </span>
+                                {(() => {
+                                  const dm = dualPartyIndex.bySupplierId.get(supplier.id);
+                                  if (!dm) return null;
+                                  const desc = describeDualNetCombined(dm.netCombined);
+                                  return (
+                                    <div className="mt-0.5 text-[10px] font-bold text-indigo-800 tabular-nums">
+                                      عليه كعميل: {formatOMR(dm.customerNetDebt)} ·{' '}
+                                      <span
+                                        className={
+                                          desc.tone === 'payable'
+                                            ? 'text-rose-700'
+                                            : desc.tone === 'receivable'
+                                              ? 'text-emerald-700'
+                                              : 'text-slate-600'
+                                        }
+                                      >
+                                        {desc.shortLabel}: {formatOMR(Math.abs(dm.netCombined))}
+                                      </span>
+                                    </div>
+                                  );
+                                })()}
                               </td>
                               <td dir="ltr" className="py-1.5 px-2 text-[11px] font-mono text-slate-600 whitespace-nowrap text-right">
                                 {supplier.phone || '—'}
@@ -3775,7 +3849,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 <select
                   value={custStatusFilter}
                   onChange={(e) => {
-                    setCustStatusFilter(e.target.value as 'all' | 'debit' | 'credit' | 'zero');
+                    setCustStatusFilter(e.target.value as 'all' | 'debit' | 'credit' | 'zero' | 'dual');
                     setCustPage(1);
                   }}
                   className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
@@ -3784,6 +3858,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   <option value="debit">مدين (عليه)</option>
                   <option value="credit">دائن (له)</option>
                   <option value="zero">متزن</option>
+                  {dualPartyIndex.dualParties.length > 0 && (
+                    <option value="dual">عميل ومورد ({dualPartyIndex.dualParties.length})</option>
+                  )}
                 </select>
               </div>
             </div>
@@ -3931,14 +4008,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                             />
                           </th>
                           <th className="py-2 px-2 text-start max-w-[260px]">اسم العميل</th>
-                          <th className="py-2 px-2.5 text-end whitespace-nowrap w-36">الرصيد والحالة</th>
+                          <th className="py-2 px-2.5 text-end whitespace-nowrap w-40">الرصيد والحالة</th>
                           <th className="py-2 px-2 text-start whitespace-nowrap w-28">الهاتف</th>
                           <th className="hidden sm:table-cell py-2 px-2 text-start">الشركة / VAT</th>
-                          <th className="hidden lg:table-cell py-2 px-2 text-end whitespace-nowrap">آجل / مقبوضات</th>
+                          <th className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap">إجمالي تعاملاته</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {pagedCustomers.map(({ ledger, invoiced, paidReceipts, receiptCount, netDebt }, cIdx) => {
+                        {pagedCustomers.map(({ ledger, totalDealings, invoicesCount, netDebt }, cIdx) => {
                           const statusLabel = netDebt > 0 ? 'مدين' : netDebt < 0 ? 'دائن' : 'متزن';
                           const statusCls =
                             netDebt > 0
@@ -3948,6 +4025,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                 : 'bg-slate-100 text-slate-600 border-slate-200';
                           const isChecked = selectedCustomerIds.has(ledger.id);
                           const isRowActive = cIdx === activeCustomerRowIdx;
+                          const dualMatch = dualPartyIndex.byCustomerId.get(ledger.id);
                           return (
                             <tr
                               key={ledger.id}
@@ -3982,8 +4060,19 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                   }
                                 />
                               </td>
-                              <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[260px] truncate">
-                                {ledger.name}
+                              <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[260px]">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="truncate">{ledger.name}</span>
+                                  {dualMatch && (
+                                    <span
+                                      title="هذا العميل مسجل أيضاً كمورد — انظر المقاصة في عمود الرصيد"
+                                      className="shrink-0 inline-flex items-center gap-0.5 rounded bg-indigo-100 border border-indigo-200 px-1.5 py-0.5 text-[9.5px] font-extrabold text-indigo-800"
+                                    >
+                                      <ArrowLeftRight className="h-2.5 w-2.5" />
+                                      عميل ومورد
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="py-1.5 px-2.5 text-end whitespace-nowrap">
                                 <span className="inline-flex items-center gap-1.5">
@@ -4002,6 +4091,25 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                     {formatOMR(Math.abs(netDebt))}
                                   </span>
                                 </span>
+                                {dualMatch && (() => {
+                                  const desc = describeDualNetCombined(dualMatch.netCombined);
+                                  return (
+                                    <div className="mt-0.5 text-[10px] font-bold text-indigo-800 tabular-nums">
+                                      له كمورد: {formatOMR(dualMatch.supplierNetPayable)} ·{' '}
+                                      <span
+                                        className={
+                                          desc.tone === 'payable'
+                                            ? 'text-rose-700'
+                                            : desc.tone === 'receivable'
+                                              ? 'text-emerald-700'
+                                              : 'text-slate-600'
+                                        }
+                                      >
+                                        {desc.shortLabel}: {formatOMR(Math.abs(dualMatch.netCombined))}
+                                      </span>
+                                    </div>
+                                  );
+                                })()}
                               </td>
                               <td dir="ltr" className="py-1.5 px-2 text-[11px] font-mono text-slate-600 whitespace-nowrap text-right">
                                 {ledger.phone || '—'}
@@ -4017,11 +4125,13 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                   </span>
                                 )}
                               </td>
-                              <td className="hidden lg:table-cell py-1.5 px-2 text-end text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
-                                آجل: {formatOMR(invoiced)} · قبض: {formatOMR(paidReceipts)}
-                                {receiptCount > 0 && (
-                                  <span className="mr-1.5 inline-flex items-center rounded bg-teal-50 border border-teal-200 px-1 py-0.5 text-[10px] font-bold text-teal-800">
-                                    {receiptCount} سند
+                              <td className="hidden md:table-cell py-1.5 px-2 text-end text-[11px] tabular-nums whitespace-nowrap">
+                                <span className="font-extrabold text-sky-900">
+                                  {formatOMR(totalDealings)}
+                                </span>
+                                {invoicesCount > 0 && (
+                                  <span className="mr-1.5 inline-flex items-center rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                                    {invoicesCount} فاتورة
                                   </span>
                                 )}
                               </td>

@@ -39,6 +39,8 @@ import {
   ServiceItemsCatalogBox,
 } from './SmartCategoryAndItemReports';
 import { CustomerStatementReport } from './CustomerStatementReport';
+import { SupplierStatementReport } from './SupplierStatementReport';
+import { buildDualPartyIndex, describeDualNetCombined } from '../lib/dualPartyUtils';
 import {
   buildPeriodWindow,
   formatMonthLabel,
@@ -97,6 +99,7 @@ interface OwnerReportsPanelProps {
 type ReportTab =
   | 'overview'
   | 'customer_statement'
+  | 'supplier_statement'
   | 'categories'
   | 'item_movement'
   | 'services'
@@ -178,6 +181,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
 
   const [subTab, setSubTab] = useState<ReportTab>('overview');
   const [statementCustomerKey, setStatementCustomerKey] = useState<string>('');
+  const [statementSupplierKey, setStatementSupplierKey] = useState<string>('');
   const openCustomerStatement = (customerKey: string) => {
     setStatementCustomerKey(customerKey);
     setSubTab('customer_statement');
@@ -185,6 +189,27 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
       reportsRootRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     });
   };
+  const openSupplierStatement = (supplierKey: string) => {
+    setStatementSupplierKey(supplierKey);
+    setSubTab('supplier_statement');
+    window.requestAnimationFrame(() => {
+      reportsRootRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    });
+  };
+
+  // Dual-party reconciliation index (parties registered as BOTH Customer & Supplier)
+  const dualPartyIndex = useMemo(
+    () =>
+      buildDualPartyIndex({
+        customersLedger,
+        suppliers,
+        invoices,
+        receipts,
+        purchases,
+        expenses,
+      }),
+    [customersLedger, suppliers, invoices, receipts, purchases, expenses],
+  );
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [copiedAll, setCopiedAll] = useState(false);
@@ -1955,6 +1980,11 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
           toggleRowSelect('debts_suppliers', pagedSupplierDebts[activeSupDebtIdx].supplier.id);
           return;
         }
+        if (e.key === 'Enter' && activeSupDebtIdx >= 0 && pagedSupplierDebts[activeSupDebtIdx]) {
+          e.preventDefault();
+          openSupplierStatement(`supplier:${pagedSupplierDebts[activeSupDebtIdx].supplier.id}`);
+          return;
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -2508,6 +2538,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     },
     { id: 'debts', label: 'المديونيات والديون', icon: <Wallet className="h-3.5 w-3.5" /> },
     { id: 'customer_statement', label: 'كشف حساب عميل', icon: <FileText className="h-3.5 w-3.5" /> },
+    { id: 'supplier_statement', label: 'كشف حساب مورد', icon: <Truck className="h-3.5 w-3.5" /> },
     { id: 'maintenance', label: `الصيانة (${tickets.length})`, icon: <Wrench className="h-3.5 w-3.5" /> },
     { id: 'custom', label: 'تقرير مخصص', icon: <Filter className="h-3.5 w-3.5" /> },
     { id: 'marketing', label: `العملاء (${financial.customers.length})`, icon: <Users className="h-3.5 w-3.5" /> },
@@ -4170,8 +4201,90 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
         </div>
       )}
 
-      {/* 5. DEBTS & RECEIVABLES (Search + Sort + Filter + Max 20 Records / Page) */}
+      {/* 5. DEBTS & RECEIVABLES (Dual-Party Reconciliation + Search + Sort + Filter + Adaptive Pagination) */}
       {subTab === 'debts' && (
+        <div className="space-y-4">
+          {dualPartyIndex.dualParties.length > 0 && (
+            <div className="rounded-xl border-2 border-indigo-200 bg-gradient-to-l from-indigo-50/80 via-white to-violet-50/60 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs sm:text-sm font-extrabold text-indigo-950 flex items-center gap-1.5">
+                    <ArrowLeftRight className="h-4 w-4 text-indigo-600" />
+                    المقاصة الموحدة — أطراف مشتركة (عميل ومورد في نفس الوقت) ({dualPartyIndex.dualParties.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-600">
+                    يوضح ما عليه كعميل وما له كمورد وصافي الموقف المالي الموحّد لكل طرف مشترك.
+                  </p>
+                </div>
+              </div>
+              <div className="overflow-x-auto rounded-lg border border-indigo-200/80 bg-white">
+                <table className="w-full text-start text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-indigo-200 bg-indigo-50/80 text-[11px] font-extrabold text-indigo-950">
+                      <th className="py-1.5 px-2.5 text-start">الطرف المشترك</th>
+                      <th className="py-1.5 px-2 text-end whitespace-nowrap">عليه كعميل</th>
+                      <th className="py-1.5 px-2 text-end whitespace-nowrap">له كمورد</th>
+                      <th className="py-1.5 px-2.5 text-end whitespace-nowrap">الصافي الموحّد (المقاصة)</th>
+                      <th className="py-1.5 px-2 text-center whitespace-nowrap">الكشوف</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {dualPartyIndex.dualParties.map((dp) => {
+                      const desc = describeDualNetCombined(dp.netCombined);
+                      return (
+                        <tr key={dp.key} className="hover:bg-indigo-50/40">
+                          <td className="py-1.5 px-2.5 font-bold text-slate-900">
+                            <div>{dp.customer.name}</div>
+                            {dp.customer.name.trim() !== dp.supplier.name.trim() && (
+                              <div className="text-[10px] text-slate-500">كمورد: {dp.supplier.name}</div>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2 text-end font-bold text-sky-800 tabular-nums whitespace-nowrap">
+                            {formatOMR(dp.customerNetDebt)}
+                          </td>
+                          <td className="py-1.5 px-2 text-end font-bold text-rose-800 tabular-nums whitespace-nowrap">
+                            {formatOMR(dp.supplierNetPayable)}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-end whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-extrabold tabular-nums ${
+                                desc.tone === 'payable'
+                                  ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                  : desc.tone === 'receivable'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {desc.shortLabel}: {formatOMR(Math.abs(dp.netCombined))}
+                            </span>
+                          </td>
+                          <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openCustomerStatement(`ledger:${dp.customer.id}`)}
+                                className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-600 hover:text-white transition-colors"
+                              >
+                                كشف عميل
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openSupplierStatement(`supplier:${dp.supplier.id}`)}
+                                className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-800 hover:bg-rose-600 hover:text-white transition-colors"
+                              >
+                                كشف مورد
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Customer Receivables */}
           <div className="rounded-xl bg-white border border-slate-200 p-4 space-y-3">
@@ -4339,7 +4452,17 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                             />
                           </td>
                           <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[200px] truncate">
-                            {c.name}
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="truncate">{c.name}</span>
+                              {dualPartyIndex.byCustomerId.has(c.id) && (
+                                <span
+                                  title="عميل ومورد مشترك"
+                                  className="shrink-0 rounded bg-indigo-100 px-1 py-0.5 text-[9px] font-extrabold text-indigo-800"
+                                >
+                                  مشترك
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-1.5 px-2 text-end whitespace-nowrap">
                             <span className="inline-flex items-center gap-1.5">
@@ -4538,6 +4661,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                       <th className="py-1.5 px-2 text-start max-w-[200px]">المورد</th>
                       <th className="py-1.5 px-2 text-end whitespace-nowrap">الرصيد والحالة</th>
                       <th className="hidden sm:table-cell py-1.5 px-2 text-start whitespace-nowrap">الهاتف</th>
+                      <th className="py-1.5 px-1.5 text-center whitespace-nowrap w-16">كشف</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -4556,10 +4680,12 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                         <tr
                           key={s.id}
                           data-kbd-active-row={isRowActive ? 'debts_suppliers' : undefined}
+                          title="ضغطتان أو Enter لفتح كشف حساب المورد التفصيلي"
                           onClick={() => {
                             setActiveDebtPane('suppliers');
                             setActiveSupDebtIdx(idx);
                           }}
+                          onDoubleClick={() => openSupplierStatement(`supplier:${s.id}`)}
                           className={`cursor-pointer select-none transition-colors ${
                             isRowActive
                               ? 'bg-rose-50 ring-2 ring-inset ring-rose-400/80'
@@ -4578,7 +4704,17 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                             />
                           </td>
                           <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[200px] truncate">
-                            {s.name}
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="truncate">{s.name}</span>
+                              {dualPartyIndex.bySupplierId.has(s.id) && (
+                                <span
+                                  title="مورد وعميل مشترك"
+                                  className="shrink-0 rounded bg-indigo-100 px-1 py-0.5 text-[9px] font-extrabold text-indigo-800"
+                                >
+                                  مشترك
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-1.5 px-2 text-end whitespace-nowrap">
                             <span className="inline-flex items-center gap-1.5">
@@ -4600,6 +4736,16 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                           </td>
                           <td dir="ltr" className="hidden sm:table-cell py-1.5 px-2 text-[11px] font-mono text-slate-500 whitespace-nowrap text-right">
                             {s.phone || '—'}
+                          </td>
+                          <td className="py-1 px-1.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => openSupplierStatement(`supplier:${s.id}`)}
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-extrabold text-rose-800 hover:bg-rose-600 hover:text-white transition-colors"
+                            >
+                              <FileText className="h-3 w-3" />
+                              كشف
+                            </button>
                           </td>
                         </tr>
                       );
@@ -4643,6 +4789,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
               </div>
             )}
           </div>
+        </div>
         </div>
       )}
 
@@ -5496,6 +5643,24 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
           dateWindow={dateWindow}
           selectedCustomerKey={statementCustomerKey}
           onSelectCustomerKey={setStatementCustomerKey}
+          dualPartyIndex={dualPartyIndex}
+          onOpenSupplierStatement={openSupplierStatement}
+          onOpenVoucherPrint={(v) => setPrintableVoucher(v)}
+          onNotify={onNotify}
+        />
+      )}
+
+      {subTab === 'supplier_statement' && (
+        <SupplierStatementReport
+          suppliers={suppliers}
+          purchases={purchases}
+          expenses={expenses}
+          returnsLedger={returnsLedger}
+          dateWindow={dateWindow}
+          selectedSupplierKey={statementSupplierKey}
+          onSelectSupplierKey={setStatementSupplierKey}
+          dualPartyIndex={dualPartyIndex}
+          onOpenCustomerStatement={openCustomerStatement}
           onOpenVoucherPrint={(v) => setPrintableVoucher(v)}
           onNotify={onNotify}
         />

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   Building2,
   Coins,
   Download,
@@ -10,11 +11,17 @@ import {
   Printer,
   RotateCcw,
   ShoppingBag,
+  Truck,
   Users,
   Wallet,
   Wrench,
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
+import {
+  describeDualNetCombined,
+  type DualPartyIndex,
+  type DualPartyMatch,
+} from '../lib/dualPartyUtils';
 import { exportTableToExcel } from '../lib/excelUtils';
 import { isTimestampInWindow, tsToLocalYmd, type ResolvedDateWindow } from '../lib/reportDateUtils';
 import {
@@ -47,6 +54,8 @@ interface CustomerStatementReportProps {
   dateWindow: ResolvedDateWindow;
   selectedCustomerKey: string;
   onSelectCustomerKey: (key: string) => void;
+  dualPartyIndex?: DualPartyIndex;
+  onOpenSupplierStatement?: (supplierKey: string) => void;
   onOpenVoucherPrint: (voucher: PrintableVoucher) => void;
   onNotify: (msg: string, tone?: ToastTone) => void;
 }
@@ -127,6 +136,8 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
   dateWindow,
   selectedCustomerKey,
   onSelectCustomerKey,
+  dualPartyIndex,
+  onOpenSupplierStatement,
   onOpenVoucherPrint,
   onNotify,
 }) => {
@@ -243,19 +254,24 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
 
   const customerOptions = useMemo<EntityOption[]>(
     () =>
-      unifiedCustomers.map((c) => ({
-        id: c.key,
-        label: c.name,
-        sublabel: [c.phone || 'بدون هاتف', c.company, `${c.txCount} حركة`].filter(Boolean).join(' · '),
-        badge:
-          c.liveBalance > 0.001
-            ? `عليه ${formatOMR(c.liveBalance)}`
-            : c.liveBalance < -0.001
-              ? `له ${formatOMR(Math.abs(c.liveBalance))}`
-              : 'خالص',
-        searchText: `${c.phone} ${c.phoneKey} ${c.company || ''} ${c.taxNumber || ''}`,
-      })),
-    [unifiedCustomers],
+      unifiedCustomers.map((c) => {
+        const dual = c.ledgerId ? dualPartyIndex?.byCustomerId.get(c.ledgerId) : undefined;
+        return {
+          id: c.key,
+          label: c.name,
+          sublabel: [c.phone || 'بدون هاتف', c.company, `${c.txCount} حركة`, dual ? 'عميل ومورد' : '']
+            .filter(Boolean)
+            .join(' · '),
+          badge:
+            c.liveBalance > 0.001
+              ? `عليه ${formatOMR(c.liveBalance)}`
+              : c.liveBalance < -0.001
+                ? `له ${formatOMR(Math.abs(c.liveBalance))}`
+                : 'خالص',
+          searchText: `${c.phone} ${c.phoneKey} ${c.company || ''} ${c.taxNumber || ''} ${dual ? 'مشترك مورد عميل' : ''}`,
+        };
+      }),
+    [unifiedCustomers, dualPartyIndex],
   );
 
   const activeCustomer = useMemo(() => {
@@ -269,6 +285,11 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
   useEffect(() => {
     setCustomerInputText(activeCustomer?.name || '');
   }, [activeCustomer?.key, activeCustomer?.name]);
+
+  const dualMatch: DualPartyMatch | null = useMemo(() => {
+    if (!activeCustomer?.ledgerId || !dualPartyIndex) return null;
+    return dualPartyIndex.byCustomerId.get(activeCustomer.ledgerId) || null;
+  }, [activeCustomer, dualPartyIndex]);
 
   // Helper to match any document to activeCustomer
   const matchesActiveCustomer = (id?: string, phone?: string, name?: string): boolean => {
@@ -606,6 +627,20 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
           ? `دائن (رصيد لصالح العميل): ${formatOMR(Math.abs(statement.endingBalance))}`
           : 'خالص (0.000 ر.ع.)';
 
+    const dualHtml = dualMatch
+      ? (() => {
+          const desc = describeDualNetCombined(dualMatch.netCombined);
+          return `<div style="margin:10px 0;padding:10px;border:1.5px solid #6366f1;border-radius:8px;background:#eef2ff">
+            <div style="font-weight:800;color:#312e81;margin-bottom:4px">⚖️ ملخص المقاصة الموحدة (طرف مشترك: عميل ومورد)</div>
+            <div style="display:flex;gap:18px;flex-wrap:wrap;font-size:11.5px">
+              <span><strong>عليه كعميل:</strong> ${esc(formatOMR(dualMatch.customerNetDebt))}</span>
+              <span><strong>له كمورد:</strong> ${esc(formatOMR(dualMatch.supplierNetPayable))}</span>
+              <span style="font-weight:800;color:${desc.tone === 'payable' ? '#b91c1c' : '#047857'}"><strong>${esc(desc.label)}:</strong> ${esc(formatOMR(Math.abs(dualMatch.netCombined)))}</span>
+            </div>
+          </div>`;
+        })()
+      : '';
+
     const rowsHtml = visibleRows
       .map(
         (r) => `
@@ -679,6 +714,8 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
     </div>
   </div>
 
+  ${dualHtml}
+
   <div class="kpis">
     <div class="kpi"><div class="lbl">الرصيد الافتتاحي / المرحّل</div><div class="val">${esc(formatOMR(statement.broughtForward))}</div></div>
     <div class="kpi"><div class="lbl">إجمالي المبيعات (${statement.invoicesCount} فاتورة)</div><div class="val" style="color:#0369a1">${esc(formatOMR(statement.totalSalesAll))}</div></div>
@@ -729,6 +766,18 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
         : statement.endingBalance < -0.001
           ? `رصيد لصالحكم: *${formatOMR(Math.abs(statement.endingBalance))}*`
           : 'الحساب خالص (0.000 ر.ع.)';
+    const dualLines = dualMatch
+      ? (() => {
+          const desc = describeDualNetCombined(dualMatch.netCombined);
+          return [
+            `─────────────────`,
+            `⚖️ *المقاصة الموحدة (عميل ومورد):*`,
+            `• عليكم كعميل: ${formatOMR(dualMatch.customerNetDebt)}`,
+            `• لكم كمورد: ${formatOMR(dualMatch.supplierNetPayable)}`,
+            `• *${desc.label}: ${formatOMR(Math.abs(dualMatch.netCombined))}*`,
+          ];
+        })()
+      : [];
     const lines = [
       `*كشف حساب عميل — ${SHOP_INFO.name}*`,
       `العميل: ${activeCustomer.name}`,
@@ -743,6 +792,7 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
         : []),
       `─────────────────`,
       `📌 *${statusTxt}*`,
+      ...dualLines,
       ``,
       `للاستفسار: ${SHOP_INFO.phonesLine}`,
     ];
@@ -824,6 +874,12 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-3">
               <span className="font-extrabold text-slate-900 text-sm">{activeCustomer.name}</span>
+              {dualMatch && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-indigo-100 border border-indigo-300 px-2 py-0.5 text-[10.5px] font-extrabold text-indigo-900">
+                  <ArrowLeftRight className="h-3 w-3" />
+                  عميل ومورد مشترك
+                </span>
+              )}
               {activeCustomer.phone && (
                 <span dir="ltr" className="inline-flex items-center gap-1 font-mono text-slate-600">
                   <Phone className="h-3 w-3 text-sky-600" />
@@ -853,6 +909,50 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
           </div>
         )}
       </div>
+
+      {/* Dual-Party Reconciliation Banner (when Customer is ALSO a Supplier) */}
+      {dualMatch && (() => {
+        const desc = describeDualNetCombined(dualMatch.netCombined);
+        return (
+          <div className="rounded-xl border-2 border-indigo-300 bg-gradient-to-l from-indigo-50 via-white to-violet-50 p-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-950">
+                <ArrowLeftRight className="h-4 w-4 text-indigo-600" />
+                المقاصة المالية الموحدة — هذا العميل مسجل أيضاً كمورد ({dualMatch.supplier.name})
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="rounded-lg bg-white border border-sky-200 px-2.5 py-1 font-bold text-sky-800 tabular-nums">
+                  عليه كعميل: {formatOMR(dualMatch.customerNetDebt)}
+                </span>
+                <span className="rounded-lg bg-white border border-rose-200 px-2.5 py-1 font-bold text-rose-800 tabular-nums">
+                  له كمورد: {formatOMR(dualMatch.supplierNetPayable)}
+                </span>
+                <span
+                  className={`rounded-lg border px-2.5 py-1 font-extrabold tabular-nums ${
+                    desc.tone === 'payable'
+                      ? 'bg-rose-600 text-white border-rose-700'
+                      : desc.tone === 'receivable'
+                        ? 'bg-emerald-600 text-white border-emerald-700'
+                        : 'bg-slate-700 text-white border-slate-800'
+                  }`}
+                >
+                  {desc.label}: {formatOMR(Math.abs(dualMatch.netCombined))}
+                </span>
+              </div>
+            </div>
+            {onOpenSupplierStatement && (
+              <button
+                type="button"
+                onClick={() => onOpenSupplierStatement(`supplier:${dualMatch.supplier.id}`)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-rose-800"
+              >
+                <Truck className="h-3.5 w-3.5" />
+                فتح كشف حسابه كمورد
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {!activeCustomer ? (
         <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">

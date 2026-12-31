@@ -2002,13 +2002,20 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     supDebtTotalPages,
   ]);
 
-  // Keep active debt cursor row smoothly visible on screen when moving rows or flipping pages
+  // Deterministically keep active debt cursor row visible on screen when moving rows or flipping pages
+  const prevCustDebtPageRef = useRef<number>(safeCustDebtPage);
+  const prevSupDebtPageRef = useRef<number>(safeSupDebtPage);
   useEffect(() => {
+    const custChanged = prevCustDebtPageRef.current !== safeCustDebtPage;
+    const supChanged = prevSupDebtPageRef.current !== safeSupDebtPage;
+    prevCustDebtPageRef.current = safeCustDebtPage;
+    prevSupDebtPageRef.current = safeSupDebtPage;
+
     if (subTab !== 'debts') return;
-    if (activeDebtPane === 'customers' && activeCustDebtIdx >= 0) {
-      scrollActiveRowIntoView(reportsRootRef.current, 'debts_customers');
-    } else if (activeDebtPane === 'suppliers' && activeSupDebtIdx >= 0) {
-      scrollActiveRowIntoView(reportsRootRef.current, 'debts_suppliers');
+    if (activeDebtPane === 'customers' && (activeCustDebtIdx >= 0 || custChanged)) {
+      scrollActiveRowIntoView(reportsRootRef.current, 'debts_customers', { forceCenter: custChanged });
+    } else if (activeDebtPane === 'suppliers' && (activeSupDebtIdx >= 0 || supChanged)) {
+      scrollActiveRowIntoView(reportsRootRef.current, 'debts_suppliers', { forceCenter: supChanged });
     }
   }, [subTab, activeDebtPane, activeCustDebtIdx, safeCustDebtPage, activeSupDebtIdx, safeSupDebtPage]);
 

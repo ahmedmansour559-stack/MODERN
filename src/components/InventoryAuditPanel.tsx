@@ -526,16 +526,27 @@ export const InventoryAuditPanel: React.FC<InventoryAuditPanelProps> = ({
     rowRefs.current.length = pageItems.length;
   }, [pageItems.length]);
 
-  // Keep highlighted audit row smoothly visible when flipping pages or moving rows
+  // Deterministically keep highlighted audit row visible when flipping pages or moving rows
+  const prevAuditPageRef = useRef<number>(safePage);
   useEffect(() => {
-    if (activeRowIdx < 0) return;
+    const pageChanged = prevAuditPageRef.current !== safePage;
+    prevAuditPageRef.current = safePage;
+    if (activeRowIdx < 0 && !pageChanged) return;
     window.requestAnimationFrame(() => {
-      const tr = rowRefs.current[activeRowIdx];
+      const tr = rowRefs.current[Math.max(0, activeRowIdx)];
       if (!tr) return;
       const rect = tr.getBoundingClientRect();
-      if (rect.top < 110 || rect.bottom > window.innerHeight - 70) {
-        tr.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      }
+      const vh = window.innerHeight || 768;
+      const topSafe = (window.innerWidth || 1280) < 768 ? 95 : 130;
+      const bottomSafe = (window.innerWidth || 1280) < 768 ? 95 : 85;
+      if (!pageChanged && rect.top >= topSafe && rect.bottom <= vh - bottomSafe) return;
+      const currentY = window.scrollY || document.documentElement.scrollTop || 0;
+      const nextY = pageChanged
+        ? currentY + rect.top - Math.min(vh * 0.34, topSafe + 60)
+        : rect.top < topSafe
+          ? currentY + rect.top - (topSafe + 18)
+          : currentY + rect.bottom - (vh - bottomSafe - 18);
+      window.scrollTo({ top: Math.max(0, Math.round(nextY)), behavior: 'instant' as ScrollBehavior });
     });
   }, [safePage, activeRowIdx]);
 

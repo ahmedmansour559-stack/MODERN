@@ -32,7 +32,7 @@ import {
   type ImportedPartyRow,
   type LoadedExcelWorkbook,
 } from '../lib/excelUtils';
-import { smartMatch } from '../lib/smartSearch';
+import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
 import { scrollActiveRowIntoView, useViewportPageSize } from '../lib/useViewportPageSize';
 import { buildDualPartyIndex, describeDualNetCombined } from '../lib/dualPartyUtils';
 import {
@@ -271,6 +271,19 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const [showAddSupplierForm, setShowAddSupplierForm] = useState(false);
   const [activeSupplierRowIdx, setActiveSupplierRowIdx] = useState<number>(-1);
   const [activeCustomerRowIdx, setActiveCustomerRowIdx] = useState<number>(-1);
+  const [hoveredCodeTip, setHoveredCodeTip] = useState<{
+    code: string;
+    name: string;
+    qty: number;
+    unitCost: number;
+    total: number;
+    docCode: string;
+    dateLabel: string;
+    stockQty?: number;
+    sellPrice?: number;
+    x: number;
+    y: number;
+  } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
   const normalizePartyPhone = (p?: string) => (p || '').replace(/\D/g, '').slice(-8);
@@ -847,8 +860,24 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     return customerBalances.find((c) => c.ledger.id === quickRecCustomerId) || null;
   }, [customerBalances, quickRecCustomerId]);
 
-  // Compute live supplier payables (openingBalance + purchases - purchase paidAmounts - supplier debt payment vouchers)
+  // Compute live supplier payables + latest 3 dealings with smart item codes & tooltip details
   const supplierBalances = useMemo(() => {
+    const productById = new Map<string, Product>();
+    const productByName = new Map<string, Product>();
+    products.forEach((pr) => {
+      productById.set(pr.id, pr);
+      const nk = pr.name.trim().toLowerCase();
+      if (nk && !productByName.has(nk)) productByName.set(nk, pr);
+    });
+
+    const getTsMs = (ts?: { toMillis?: () => number; seconds?: number } | Date | null): number => {
+      if (!ts) return 0;
+      if (ts instanceof Date) return ts.getTime();
+      if (typeof ts.toMillis === 'function') return ts.toMillis();
+      if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+      return 0;
+    };
+
     return suppliers.map((s) => {
       const normName = s.name.trim().toLowerCase();
       const relatedPurchases = purchases.filter(
@@ -860,6 +889,11 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
           ((e.supplierId && e.supplierId === s.id) ||
             (e.supplierName && e.supplierName.trim().toLowerCase() === normName)),
       );
+      const relatedReturns = returnsLedger.filter(
+        (ret) =>
+          ret.returnType === 'purchase' &&
+          ret.partyName.trim().toLowerCase() === normName,
+      );
       const totalBought = relatedPurchases.reduce((sum, p) => sum + (Number(p.totalAmount) || 0), 0);
       const paidOnPurchases = relatedPurchases.reduce(
         (sum, p) => sum + (Number(p.paidAmount) || 0),
@@ -868,9 +902,98 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       const paidViaVouchers = relatedVouchers.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
       const totalPaid = paidOnPurchases + paidViaVouchers;
       const netPayable = Number(((Number(s.openingBalance) || 0) + (totalBought - totalPaid)).toFixed(3));
-      return { supplier: s, totalBought, totalPaid, paidViaVouchers, netPayable };
+
+      type SupplierRecentDealing = {
+        id: string;
+        kind: 'purchase' | 'voucher' | 'return';
+        docCode: string;
+        dateMs: number;
+        dateLabel: string;
+        amount: number;
+        summary: string;
+        items: {
+          code: string;
+          name: string;
+          qty: number;
+          unitCost: number;
+          total: number;
+          stockQty?: number;
+          sellPrice?: number;
+        }[];
+      };
+
+      const allDealings: SupplierRecentDealing[] = [
+        ...relatedPurchases.map((p) => ({
+          id: `pur-${p.id}`,
+          kind: 'purchase' as const,
+          docCode: p.purchaseCode,
+          dateMs: getTsMs(p.createdAt),
+          dateLabel: formatShortDate(p.createdAt),
+          amount: Number(p.totalAmount) || 0,
+          summary:
+            (Number(p.paidAmount) || 0) >= (Number(p.totalAmount) || 0) - 0.001
+              ? 'مسددة'
+              : (Number(p.paidAmount) || 0) > 0
+                ? `مدفوع ${formatOMR(p.paidAmount)}`
+                : 'آجل',
+          items: (p.items || []).map((it) => {
+            const matchedProd =
+              (it.productId ? productById.get(it.productId) : undefined) ||
+              productByName.get(it.name.trim().toLowerCase());
+            return {
+              code: (it.sku || '').trim() || generateSmartProductCode(it.name, matchedProd?.brand),
+              name: it.name,
+              qty: Number(it.qty) || 0,
+              unitCost: Number(it.unitCost) || 0,
+              total: Number(((Number(it.qty) || 0) * (Number(it.unitCost) || 0)).toFixed(3)),
+              stockQty: matchedProd?.stockQty,
+              sellPrice: matchedProd?.price,
+            };
+          }),
+        })),
+        ...relatedVouchers.map((e) => ({
+          id: `exp-${e.id}`,
+          kind: 'voucher' as const,
+          docCode: e.voucherCode || `PAY-${e.id.slice(0, 5).toUpperCase()}`,
+          dateMs: getTsMs(e.createdAt),
+          dateLabel: formatShortDate(e.createdAt),
+          amount: Number(e.amount) || 0,
+          summary: `سداد (${TREASURY_ACCOUNT_LABELS[e.paymentAccount || 'cash']?.ar || 'نقدي'})`,
+          items: [],
+        })),
+        ...relatedReturns.map((ret) => {
+          const matchedProd =
+            (ret.productId ? productById.get(ret.productId) : undefined) ||
+            productByName.get(ret.itemName.trim().toLowerCase());
+          return {
+            id: `ret-${ret.id}`,
+            kind: 'return' as const,
+            docCode: ret.returnCode,
+            dateMs: getTsMs(ret.createdAt),
+            dateLabel: formatShortDate(ret.createdAt),
+            amount: Number(ret.totalAmount) || 0,
+            summary: 'مرتجع شراء',
+            items: [
+              {
+                code: generateSmartProductCode(ret.itemName, matchedProd?.brand),
+                name: ret.itemName,
+                qty: Number(ret.qty) || 0,
+                unitCost: Number(ret.unitPrice) || 0,
+                total: Number(ret.totalAmount) || 0,
+                stockQty: matchedProd?.stockQty,
+                sellPrice: matchedProd?.price,
+              },
+            ],
+          };
+        }),
+      ];
+
+      allDealings.sort((a, b) => b.dateMs - a.dateMs);
+      const recentDealings = allDealings.slice(0, 3);
+
+      return { supplier: s, totalBought, totalPaid, paidViaVouchers, netPayable, recentDealings };
     });
-  }, [suppliers, purchases, expenses]);
+  }, [suppliers, purchases, expenses, returnsLedger, products]);
 
   const selectedExpSupplierBalance = useMemo(() => {
     if (!expSupplierId && !expSupplierName.trim()) return null;
@@ -1154,12 +1277,19 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     [sortedCustomers, safeCustPage, PAGE_SIZE],
   );
 
-  // Smoothly scroll highlighted supplier / customer row into view on arrow navigation or page flip
+  // Deterministically keep highlighted supplier / customer row visible on arrow navigation or page flip
+  const prevSupPageRef = useRef<number>(safeSupPage);
+  const prevCustPageRef = useRef<number>(safeCustPage);
   useEffect(() => {
-    if (subTab === 'suppliers' && activeSupplierRowIdx >= 0) {
-      scrollActiveRowIntoView(rootRef.current, 'suppliers');
-    } else if (subTab === 'receivables' && activeCustomerRowIdx >= 0) {
-      scrollActiveRowIntoView(rootRef.current, 'customers');
+    const supPageChanged = prevSupPageRef.current !== safeSupPage;
+    const custPageChanged = prevCustPageRef.current !== safeCustPage;
+    prevSupPageRef.current = safeSupPage;
+    prevCustPageRef.current = safeCustPage;
+
+    if (subTab === 'suppliers' && (activeSupplierRowIdx >= 0 || supPageChanged)) {
+      scrollActiveRowIntoView(rootRef.current, 'suppliers', { forceCenter: supPageChanged });
+    } else if (subTab === 'receivables' && (activeCustomerRowIdx >= 0 || custPageChanged)) {
+      scrollActiveRowIntoView(rootRef.current, 'customers', { forceCenter: custPageChanged });
     }
   }, [subTab, activeSupplierRowIdx, safeSupPage, activeCustomerRowIdx, safeCustPage]);
 
@@ -2265,15 +2395,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                               }}
                             />
                           </th>
-                          <th className="py-2 px-2 text-start max-w-[260px]">اسم المورد</th>
-                          <th className="py-2 px-2.5 text-end whitespace-nowrap w-36">الرصيد والحالة</th>
-                          <th className="py-2 px-2 text-start whitespace-nowrap w-28">الهاتف</th>
-                          <th className="hidden sm:table-cell py-2 px-2 text-start">الشركة</th>
-                          <th className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap w-28">المشتريات</th>
+                          <th className="py-2 px-2 text-start max-w-[230px]">اسم المورد</th>
+                          <th className="py-2 px-2.5 text-end whitespace-nowrap w-40">الرصيد والحالة</th>
+                          <th className="py-2 px-2 text-start">آخر 3 فواتير / تعاملات ورموز الأصناف</th>
+                          <th className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap w-28">إجمالي المشتريات</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {pagedSuppliers.map(({ supplier, totalBought, netPayable }, sIdx) => {
+                        {pagedSuppliers.map(({ supplier, totalBought, netPayable, recentDealings }, sIdx) => {
                           const statusLabel = netPayable > 0 ? 'دائن' : netPayable < 0 ? 'مدين' : 'متزن';
                           const statusCls =
                             netPayable > 0
@@ -2372,11 +2501,91 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                   );
                                 })()}
                               </td>
-                              <td dir="ltr" className="py-1.5 px-2 text-[11px] font-mono text-slate-600 whitespace-nowrap text-right">
-                                {supplier.phone || '—'}
-                              </td>
-                              <td className="hidden sm:table-cell py-1.5 px-2 text-slate-600 truncate max-w-[200px]">
-                                {supplier.company || '—'}
+                              <td className="py-1.5 px-2 text-[11px] min-w-[250px]" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+                                {recentDealings.length === 0 ? (
+                                  <span className="text-slate-400 text-[10.5px]">لا توجد تعاملات مسجلة بعد</span>
+                                ) : (
+                                  <div className="space-y-1">
+                                    {recentDealings.map((dl) => {
+                                      const tagCls =
+                                        dl.kind === 'purchase'
+                                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                          : dl.kind === 'voucher'
+                                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                            : 'bg-amber-50 text-amber-800 border-amber-200';
+                                      return (
+                                        <div key={dl.id} className="flex flex-wrap items-center gap-1 leading-tight">
+                                          <span className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${tagCls}`}>
+                                            {dl.docCode}
+                                          </span>
+                                          <span className="font-extrabold text-slate-800 tabular-nums text-[10.5px]">
+                                            {formatOMR(dl.amount)}
+                                          </span>
+                                          <span className="text-[10px] text-slate-500">
+                                            ({dl.summary} · {dl.dateLabel})
+                                          </span>
+                                          {dl.items.length > 0 && (
+                                            <span className="inline-flex flex-wrap items-center gap-1">
+                                              {dl.items.slice(0, 5).map((it, iIdx) => (
+                                                <button
+                                                  key={`${dl.id}-${iIdx}`}
+                                                  type="button"
+                                                  onMouseEnter={(e) => {
+                                                    const r = e.currentTarget.getBoundingClientRect();
+                                                    setHoveredCodeTip({
+                                                      code: it.code,
+                                                      name: it.name,
+                                                      qty: it.qty,
+                                                      unitCost: it.unitCost,
+                                                      total: it.total,
+                                                      docCode: dl.docCode,
+                                                      dateLabel: dl.dateLabel,
+                                                      stockQty: it.stockQty,
+                                                      sellPrice: it.sellPrice,
+                                                      x: Math.min(window.innerWidth - 270, Math.max(12, r.left)),
+                                                      y: r.top,
+                                                    });
+                                                  }}
+                                                  onMouseLeave={() => setHoveredCodeTip(null)}
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    const r = e.currentTarget.getBoundingClientRect();
+                                                    setHoveredCodeTip((prev) =>
+                                                      prev && prev.code === it.code && prev.docCode === dl.docCode
+                                                        ? null
+                                                        : {
+                                                            code: it.code,
+                                                            name: it.name,
+                                                            qty: it.qty,
+                                                            unitCost: it.unitCost,
+                                                            total: it.total,
+                                                            docCode: dl.docCode,
+                                                            dateLabel: dl.dateLabel,
+                                                            stockQty: it.stockQty,
+                                                            sellPrice: it.sellPrice,
+                                                            x: Math.min(window.innerWidth - 270, Math.max(12, r.left)),
+                                                            y: r.top,
+                                                          },
+                                                    );
+                                                  }}
+                                                  title={`${it.name} — الكمية: ${it.qty} × ${formatOMR(it.unitCost)} = ${formatOMR(it.total)}`}
+                                                  className="inline-flex items-center rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-sky-800 underline decoration-dotted hover:bg-sky-600 hover:text-white hover:border-sky-600 transition-colors cursor-help"
+                                                >
+                                                  {it.code}
+                                                </button>
+                                              ))}
+                                              {dl.items.length > 5 && (
+                                                <span className="text-[9.5px] font-bold text-slate-400">
+                                                  +{dl.items.length - 5}
+                                                </span>
+                                              )}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </td>
                               <td className="hidden md:table-cell py-1.5 px-2 text-end font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                                 {formatOMR(totalBought)}
@@ -2400,7 +2609,10 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       <button
                         type="button"
                         disabled={safeSupPage <= 1}
-                        onClick={() => setSupPage((p) => Math.max(1, p - 1))}
+                        onClick={() => {
+                          setSupPage((p) => Math.max(1, p - 1));
+                          setActiveSupplierRowIdx(0);
+                        }}
                         className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2 py-1 font-semibold hover:bg-slate-50 disabled:opacity-40"
                       >
                         <ChevronRight className="h-3.5 w-3.5" />
@@ -2412,7 +2624,10 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       <button
                         type="button"
                         disabled={safeSupPage >= supTotalPages}
-                        onClick={() => setSupPage((p) => Math.min(supTotalPages, p + 1))}
+                        onClick={() => {
+                          setSupPage((p) => Math.min(supTotalPages, p + 1));
+                          setActiveSupplierRowIdx(0);
+                        }}
                         className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2 py-1 font-semibold hover:bg-slate-50 disabled:opacity-40"
                       >
                         التالي
@@ -4154,7 +4369,10 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       <button
                         type="button"
                         disabled={safeCustPage <= 1}
-                        onClick={() => setCustPage((p) => Math.max(1, p - 1))}
+                        onClick={() => {
+                          setCustPage((p) => Math.max(1, p - 1));
+                          setActiveCustomerRowIdx(0);
+                        }}
                         className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2 py-1 font-semibold hover:bg-slate-50 disabled:opacity-40"
                       >
                         <ChevronRight className="h-3.5 w-3.5" />
@@ -4166,7 +4384,10 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       <button
                         type="button"
                         disabled={safeCustPage >= custTotalPages}
-                        onClick={() => setCustPage((p) => Math.min(custTotalPages, p + 1))}
+                        onClick={() => {
+                          setCustPage((p) => Math.min(custTotalPages, p + 1));
+                          setActiveCustomerRowIdx(0);
+                        }}
                         className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2 py-1 font-semibold hover:bg-slate-50 disabled:opacity-40"
                       >
                         التالي
@@ -4397,6 +4618,37 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
           onConfirmParties={handleConfirmPartyImport}
         />
       )}
+      {/* Fixed-position Floating Tooltip for Supplier Dealings Item Codes (never clipped by table overflow) */}
+      {hoveredCodeTip && (
+        <div
+          style={{
+            position: 'fixed',
+            left: hoveredCodeTip.x,
+            top: Math.max(12, hoveredCodeTip.y - 108),
+            zIndex: 80,
+          }}
+          className="pointer-events-none w-64 rounded-xl bg-slate-900/95 text-white shadow-2xl border border-slate-700 p-2.5 text-[11px] space-y-1"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-slate-700 pb-1">
+            <span className="font-mono font-extrabold text-sky-300">{hoveredCodeTip.code}</span>
+            <span className="font-mono text-[10px] text-slate-400">
+              {hoveredCodeTip.docCode} · {hoveredCodeTip.dateLabel}
+            </span>
+          </div>
+          <div className="font-bold text-white leading-snug">{hoveredCodeTip.name}</div>
+          <div className="flex items-center justify-between text-[10.5px] text-emerald-300 tabular-nums">
+            <span>الكمية: {hoveredCodeTip.qty} × {formatOMR(hoveredCodeTip.unitCost)}</span>
+            <strong className="text-white">{formatOMR(hoveredCodeTip.total)}</strong>
+          </div>
+          {(hoveredCodeTip.stockQty !== undefined || hoveredCodeTip.sellPrice !== undefined) && (
+            <div className="flex items-center justify-between text-[10px] text-slate-300 pt-0.5 border-t border-slate-800 tabular-nums">
+              {hoveredCodeTip.stockQty !== undefined && <span>المخزون الحالي: {hoveredCodeTip.stockQty}</span>}
+              {hoveredCodeTip.sellPrice !== undefined && <span>سعر البيع: {formatOMR(hoveredCodeTip.sellPrice)}</span>}
+            </div>
+          )}
+        </div>
+      )}
+
       <VoucherPrintModal
         voucher={printableVoucher}
         approvedStaffSignature={approvedStaffSignature}

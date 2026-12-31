@@ -23,10 +23,12 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  FolderPlus,
   Globe,
   HardDrive,
   Keyboard,
   KeyRound,
+  Layers,
   LayoutPanelTop,
   Menu,
   MessageCircle,
@@ -367,6 +369,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   products,
   customCategories = [],
   onAddStoreCategory,
+  onDeleteStoreCategory,
   orders,
   tickets,
   technicians,
@@ -585,11 +588,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [prodSortBy, setProdSortBy] = useState<'name' | 'amount' | 'status'>('name');
   const [prodSortDir, setProdSortDir] = useState<'asc' | 'desc'>('asc');
   const [prodStatusFilter, setProdStatusFilter] = useState<'all' | 'in_stock' | 'low' | 'out'>('all');
+  const [prodCategoryFilter, setProdCategoryFilter] = useState<string>('all');
   const [prodPage, setProdPage] = useState(1);
   const [quickPriceId, setQuickPriceId] = useState<string | null>(null);
   const [quickPriceVal, setQuickPriceVal] = useState('');
   const [savingQuickPrice, setSavingQuickPrice] = useState(false);
   const [savingCategoryId, setSavingCategoryId] = useState<string | null>(null);
+  const [categoriesModalOpen, setCategoriesModalOpen] = useState(false);
+  const [newCategoryLabel, setNewCategoryLabel] = useState('');
+  const [savingNewCategory, setSavingNewCategory] = useState(false);
+  const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null);
 
   const handleQuickCategoryChange = async (p: Product, nextCategory: ProductCategory) => {
     if (!canEditProductPerm || p.isDemo) return;
@@ -699,7 +707,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const matched = deferredProdSearch.trim()
       ? filterSearchIndex(productSearchIndex, deferredProdSearch)
       : products;
-    const filtered =
+    const statusFiltered =
       prodStatusFilter === 'all'
         ? matched
         : matched.filter((p) => {
@@ -708,6 +716,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             if (prodStatusFilter === 'in_stock') return p.stockQty > 3;
             return true;
           });
+    const filtered =
+      prodCategoryFilter === 'all'
+        ? statusFiltered
+        : statusFiltered.filter(
+            (p) => resolveProductCategory(p, customCategories) === prodCategoryFilter,
+          );
     const dir = prodSortDir === 'asc' ? 1 : -1;
     return [...filtered].sort((a, b) => {
       if (prodSortBy === 'name') {
@@ -722,7 +736,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (rankA !== rankB) return (rankA - rankB) * dir;
       return (a.stockQty - b.stockQty) * dir;
     });
-  }, [products, productSearchIndex, deferredProdSearch, prodStatusFilter, prodSortBy, prodSortDir]);
+  }, [products, productSearchIndex, deferredProdSearch, prodStatusFilter, prodCategoryFilter, prodSortBy, prodSortDir, customCategories]);
 
   const filteredTickets = useMemo(() => {
     if (!deferredTicketSearch.trim()) return tickets;
@@ -1480,6 +1494,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       // Escape: close active modals/panels cleanly
       if (e.key === 'Escape') {
+        if (categoriesModalOpen) {
+          e.preventDefault();
+          setCategoriesModalOpen(false);
+          return;
+        }
         if (clearModalOpen) {
           e.preventDefault();
           setClearModalOpen(false);
@@ -1592,7 +1611,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
 
       // Products table keyboard navigation (only when Products tab is active & modal not open)
-      if (activeTab === 'products' && !productFormOpen && pagedProducts.length > 0) {
+      if (activeTab === 'products' && !productFormOpen && !categoriesModalOpen) {
+        if (e.key === 'F7' && (canAddProductPerm || canEditProductPerm)) {
+          e.preventDefault();
+          setCategoriesModalOpen(true);
+          return;
+        }
+      }
+      if (activeTab === 'products' && !productFormOpen && !categoriesModalOpen && pagedProducts.length > 0) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
           setActiveProductRowIdx((prev) =>
@@ -1627,11 +1653,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           setActiveProductRowIdx(0);
           return;
         }
-        const activeProd =
-          (activeProductRowIdx >= 0 ? pagedProducts[activeProductRowIdx] : null) ||
-          (selectedProductIds.size === 1
-            ? pagedProducts.find((pr) => selectedProductIds.has(pr.id)) || null
-            : null);
+        const activeIdx =
+          activeProductRowIdx >= 0
+            ? activeProductRowIdx
+            : selectedProductIds.size === 1
+              ? pagedProducts.findIndex((pr) => selectedProductIds.has(pr.id))
+              : -1;
+        const activeProd = activeIdx >= 0 ? pagedProducts[activeIdx] || null : null;
+
+        // F6 or C (or Arabic ؤ) opens inline category dropdown for the highlighted product
+        if (
+          (e.key === 'F6' ||
+            (!e.ctrlKey &&
+              !e.metaKey &&
+              !e.altKey &&
+              (e.key.toLowerCase() === 'c' || e.key === 'ؤ'))) &&
+          canEditProductPerm
+        ) {
+          e.preventDefault();
+          const targetIdx = activeIdx >= 0 ? activeIdx : 0;
+          if (activeProductRowIdx < 0) setActiveProductRowIdx(targetIdx);
+          window.requestAnimationFrame(() => {
+            const sel = document.querySelector<HTMLSelectElement>(
+              `select[data-prod-cat-select="${targetIdx}"]`,
+            );
+            if (sel) {
+              sel.focus();
+              try {
+                (sel as HTMLSelectElement & { showPicker?: () => void }).showPicker?.();
+              } catch {
+                // showPicker not supported in all browsers; focus alone allows ↑↓ selection
+              }
+            }
+          });
+          return;
+        }
+
         if (activeProd) {
           if (e.key === ' ') {
             e.preventDefault();
@@ -1660,6 +1717,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     productFormOpen,
+    categoriesModalOpen,
     clearModalOpen,
     newTicketModalOpen,
     savingNewTicket,
@@ -1679,10 +1737,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     onNotify,
   ]);
 
-  // Smoothly scroll highlighted product row into view on row navigation or page flip
+  // Deterministically keep highlighted product row visible on row move & page flip
+  const prevProdPageRef = useRef<number>(safeProdPage);
   useEffect(() => {
-    if (activeTab !== 'products' || activeProductRowIdx < 0) return;
-    scrollActiveRowIntoView(productsTableContainerRef.current, 'products');
+    const pageChanged = prevProdPageRef.current !== safeProdPage;
+    prevProdPageRef.current = safeProdPage;
+    if (activeTab !== 'products') return;
+    if (activeProductRowIdx < 0 && !pageChanged) return;
+    scrollActiveRowIntoView(productsTableContainerRef.current, 'products', {
+      forceCenter: pageChanged,
+    });
   }, [activeTab, activeProductRowIdx, safeProdPage]);
 
   const handleImportProductsExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -5095,6 +5159,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     إضافة صنف جديد
                   </button>
                 )}
+                {(canAddProductPerm || canEditProductPerm) && (
+                  <button
+                    type="button"
+                    onClick={() => setCategoriesModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100"
+                    title="إضافة تصنيف جديد وإدارة التصنيفات (F7)"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5 text-teal-700" />
+                    التصنيفات (+ جديد)
+                  </button>
+                )}
                 {onRefreshStoreImages && (
                   <div className="inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50/80 p-0.5 gap-1">
                     <select
@@ -5411,6 +5486,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <option value="low">منخفض (≤3)</option>
                     <option value="out">نفد (0)</option>
                   </select>
+                  <select
+                    aria-label="تصفية حسب التصنيف"
+                    value={prodCategoryFilter}
+                    onChange={(e) => {
+                      setProdCategoryFilter(e.target.value);
+                      setProdPage(1);
+                      setActiveProductRowIdx(0);
+                    }}
+                    className="rounded-lg border border-teal-200 bg-white px-2 py-1 text-[11px] font-semibold text-teal-900 max-w-[155px]"
+                  >
+                    <option value="all">كل التصنيفات</option>
+                    <optgroup label="التصنيفات الأساسية">
+                      {BUILT_IN_CATEGORY_KEYS.map((ck) => (
+                        <option key={ck} value={ck}>
+                          {CATEGORY_LABELS[ck]}
+                        </option>
+                      ))}
+                    </optgroup>
+                    {customCategories.length > 0 && (
+                      <optgroup label="تصنيفات مخصصة">
+                        {customCategories.map((c) => (
+                          <option key={c.id} value={c.slug}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
                 </div>
               </div>
 
@@ -5423,6 +5526,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <span>ضغطتان / <kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Enter</kbd>: فتح وتعديل</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F2</kbd> صنف جديد</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F4</kbd> تعديل السعر</span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F6</kbd>/<kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">C</kbd> التصنيف</span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F7</kbd> تصنيف جديد</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">↑↓</kbd> تنقل</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">←→</kbd> الصفحات</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Space</kbd> اختيار</span>
@@ -5567,15 +5672,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             >
                               {canEditProductPerm && !p.isDemo ? (
                                 <select
+                                  data-prod-cat-select={pIdx}
                                   aria-label={`تصنيف ${p.name}`}
                                   value={effectiveCat}
                                   disabled={savingCategoryId === p.id}
-                                  onChange={(e) =>
-                                    void handleQuickCategoryChange(
-                                      p,
-                                      e.target.value as ProductCategory,
-                                    )
-                                  }
+                                  onFocus={() => setActiveProductRowIdx(pIdx)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  onChange={(e) => {
+                                    const nextCat = e.target.value as ProductCategory;
+                                    e.currentTarget.blur();
+                                    void handleQuickCategoryChange(p, nextCat);
+                                  }}
                                   className="w-full max-w-[160px] rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:border-sky-400 focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 focus:outline-none cursor-pointer disabled:opacity-50 transition-colors"
                                 >
                                   {!(BUILT_IN_CATEGORY_KEYS as readonly string[]).includes(
@@ -5628,7 +5740,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <button
                       type="button"
                       disabled={safeProdPage <= 1}
-                      onClick={() => setProdPage((p) => Math.max(1, p - 1))}
+                      onClick={() => {
+                        setProdPage((p) => Math.max(1, p - 1));
+                        setActiveProductRowIdx(0);
+                      }}
                       className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2 py-1 font-semibold hover:bg-slate-50 disabled:opacity-40"
                     >
                       <ChevronRight className="h-3.5 w-3.5" />
@@ -5640,7 +5755,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <button
                       type="button"
                       disabled={safeProdPage >= prodTotalPages}
-                      onClick={() => setProdPage((p) => Math.min(prodTotalPages, p + 1))}
+                      onClick={() => {
+                        setProdPage((p) => Math.min(prodTotalPages, p + 1));
+                        setActiveProductRowIdx(0);
+                      }}
                       className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2 py-1 font-semibold hover:bg-slate-50 disabled:opacity-40"
                     >
                       التالي
@@ -5650,6 +5768,177 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
             </div>
+            {/* Manage & Add Product Categories Modal */}
+            {categoriesModalOpen && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3"
+                onClick={() => setCategoriesModalOpen(false)}
+              >
+                <div
+                  className="w-full max-w-xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between bg-gradient-to-l from-teal-700 to-sky-700 px-4 py-3 text-white">
+                    <h3 className="text-sm font-extrabold flex items-center gap-2">
+                      <Layers className="h-4 w-4" />
+                      إدارة تصنيفات البضاعة وإضافة تصنيف جديد
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setCategoriesModalOpen(false)}
+                      className="rounded-lg p-1 text-white/80 hover:bg-white/15 hover:text-white"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="p-4 space-y-4 max-h-[78vh] overflow-y-auto">
+                    {onAddStoreCategory && (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const clean = newCategoryLabel.trim();
+                          if (clean.length < 2) {
+                            onNotify('يرجى إدخال اسم تصنيف من حرفين على الأقل.', 'warning');
+                            return;
+                          }
+                          setSavingNewCategory(true);
+                          try {
+                            const slug = await onAddStoreCategory(clean);
+                            if (slug) {
+                              setNewCategoryLabel('');
+                              onNotify(`تمت إضافة التصنيف «${clean}» بنجاح وأصبح متاحاً فوراً في قائمة الأصناف.`, 'success');
+                            }
+                          } finally {
+                            setSavingNewCategory(false);
+                          }
+                        }}
+                        className="rounded-xl border border-teal-200 bg-teal-50/60 p-3 space-y-2"
+                      >
+                        <label className="block text-xs font-extrabold text-teal-950">
+                          إضافة تصنيف جديد
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            autoFocus
+                            maxLength={60}
+                            value={newCategoryLabel}
+                            onChange={(e) => setNewCategoryLabel(e.target.value)}
+                            placeholder="مثال: كاميرات شبكية، طابعات باركود، شواحن أصلية..."
+                            className="flex-1 rounded-lg border border-teal-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-teal-600 focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={savingNewCategory || newCategoryLabel.trim().length < 2}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-teal-700 disabled:opacity-50"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            {savingNewCategory ? 'جاري الحفظ...' : 'إضافة'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {/* Custom Categories */}
+                    <div className="space-y-2">
+                      <h4 className="text-xs font-extrabold text-slate-800">
+                        التصنيفات المخصصة ({customCategories.length})
+                      </h4>
+                      {customCategories.length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-slate-200 p-3 text-center text-xs text-slate-400">
+                          لم تتم إضافة تصنيفات مخصصة بعد. أضف أول تصنيف من الأعلى.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {customCategories.map((cat) => {
+                            const count = products.filter(
+                              (pr) => resolveProductCategory(pr, customCategories) === cat.slug,
+                            ).length;
+                            return (
+                              <div
+                                key={cat.id}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-teal-200 bg-white px-3 py-2 text-xs"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setProdCategoryFilter(cat.slug);
+                                    setProdPage(1);
+                                    setCategoriesModalOpen(false);
+                                  }}
+                                  className="flex items-center gap-1.5 text-start font-bold text-slate-800 hover:text-teal-700 truncate"
+                                  title="اضغط لعرض أصناف هذا التصنيف"
+                                >
+                                  <span className="truncate">{cat.label}</span>
+                                  <span className="rounded bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[10px] font-mono text-teal-800">
+                                    {count}
+                                  </span>
+                                </button>
+                                {onDeleteStoreCategory && canDeleteProductPerm && (
+                                  <button
+                                    type="button"
+                                    disabled={deletingCategoryId === cat.id}
+                                    onClick={async () => {
+                                      setDeletingCategoryId(cat.id);
+                                      try {
+                                        await onDeleteStoreCategory(cat.id);
+                                      } finally {
+                                        setDeletingCategoryId(null);
+                                      }
+                                    }}
+                                    title="حذف التصنيف المخصص"
+                                    className="rounded p-1 text-rose-500 hover:bg-rose-50 disabled:opacity-40"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Built-in Categories */}
+                    <div className="space-y-2">
+                      <h4 className="text-xs font-extrabold text-slate-800">
+                        التصنيفات الأساسية ({BUILT_IN_CATEGORY_KEYS.length}) — اضغط على أي تصنيف للفلترة
+                      </h4>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                        {BUILT_IN_CATEGORY_KEYS.map((catKey) => {
+                          const count = products.filter(
+                            (pr) => resolveProductCategory(pr, customCategories) === catKey,
+                          ).length;
+                          const isSelected = prodCategoryFilter === catKey;
+                          return (
+                            <button
+                              key={catKey}
+                              type="button"
+                              onClick={() => {
+                                setProdCategoryFilter(isSelected ? 'all' : catKey);
+                                setProdPage(1);
+                                setCategoriesModalOpen(false);
+                              }}
+                              className={`flex items-center justify-between gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors ${
+                                isSelected
+                                  ? 'border-sky-500 bg-sky-50 text-sky-900'
+                                  : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-sky-50/60'
+                              }`}
+                            >
+                              <span className="truncate">{CATEGORY_LABELS[catKey]}</span>
+                              <span className="rounded bg-white border border-slate-200 px-1 py-0.5 text-[10px] font-mono text-slate-600">
+                                {count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         );
       })()}

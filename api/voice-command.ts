@@ -1,4 +1,5 @@
-type VoiceMode = 'ticket' | 'sales' | 'expense' | 'quotation' | 'global';
+type VoiceMode = 'ticket' | 'sales' | 'expense' | 'quotation' | 'purchase' | 'global';
+type FocusedMode = 'ticket' | 'sales' | 'expense' | 'quotation' | 'purchase';
 
 interface VercelReq {
   method?: string;
@@ -22,7 +23,59 @@ const EXPENSE_CATEGORY_LIST = [
   'مصروفات أخرى',
 ];
 
+const VALID_ADMIN_TABS = [
+  'sales',
+  'purchases',
+  'quotations',
+  'tickets',
+  'payment_voucher',
+  'receipt_voucher',
+  'products',
+  'stocktake',
+  'shortages',
+  'customers_dir',
+  'suppliers_dir',
+  'treasury',
+  'reports',
+  'daily_report',
+  'technicians',
+  'orders',
+  'users',
+  'backup',
+];
+
 const MODEL_NAME = 'gemini-3.5-flash-lite';
+
+async function callGeminiStructured(
+  apiKey: string,
+  parts: Record<string, unknown>[],
+  responseSchema: Record<string, unknown>,
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number; detail: string }> {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const upstream = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts }],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        responseSchema,
+      },
+    }),
+  });
+
+  const rawText = await upstream.text();
+  if (!upstream.ok) {
+    return { ok: false, status: upstream.status, detail: rawText.slice(0, 400) };
+  }
+
+  const apiJson = JSON.parse(rawText) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const modelText = apiJson.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+  return { ok: true, data: JSON.parse(modelText) as Record<string, unknown> };
+}
 
 export default async function handler(req: VercelReq, res: VercelRes) {
   res.setHeader('Cache-Control', 'no-store');
@@ -61,6 +114,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     body.mode === 'sales' ||
     body.mode === 'expense' ||
     body.mode === 'quotation' ||
+    body.mode === 'purchase' ||
     body.mode === 'global'
       ? body.mode
       : 'ticket';
@@ -131,9 +185,6 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         .join('\n')
     : '';
 
-  let prompt = '';
-  let responseSchema: Record<string, unknown> = {};
-
   const smartBundleRules = [
     'قواعد الذكاء والالتزام بالموديل والملحقات التلقائية (مهم جداً):',
     '1) الالتزام الصارم برقم الموديل: إذا ذكر المتحدث رقم موديل معين (مثلاً "لابتوب ديل 5420"، "اتش بي 840 جي 5"، "ماوس زد إم 03" = ZM-03، "طابعة 1102") فيجب الالتزام بنفس رقم الموديل حرفياً في modelCode و name، ومطابقته بـ matchedProductId فقط إذا كان الصنف في القائمة يحمل نفس رقم الموديل فعلاً! يُمنع تماماً استبدال موديل بموديل مختلف من القائمة.',
@@ -154,133 +205,168 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     '4) إذا ذكر المتحدث صراحةً "بدون ملحقات" أو "فقط"، ضع excludeAccessories: true ولا تضف ملحقات تلقائية. ولا تكرر أي ملحق ذكره المتحدث بنفسه.',
   ].join('\n');
 
-  if (mode === 'global') {
-    prompt = [
-      'أنت المساعد الصوتي الشامل (Global AI Assistant) لبرنامج إدارة «مركز التقنية الحديثة - صلالة» بسلطنة عمان (الريال العماني OMR).',
-      'يمكن للمستخدم من أي مكان داخل أو خارج البرنامج أن يطلب منك التنقل لأي شاشة وتنفيذ عملية مباشرة!',
-      'استمع للأمر الصوتي (بالعربية أو الإنجليزية أو اللهجة العمانية/المصرية/الخليجية) وأعد JSON فقط يحدد النية (intent) والشاشة المستهدفة (targetTab) والبيانات المطلوبة:',
-      '',
-      'قائمة الشاشات المتاحة (targetTab):',
-      '- "sales": المبيعات / فاتورة بيع / كاشير',
-      '- "purchases": المشتريات / فاتورة شراء / توريد بضاعة',
-      '- "quotations": عروض الأسعار / عرض سعر',
-      '- "tickets": الصيانة / كرت صيانة / تيكت صيانة / تذكرة صيانة',
-      '- "payment_voucher": سندات الصرف / المصروفات / سداد مورد',
-      '- "receipt_voucher": سندات القبض / تحصيل من عميل',
-      '- "products": البضاعة / الأصناف / المخزن',
-      '- "stocktake": جرد المخزون',
-      '- "shortages": النواقص',
-      '- "customers_dir": العملاء / كشف حساب عميل',
-      '- "suppliers_dir": الموردين',
-      '- "treasury": الخزينة / الصندوق / البنوك',
-      '- "reports": التقارير / الأرباح',
-      '- "daily_report": التقرير اليومي',
-      '- "technicians": الفنيين',
-      '- "orders": طلبات المتجر',
-      '- "users": المستخدمين والصلاحيات',
-      '- "backup": النسخ الاحتياطي',
-      '',
-      'قواعد تحديد intent:',
-      '- إذا طلب فقط فتح/الذهاب لشاشة بدون تفاصيل عملية (مثلاً "افتح الخزينة" أو "ادخل على التقارير") -> intent: "navigate" مع targetTab المناسب.',
-      '- إذا طلب تسجيل تذكرة/تيكت صيانة -> intent: "ticket"، targetTab: "tickets"، وعبّئ كائن ticket (customerName, customerPhone, deviceType, deviceBrand بالموديل الدقيق، issueSummary, serviceMode, area, address, quoteAmount, quoteNote, matchedTechId).',
-      '- إذا طلب فاتورة مبيعات/بيع -> intent: "sales"، targetTab: "sales"، وعبّئ كائن sales (matchedCustomerId, customerName, customerPhone, paymentChoice, discount, notes, excludeAccessories, items) مع تطبيق قواعد الذكاء والملحقات أدناه!',
-      '- إذا طلب عرض سعر -> intent: "quotation"، targetTab: "quotations"، وعبّئ كائن quotation (matchedCustomerId, customerName, customerPhone, customerCompany, discount, validDays, notes, excludeAccessories, items) مع تطبيق قواعد الذكاء والملحقات أدناه!',
-      '- إذا طلب تسجيل مصروف / سند صرف -> intent: "expense"، targetTab: "payment_voucher"، وعبّئ كائن expense (title, category من القائمة المعتمدة، amount, paymentAccount, matchedSupplierId, supplierName, notes).',
-      '- إذا طلب فاتورة مشتريات / شراء من مورد -> intent: "purchase"، targetTab: "purchases"، وعبّئ كائن purchase (matchedSupplierId, supplierName, supplierPhone, paymentType: "cash"|"credit"|"bank", discount, notes, items: [{ matchedProductId, name, qty, unitCost }]).',
-      `- بنود المصروفات المعتمدة لـ expense.category: ${EXPENSE_CATEGORY_LIST.join(' ، ')}.`,
-      '- summaryAr: جملة عربية قصيرة وواضحة تصف ما سيتم فعله (مثلاً: "فتح المبيعات وتعبئة فاتورة لابتوب ديل 5420 مع ملحقاته").',
-      '',
-      smartBundleRules,
-      customersHint ? `\nقائمة العملاء (id|الاسم):\n${customersHint}` : '',
-      suppliersHint ? `\nقائمة الموردين (id|الاسم):\n${suppliersHint}` : '',
-      techHint ? `\nقائمة الفنيين (id|الاسم):\n${techHint}` : '',
-      productsHint ? `\nقائمة الأصناف المسجلة بالنظام (id|الاسم [الماركة] {القسم} (المواصفات) =السعر):\n${productsHint}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const bundleItemSchema = {
-      type: 'OBJECT',
-      properties: {
-        matchedProductId: { type: 'STRING' },
-        modelCode: { type: 'STRING' },
-        name: { type: 'STRING' },
-        qty: { type: 'NUMBER' },
-        unitPrice: { type: 'NUMBER' },
-        isAutoAccessory: { type: 'BOOLEAN' },
-      },
-      required: ['name', 'qty'],
-    };
-
-    responseSchema = {
-      type: 'OBJECT',
-      properties: {
-        transcript: { type: 'STRING' },
-        intent: { type: 'STRING' },
-        targetTab: { type: 'STRING' },
-        summaryAr: { type: 'STRING' },
-        ticket: {
+  const buildFocusedSpec = (
+    targetMode: FocusedMode,
+  ): { prompt: string; schema: Record<string, unknown> } => {
+    if (targetMode === 'ticket') {
+      return {
+        prompt: [
+          'أنت مساعد ذكي لمركز صيانة كمبيوتر وطابعات في صلالة بسلطنة عمان (الريال العماني OMR).',
+          'استخرج بيانات تذكرة الصيانة بدقة وبصيغة JSON فقط:',
+          '- transcript: النص الكامل لما قاله المتحدث بالعربية.',
+          '- customerName: اسم العميل (حرفان على الأقل إن ذُكر).',
+          '- customerPhone: رقم هاتف العميل بالأرقام الإنجليزية فقط (مثلاً 99123456) إن ذُكر.',
+          '- deviceType: نوع الجهاز (مثل: لابتوب، كمبيوتر مكتبي، طابعة، شاشة، جوال، راوتر، كاميرا مراقبة).',
+          '- deviceBrand: ماركة وموديل الجهاز بدقة وبنفس رقم الموديل الذي قاله المتحدث (مثل Dell Latitude 5420، HP EliteBook 840 G5، Canon MF3010).',
+          '- issueSummary: وصف العطل أو الخدمة المطلوبة بوضوح.',
+          '- serviceMode: "on_site" إذا طلب زيارة خارجية/في موقع العميل، وإلا "in_shop".',
+          '- area: المنطقة في صلالة إن ذُكرت (افتراضي "صلالة").',
+          '- address: العنوان التفصيلي إن ذُكر (افتراضي "داخل المحل").',
+          '- quoteAmount: التكلفة أو السعر المتفق عليه بالريال العماني كرقم (أو 0 إن لم يُذكر).',
+          '- quoteNote: ملاحظة إضافية إن ذُكرت.',
+          '- matchedTechId: إذا ذكر اسم أحد الفنيين أدناه فأعد معرّفه (id) وإلا "".',
+          techHint ? `\nقائمة الفنيين (id|الاسم):\n${techHint}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        schema: {
           type: 'OBJECT',
           properties: {
+            transcript: { type: 'STRING' },
             customerName: { type: 'STRING' },
             customerPhone: { type: 'STRING' },
             deviceType: { type: 'STRING' },
             deviceBrand: { type: 'STRING' },
             issueSummary: { type: 'STRING' },
-            serviceMode: { type: 'STRING' },
+            serviceMode: { type: 'STRING', enum: ['in_shop', 'on_site'] },
             area: { type: 'STRING' },
             address: { type: 'STRING' },
             quoteAmount: { type: 'NUMBER' },
             quoteNote: { type: 'STRING' },
             matchedTechId: { type: 'STRING' },
           },
+          required: ['transcript', 'customerName', 'issueSummary'],
         },
-        sales: {
+      };
+    }
+
+    if (targetMode === 'sales') {
+      return {
+        prompt: [
+          'أنت كاشير ومساعد مبيعات ذكي خبير في الكمبيوتر واللابتوبات وكاميرات المراقبة لمركز في صلالة (الريال العماني OMR).',
+          'استخرج بيانات فاتورة المبيعات بدقة وبصيغة JSON فقط:',
+          '- transcript: النص الكامل لما قاله المتحدث.',
+          '- matchedCustomerId: طابق اسم العميل المذكور مع قائمة العملاء المسجلين أدناه وأعد معرّفه (id) إن تطابق، وإلا "".',
+          '- customerName: اسم العميل (أو "عميل نقدي" إن لم يذكر اسماً).',
+          '- customerPhone: رقم الهاتف بالأرقام الإنجليزية إن ذُكر.',
+          '- paymentChoice: اختر قيمة واحدة فقط من: "cash" | "credit" | "bank_muscat" | "oman_arab_bank".',
+          '- discount: قيمة الخصم بالريال إن ذُكر، وإلا 0.',
+          '- notes: أي ملاحظة إضافية.',
+          '- excludeAccessories: true فقط إذا طلب المتحدث صراحةً "بدون ملحقات" أو "فقط"، وإلا false.',
+          '- items: قائمة الأصناف المطلوبة + الملحقات المتوافقة التلقائية. لكل صنف: matchedProductId (من القائمة أدناه بشرط تطابق الموديل بدقة)، modelCode (رقم الموديل المذكور إن وجد مثل 5420 أو ZM-03 أو 4CH)، name، qty (الكمية، افتراضي 1)، unitPrice (السعر إن ذكره المتحدث، وإلا 0 ليأخذ سعر الكتالوج)، isAutoAccessory (true للملحقات المضافة تلقائياً، false للأصناف التي ذكرها المتحدث).',
+          smartBundleRules,
+          customersHint ? `\nقائمة العملاء (id|الاسم):\n${customersHint}` : '',
+          productsHint
+            ? `\nقائمة الأصناف المسجلة بالنظام (id|الاسم [الماركة] {القسم} (المواصفات) =السعر):\n${productsHint}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        schema: {
           type: 'OBJECT',
           properties: {
+            transcript: { type: 'STRING' },
             matchedCustomerId: { type: 'STRING' },
             customerName: { type: 'STRING' },
             customerPhone: { type: 'STRING' },
-            paymentChoice: { type: 'STRING' },
+            paymentChoice: {
+              type: 'STRING',
+              enum: ['cash', 'credit', 'bank_muscat', 'oman_arab_bank'],
+            },
             discount: { type: 'NUMBER' },
             notes: { type: 'STRING' },
             excludeAccessories: { type: 'BOOLEAN' },
-            items: { type: 'ARRAY', items: bundleItemSchema },
+            items: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  matchedProductId: { type: 'STRING' },
+                  modelCode: { type: 'STRING' },
+                  name: { type: 'STRING' },
+                  qty: { type: 'NUMBER' },
+                  unitPrice: { type: 'NUMBER' },
+                  isAutoAccessory: { type: 'BOOLEAN' },
+                },
+                required: ['name', 'qty'],
+              },
+            },
           },
+          required: ['transcript', 'items'],
         },
-        quotation: {
+      };
+    }
+
+    if (targetMode === 'expense') {
+      return {
+        prompt: [
+          'أنت محاسب ذكي لتسجيل سندات الصرف والمصروفات في سلطنة عمان (الريال العماني OMR).',
+          'استخرج بيانات سند الصرف بدقة وبصيغة JSON فقط:',
+          '- transcript: النص الكامل لما قاله المتحدث.',
+          '- title: بيان المصروف واضحاً بالعربية.',
+          `- category: اختر الأنسب من هذه البنود فقط: ${EXPENSE_CATEGORY_LIST.join(' ، ')}.`,
+          '- amount: المبلغ بالريال العماني كرقم موجب.',
+          '- paymentAccount: قيمة واحدة فقط من "cash" | "bank_muscat" | "oman_arab_bank".',
+          '- matchedSupplierId: إذا ذكر سداد لمورد موجود بالقائمة أدناه فأعد معرّفه (id)، وإلا "".',
+          '- supplierName: اسم المورد إن ذُكر.',
+          '- notes: ملاحظات إضافية.',
+          suppliersHint ? `\nقائمة الموردين (id|الاسم):\n${suppliersHint}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        schema: {
           type: 'OBJECT',
           properties: {
-            matchedCustomerId: { type: 'STRING' },
-            customerName: { type: 'STRING' },
-            customerPhone: { type: 'STRING' },
-            customerCompany: { type: 'STRING' },
-            discount: { type: 'NUMBER' },
-            validDays: { type: 'NUMBER' },
-            notes: { type: 'STRING' },
-            excludeAccessories: { type: 'BOOLEAN' },
-            items: { type: 'ARRAY', items: bundleItemSchema },
-          },
-        },
-        expense: {
-          type: 'OBJECT',
-          properties: {
+            transcript: { type: 'STRING' },
             title: { type: 'STRING' },
             category: { type: 'STRING' },
             amount: { type: 'NUMBER' },
-            paymentAccount: { type: 'STRING' },
+            paymentAccount: { type: 'STRING', enum: ['cash', 'bank_muscat', 'oman_arab_bank'] },
             matchedSupplierId: { type: 'STRING' },
             supplierName: { type: 'STRING' },
             notes: { type: 'STRING' },
           },
+          required: ['transcript', 'title', 'category', 'amount'],
         },
-        purchase: {
+      };
+    }
+
+    if (targetMode === 'purchase') {
+      return {
+        prompt: [
+          'أنت محاسب مشتريات ذكي لمركز كمبيوتر وصيانة في صلالة (الريال العماني OMR).',
+          'استخرج بيانات فاتورة المشتريات بدقة وبصيغة JSON فقط:',
+          '- matchedSupplierId: طابق اسم المورد مع القائمة أدناه وأعد معرّفه (id) إن وجد، وإلا "".',
+          '- supplierName: اسم المورد.',
+          '- supplierPhone: رقم هاتف المورد إن ذُكر.',
+          '- paymentType: قيمة واحدة فقط من "cash" | "credit" | "bank".',
+          '- discount: الخصم إن ذُكر، وإلا 0.',
+          '- notes: ملاحظات إضافية.',
+          '- items: قائمة الأصناف المشتراة. لكل صنف: matchedProductId (من القائمة أدناه بشرط تطابق الموديل بدقة)، name، qty، unitCost (سعر الشراء للوحدة إن ذُكر وإلا 0).',
+          suppliersHint ? `\nقائمة الموردين (id|الاسم):\n${suppliersHint}` : '',
+          productsHint
+            ? `\nقائمة الأصناف المسجلة بالنظام (id|الاسم [الماركة] {القسم}):\n${productsHint}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        schema: {
           type: 'OBJECT',
           properties: {
             matchedSupplierId: { type: 'STRING' },
             supplierName: { type: 'STRING' },
             supplierPhone: { type: 'STRING' },
-            paymentType: { type: 'STRING' },
+            paymentType: { type: 'STRING', enum: ['cash', 'credit', 'bank'] },
             discount: { type: 'NUMBER' },
             notes: { type: 'STRING' },
             items: {
@@ -297,223 +383,179 @@ export default async function handler(req: VercelReq, res: VercelRes) {
               },
             },
           },
+          required: ['items'],
         },
-      },
-      required: ['transcript', 'intent', 'targetTab', 'summaryAr'],
-    };
-  } else if (mode === 'ticket') {
-    prompt = [
-      'أنت مساعد ذكي لمركز صيانة كمبيوتر وطابعات في صلالة بسلطنة عمان (الريال العماني OMR).',
-      'استمع للتسجيل الصوتي (بالعربية أو الإنجليزية أو اللهجة العمانية/المصرية/الخليجية) واستخرج بيانات تذكرة الصيانة بدقة وبصيغة JSON فقط:',
-      '- transcript: النص الكامل لما قاله المتحدث بالعربية.',
-      '- customerName: اسم العميل (حرفان على الأقل إن ذُكر).',
-      '- customerPhone: رقم هاتف العميل بالأرقام الإنجليزية فقط (مثلاً 99123456) إن ذُكر.',
-      '- deviceType: نوع الجهاز (مثل: لابتوب، كمبيوتر مكتبي، طابعة، شاشة، جوال، راوتر، كاميرا مراقبة).',
-      '- deviceBrand: ماركة وموديل الجهاز بدقة وبنفس رقم الموديل الذي قاله المتحدث (مثل Dell Latitude 5420، HP EliteBook 840 G5، Canon MF3010).',
-      '- issueSummary: وصف العطل أو الخدمة المطلوبة بوضوح.',
-      '- serviceMode: "on_site" إذا طلب زيارة خارجية/في موقع العميل، وإلا "in_shop".',
-      '- area: المنطقة في صلالة إن ذُكرت (افتراضي "صلالة").',
-      '- address: العنوان التفصيلي إن ذُكر (افتراضي "داخل المحل").',
-      '- quoteAmount: التكلفة أو السعر المتفق عليه بالريال العماني كرقم (أو 0 إن لم يُذكر).',
-      '- quoteNote: ملاحظة إضافية إن ذُكرت.',
-      '- matchedTechId: إذا ذكر اسم أحد الفنيين أدناه فأعد معرّفه (id) وإلا "".',
-      techHint ? `\nقائمة الفنيين (id|الاسم):\n${techHint}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+      };
+    }
 
-    responseSchema = {
-      type: 'OBJECT',
-      properties: {
-        transcript: { type: 'STRING' },
-        customerName: { type: 'STRING' },
-        customerPhone: { type: 'STRING' },
-        deviceType: { type: 'STRING' },
-        deviceBrand: { type: 'STRING' },
-        issueSummary: { type: 'STRING' },
-        serviceMode: { type: 'STRING' },
-        area: { type: 'STRING' },
-        address: { type: 'STRING' },
-        quoteAmount: { type: 'NUMBER' },
-        quoteNote: { type: 'STRING' },
-        matchedTechId: { type: 'STRING' },
-      },
-      required: ['transcript', 'customerName', 'issueSummary'],
-    };
-  } else if (mode === 'sales') {
-    prompt = [
-      'أنت كاشير ومساعد مبيعات ذكي خبير في الكمبيوتر واللابتوبات وكاميرات المراقبة لمركز في صلالة (الريال العماني OMR).',
-      'استمع للأمر الصوتي واستخرج بيانات فاتورة المبيعات بدقة وبصيغة JSON فقط:',
-      '- transcript: النص الكامل لما قاله المتحدث.',
-      '- matchedCustomerId: طابق اسم العميل المذكور مع قائمة العملاء المسجلين أدناه وأعد معرّفه (id) إن تطابق، وإلا "".',
-      '- customerName: اسم العميل (أو "عميل نقدي" إن لم يذكر اسماً).',
-      '- customerPhone: رقم الهاتف بالأرقام الإنجليزية إن ذُكر.',
-      '- paymentChoice: "credit" إذا آجل/دين، "bank_muscat" إذا بنك مسقط، "oman_arab_bank" إذا بنك عمان العربي، وإلا "cash".',
-      '- discount: قيمة الخصم بالريال إن ذُكر، وإلا 0.',
-      '- notes: أي ملاحظة إضافية.',
-      '- excludeAccessories: true فقط إذا طلب المتحدث صراحةً "بدون ملحقات" أو "فقط"، وإلا false.',
-      '- items: قائمة الأصناف المطلوبة + الملحقات المتوافقة التلقائية. لكل صنف: matchedProductId (من القائمة أدناه بشرط تطابق الموديل بدقة)، modelCode (رقم الموديل المذكور إن وجد مثل 5420 أو ZM-03 أو 4CH)، name، qty (الكمية، افتراضي 1)، unitPrice (السعر إن ذكره المتحدث، وإلا 0 ليأخذ سعر الكتالوج)، isAutoAccessory (true للملحقات المضافة تلقائياً، false للأصناف التي ذكرها المتحدث).',
-      smartBundleRules,
-      customersHint ? `\nقائمة العملاء (id|الاسم):\n${customersHint}` : '',
-      productsHint ? `\nقائمة الأصناف المسجلة بالنظام (id|الاسم [الماركة] {القسم} (المواصفات) =السعر):\n${productsHint}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    responseSchema = {
-      type: 'OBJECT',
-      properties: {
-        transcript: { type: 'STRING' },
-        matchedCustomerId: { type: 'STRING' },
-        customerName: { type: 'STRING' },
-        customerPhone: { type: 'STRING' },
-        paymentChoice: { type: 'STRING' },
-        discount: { type: 'NUMBER' },
-        notes: { type: 'STRING' },
-        excludeAccessories: { type: 'BOOLEAN' },
-        items: {
-          type: 'ARRAY',
-          items: {
-            type: 'OBJECT',
-            properties: {
-              matchedProductId: { type: 'STRING' },
-              modelCode: { type: 'STRING' },
-              name: { type: 'STRING' },
-              qty: { type: 'NUMBER' },
-              unitPrice: { type: 'NUMBER' },
-              isAutoAccessory: { type: 'BOOLEAN' },
-            },
-            required: ['name', 'qty'],
-          },
-        },
-      },
-      required: ['transcript', 'items'],
-    };
-  } else if (mode === 'expense') {
-    prompt = [
-      'أنت محاسب ذكي لتسجيل سندات الصرف والمصروفات في سلطنة عمان (الريال العماني OMR).',
-      'استمع للأمر الصوتي واستخرج بيانات سند الصرف بدقة وبصيغة JSON فقط:',
-      '- transcript: النص الكامل لما قاله المتحدث.',
-      '- title: بيان المصروف واضحاً بالعربية.',
-      `- category: اختر الأنسب من هذه البنود فقط: ${EXPENSE_CATEGORY_LIST.join(' ، ')}.`,
-      '- amount: المبلغ بالريال العماني كرقم موجب.',
-      '- paymentAccount: "bank_muscat" إذا بنك مسقط، "oman_arab_bank" إذا بنك عمان العربي، وإلا "cash".',
-      '- matchedSupplierId: إذا ذكر سداد لمورد موجود بالقائمة أدناه فأعد معرّفه (id)، وإلا "".',
-      '- supplierName: اسم المورد إن ذُكر.',
-      '- notes: ملاحظات إضافية.',
-      suppliersHint ? `\nقائمة الموردين (id|الاسم):\n${suppliersHint}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    responseSchema = {
-      type: 'OBJECT',
-      properties: {
-        transcript: { type: 'STRING' },
-        title: { type: 'STRING' },
-        category: { type: 'STRING' },
-        amount: { type: 'NUMBER' },
-        paymentAccount: { type: 'STRING' },
-        matchedSupplierId: { type: 'STRING' },
-        supplierName: { type: 'STRING' },
-        notes: { type: 'STRING' },
-      },
-      required: ['transcript', 'title', 'category', 'amount'],
-    };
-  } else {
     // quotation
-    prompt = [
-      'أنت مهندس ومساعد ذكي خبير لإعداد عروض الأسعار للكمبيوتر واللابتوبات وكاميرات المراقبة في مركز بصلالة (الريال العماني OMR).',
-      'استمع للأمر الصوتي واستخرج بيانات عرض السعر بدقة وبصيغة JSON فقط:',
-      '- transcript: النص الكامل لما قاله المتحدث.',
-      '- matchedCustomerId: طابق اسم العميل مع قائمة العملاء المسجلين أدناه وأعد معرّفه (id) إن وجد، وإلا "".',
-      '- customerName: اسم العميل أو الجهة.',
-      '- customerPhone: رقم الهاتف إن ذُكر.',
-      '- customerCompany: اسم الشركة أو المؤسسة إن ذُكر.',
-      '- discount: الخصم إن ذُكر، وإلا 0.',
-      '- validDays: عدد أيام صلاحية العرض إن ذُكر (افتراضي 7).',
-      '- notes: ملاحظات إضافية.',
-      '- excludeAccessories: true فقط إذا طلب المتحدث صراحةً "بدون ملحقات" أو "فقط"، وإلا false.',
-      '- items: قائمة الأصناف/الخدمات في العرض + الملحقات المتوافقة التلقائية. لكل بند: matchedProductId (من القائمة أدناه بشرط تطابق الموديل بدقة)، modelCode (رقم الموديل المذكور إن وجد)، name، qty (افتراضي 1)، unitPrice (السعر إن ذُكر، وإلا 0 ليأخذ سعر الكتالوج)، isAutoAccessory (true للملحقات المضافة تلقائياً).',
-      smartBundleRules,
-      customersHint ? `\nقائمة العملاء (id|الاسم):\n${customersHint}` : '',
-      productsHint ? `\nقائمة الأصناف المسجلة بالنظام (id|الاسم [الماركة] {القسم} (المواصفات) =السعر):\n${productsHint}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    responseSchema = {
-      type: 'OBJECT',
-      properties: {
-        transcript: { type: 'STRING' },
-        matchedCustomerId: { type: 'STRING' },
-        customerName: { type: 'STRING' },
-        customerPhone: { type: 'STRING' },
-        customerCompany: { type: 'STRING' },
-        discount: { type: 'NUMBER' },
-        validDays: { type: 'NUMBER' },
-        notes: { type: 'STRING' },
-        excludeAccessories: { type: 'BOOLEAN' },
-        items: {
-          type: 'ARRAY',
+    return {
+      prompt: [
+        'أنت مهندس ومساعد ذكي خبير لإعداد عروض الأسعار للكمبيوتر واللابتوبات وكاميرات المراقبة في مركز بصلالة (الريال العماني OMR).',
+        'استخرج بيانات عرض السعر بدقة وبصيغة JSON فقط:',
+        '- transcript: النص الكامل لما قاله المتحدث.',
+        '- matchedCustomerId: طابق اسم العميل مع قائمة العملاء المسجلين أدناه وأعد معرّفه (id) إن وجد، وإلا "".',
+        '- customerName: اسم العميل أو الجهة.',
+        '- customerPhone: رقم الهاتف إن ذُكر.',
+        '- customerCompany: اسم الشركة أو المؤسسة إن ذُكر.',
+        '- discount: الخصم إن ذُكر، وإلا 0.',
+        '- validDays: عدد أيام صلاحية العرض إن ذُكر (افتراضي 7).',
+        '- notes: ملاحظات إضافية.',
+        '- excludeAccessories: true فقط إذا طلب المتحدث صراحةً "بدون ملحقات" أو "فقط"، وإلا false.',
+        '- items: قائمة الأصناف/الخدمات في العرض + الملحقات المتوافقة التلقائية. لكل بند: matchedProductId (من القائمة أدناه بشرط تطابق الموديل بدقة)، modelCode (رقم الموديل المذكور إن وجد)، name، qty (افتراضي 1)، unitPrice (السعر إن ذُكر، وإلا 0 ليأخذ سعر الكتالوج)، isAutoAccessory (true للملحقات المضافة تلقائياً).',
+        smartBundleRules,
+        customersHint ? `\nقائمة العملاء (id|الاسم):\n${customersHint}` : '',
+        productsHint
+          ? `\nقائمة الأصناف المسجلة بالنظام (id|الاسم [الماركة] {القسم} (المواصفات) =السعر):\n${productsHint}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      schema: {
+        type: 'OBJECT',
+        properties: {
+          transcript: { type: 'STRING' },
+          matchedCustomerId: { type: 'STRING' },
+          customerName: { type: 'STRING' },
+          customerPhone: { type: 'STRING' },
+          customerCompany: { type: 'STRING' },
+          discount: { type: 'NUMBER' },
+          validDays: { type: 'NUMBER' },
+          notes: { type: 'STRING' },
+          excludeAccessories: { type: 'BOOLEAN' },
           items: {
-            type: 'OBJECT',
-            properties: {
-              matchedProductId: { type: 'STRING' },
-              modelCode: { type: 'STRING' },
-              name: { type: 'STRING' },
-              qty: { type: 'NUMBER' },
-              unitPrice: { type: 'NUMBER' },
-              isAutoAccessory: { type: 'BOOLEAN' },
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                matchedProductId: { type: 'STRING' },
+                modelCode: { type: 'STRING' },
+                name: { type: 'STRING' },
+                qty: { type: 'NUMBER' },
+                unitPrice: { type: 'NUMBER' },
+                isAutoAccessory: { type: 'BOOLEAN' },
+              },
+              required: ['name', 'qty'],
             },
-            required: ['name', 'qty'],
           },
         },
+        required: ['transcript', 'items'],
       },
-      required: ['transcript', 'items'],
     };
-  }
-
-  const parts: Record<string, unknown>[] = [{ text: prompt }];
-  if (rawAudio) {
-    parts.push({ inlineData: { mimeType, data: rawAudio } });
-  }
-  if (textCommand) {
-    parts.push({ text: `أمر المستخدم:\n${textCommand}` });
-  }
+  };
 
   try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const upstream = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          responseSchema,
-        },
-      }),
-    });
+    if (mode === 'global') {
+      // Step 1: Fast, ultra-accurate intent & navigation router + audio transcription
+      const routerPrompt = [
+        'أنت الموجه الصوتي الشامل لبرنامج «مركز التقنية الحديثة - صلالة».',
+        'استمع للتسجيل الصوتي (أو اقرأ النص) وأعد JSON يحدد بدقة:',
+        '- transcript: النص الكامل لما قاله المتحدث حرفياً مع الحفاظ على كل أرقام الموديلات والهواتف والكميات والأسعار.',
+        '- intent: اختر قيمة واحدة فقط:',
+        '  * "navigate": إذا طلب فقط فتح/الذهاب لشاشة بدون طلب إنشاء فاتورة/تذكرة/مصروف/عرض سعر.',
+        '  * "sales": إذا طلب عمل فاتورة مبيعات / بيع أصناف.',
+        '  * "quotation": إذا طلب عمل عرض سعر.',
+        '  * "ticket": إذا طلب تسجيل تيكت / كرت / تذكرة صيانة.',
+        '  * "expense": إذا طلب تسجيل مصروف / سند صرف / سداد لمورد.',
+        '  * "purchase": إذا طلب تسجيل فاتورة مشتريات / شراء بضاعة من مورد.',
+        '- targetTab: الشاشة المستهدفة من القائمة المعتمدة فقط:',
+        '  sales (المبيعات) | purchases (المشتريات) | quotations (عروض الأسعار) | tickets (الصيانة) | payment_voucher (سندات الصرف/المصروفات) | receipt_voucher (سندات القبض) | products (البضاعة/الأصناف) | stocktake (الجرد) | shortages (النواقص) | customers_dir (العملاء) | suppliers_dir (الموردين) | treasury (الخزينة) | reports (التقارير) | daily_report (التقرير اليومي) | technicians (الفنيين) | orders (طلبات المتجر) | users (المستخدمين) | backup (النسخ الاحتياطي).',
+        '- summaryAr: جملة عربية قصيرة ومفيدة توضح الإجراء.',
+      ].join('\n');
 
-    const rawText = await upstream.text();
-    if (!upstream.ok) {
-      console.error('Gemini voice upstream error:', upstream.status, rawText.slice(0, 400));
-      return res.status(502).json({
-        ok: false,
-        code: 'VOICE_ERROR',
-        message: `تعذّر تحليل التسجيل الصوتي (${upstream.status})، حاول التحدث بوضوح وأعد المحاولة.`,
+      const routerSchema = {
+        type: 'OBJECT',
+        properties: {
+          transcript: { type: 'STRING' },
+          intent: {
+            type: 'STRING',
+            enum: ['navigate', 'ticket', 'sales', 'quotation', 'expense', 'purchase'],
+          },
+          targetTab: {
+            type: 'STRING',
+            enum: VALID_ADMIN_TABS,
+          },
+          summaryAr: { type: 'STRING' },
+        },
+        required: ['transcript', 'intent', 'targetTab', 'summaryAr'],
+      };
+
+      const step1Parts: Record<string, unknown>[] = [{ text: routerPrompt }];
+      if (rawAudio) step1Parts.push({ inlineData: { mimeType, data: rawAudio } });
+      if (textCommand) step1Parts.push({ text: `أمر المستخدم:\n${textCommand}` });
+
+      const step1 = await callGeminiStructured(apiKey, step1Parts, routerSchema);
+      if (!step1.ok) {
+        console.error('Gemini global router error:', step1.status, step1.detail);
+        return res.status(502).json({
+          ok: false,
+          code: 'VOICE_ERROR',
+          message: `تعذّر تحليل الأمر الصوتي (${step1.status})، حاول التحدث بوضوح وأعد المحاولة.`,
+        });
+      }
+
+      const routeData = step1.data;
+      const transcript = String(routeData.transcript || textCommand || '').trim();
+      const intent = String(routeData.intent || 'navigate') as
+        | 'navigate'
+        | FocusedMode;
+      const targetTab = String(routeData.targetTab || 'sales');
+      const summaryAr = String(routeData.summaryAr || '');
+
+      if (intent === 'navigate') {
+        return res.status(200).json({
+          ok: true,
+          mode: 'global',
+          data: { transcript, intent, targetTab, summaryAr },
+        });
+      }
+
+      // Step 2: Focused extraction with full catalog + smart bundling rules on the exact transcript
+      const focused = buildFocusedSpec(intent);
+      const step2 = await callGeminiStructured(
+        apiKey,
+        [{ text: focused.prompt }, { text: `أمر المستخدم:\n${transcript}` }],
+        focused.schema,
+      );
+      if (!step2.ok) {
+        console.error('Gemini global step2 error:', step2.status, step2.detail);
+        return res.status(502).json({
+          ok: false,
+          code: 'VOICE_ERROR',
+          message: `تعذّر استخراج تفاصيل الأمر الصوتي (${step2.status})، أعد المحاولة.`,
+        });
+      }
+
+      return res.status(200).json({
+        ok: true,
+        mode: 'global',
+        data: {
+          transcript,
+          intent,
+          targetTab,
+          summaryAr,
+          [intent]: step2.data,
+        },
       });
     }
 
-    const apiJson = JSON.parse(rawText) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const modelText = apiJson.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    const parsed = JSON.parse(modelText);
+    // Direct single-screen mode
+    const focused = buildFocusedSpec(mode);
+    const parts: Record<string, unknown>[] = [{ text: focused.prompt }];
+    if (rawAudio) parts.push({ inlineData: { mimeType, data: rawAudio } });
+    if (textCommand) parts.push({ text: `أمر المستخدم:\n${textCommand}` });
 
-    return res.status(200).json({ ok: true, mode, data: parsed });
+    const result = await callGeminiStructured(apiKey, parts, focused.schema);
+    if (!result.ok) {
+      console.error('Gemini voice upstream error:', result.status, result.detail);
+      return res.status(502).json({
+        ok: false,
+        code: 'VOICE_ERROR',
+        message: `تعذّر تحليل التسجيل الصوتي (${result.status})، حاول التحدث بوضوح وأعد المحاولة.`,
+      });
+    }
+
+    return res.status(200).json({ ok: true, mode, data: result.data });
   } catch (err) {
     console.error('Voice handler exception:', err);
     return res.status(500).json({

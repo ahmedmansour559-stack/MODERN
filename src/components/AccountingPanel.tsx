@@ -2159,7 +2159,12 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
             </div>
 
             {showAddSupplierForm && allowAddSupplier && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3"
+                onClick={resetSupplierForm}
+              >
               <form
+                onClick={(e) => e.stopPropagation()}
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!supName.trim()) return;
@@ -2186,26 +2191,28 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     setBusy(false);
                   }
                 }}
-                className="rounded-xl border-2 border-rose-300 bg-rose-50/50 p-3 space-y-2.5"
+                className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-2xl border-2 border-rose-300 bg-white shadow-2xl p-4 space-y-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-rose-950">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-rose-100">
+                  <span className="text-sm font-extrabold text-rose-950">
                     {editingSupplierId ? `تعديل بيانات المورد: ${supName}` : 'إضافة مورد جديد ببيانات كاملة'}
                   </span>
                   <button
                     type="button"
                     onClick={resetSupplierForm}
-                    className="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100"
                   >
-                    إلغاء
+                    <X className="h-3.5 w-3.5" />
+                    إغلاق
                   </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                   <div>
                     <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">اسم المورد *</label>
                     <input
                       type="text"
                       required
+                      autoFocus
                       placeholder="اسم المورد *"
                       value={supName}
                       onChange={(e) => setSupName(e.target.value)}
@@ -2309,6 +2316,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   </div>
                 </div>
               </form>
+              </div>
             )}
 
             {/* Action Toolbar for Selected Suppliers */}
@@ -2426,12 +2434,17 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
               </div>
             </div>
 
-            {/* Inline Quick Payment Voucher for Selected Supplier */}
+            {/* Centered Floating Modal Quick Payment Voucher for Selected Supplier */}
             {quickExpSupplierId && (() => {
               const entry = supplierBalances.find((x) => x.supplier.id === quickExpSupplierId);
               if (!entry) return null;
               return (
+                <div
+                  className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3"
+                  onClick={() => setQuickExpSupplierId(null)}
+                >
                 <form
+                  onClick={(e) => e.stopPropagation()}
                   onSubmit={async (e) => {
                     e.preventDefault();
                     const amt = Number(quickExpAmount) || 0;
@@ -2456,31 +2469,32 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       setBusy(false);
                     }
                   }}
-                  className="rounded-xl border-2 border-rose-300 bg-rose-50/70 p-3 space-y-2 text-xs"
+                  className="w-full max-w-xl rounded-2xl border-2 border-rose-300 bg-white shadow-2xl p-4 space-y-3 text-xs"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-extrabold text-rose-950">
+                  <div className="flex items-center justify-between pb-2 border-b border-rose-100">
+                    <span className="text-sm font-extrabold text-rose-950">
                       سند صرف مباشر للمورد: {entry.supplier.name} (الرصيد: {formatOMR(entry.netPayable)})
                     </span>
-                    <button type="button" onClick={() => setQuickExpSupplierId(null)} className="rounded p-1 bg-white text-slate-500">
+                    <button type="button" onClick={() => setQuickExpSupplierId(null)} className="rounded-lg border border-slate-200 p-1 bg-white text-slate-500 hover:bg-slate-100">
                       <X className="h-4 w-4" />
                     </button>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <input
                       type="number"
                       step="0.001"
                       min="0.001"
                       required
+                      autoFocus
                       placeholder="المبلغ المصروف (ر.ع.) *"
                       value={quickExpAmount}
                       onChange={(e) => setQuickExpAmount(e.target.value)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-bold"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-bold"
                     />
                     <select
                       value={quickExpAccount}
                       onChange={(e) => setQuickExpAccount(e.target.value as TreasuryAccount)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold"
                     >
                       {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
                         <option key={acc} value={acc}>{TREASURY_ACCOUNT_LABELS[acc].ar}</option>
@@ -2491,13 +2505,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       placeholder="ملاحظات سند الصرف..."
                       value={quickExpNotes}
                       onChange={(e) => setQuickExpNotes(e.target.value)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                      className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-3 py-2"
                     />
-                    <button type="submit" disabled={busy} className="rounded-lg bg-rose-700 px-3 py-1.5 font-bold text-white hover:bg-rose-800">
+                    <button type="submit" disabled={busy} className="sm:col-span-2 rounded-lg bg-rose-700 px-4 py-2 font-extrabold text-white hover:bg-rose-800">
                       حفظ سند الصرف
                     </button>
                   </div>
                 </form>
+                </div>
               );
             })()}
 
@@ -4002,7 +4017,12 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
             </div>
 
             {showAddCustomerForm && allowAddCustomer && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3"
+                onClick={resetCustomerForm}
+              >
               <form
+                onClick={(e) => e.stopPropagation()}
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!custName.trim()) return;
@@ -4031,21 +4051,22 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     setBusy(false);
                   }
                 }}
-                className="rounded-xl border-2 border-emerald-300 bg-emerald-50/50 p-3 space-y-2.5"
+                className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-2xl border-2 border-emerald-300 bg-white shadow-2xl p-4 space-y-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-emerald-950">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-emerald-100">
+                  <span className="text-sm font-extrabold text-emerald-950">
                     {editingCustomerId ? `تعديل بيانات العميل: ${custName}` : 'إضافة عميل جديد ببيانات كاملة'}
                   </span>
                   <button
                     type="button"
                     onClick={resetCustomerForm}
-                    className="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100"
                   >
-                    إلغاء
+                    <X className="h-3.5 w-3.5" />
+                    إغلاق
                   </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                   <div>
                     <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">اسم العميل *</label>
                     <input
@@ -4154,6 +4175,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   </div>
                 </div>
               </form>
+              </div>
             )}
 
             {/* Selection Action Toolbar for Customers */}
@@ -4277,9 +4299,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
 
             {customerBalances.length > 0 && (
               <div className="space-y-2">
-                {/* Inline Quick Receipt Voucher linked directly from a selected customer */}
+                {/* Centered Floating Modal Quick Receipt Voucher linked directly from a selected customer */}
                 {quickReceiptEntry && (
+                  <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3"
+                    onClick={() => setQuickRecCustomerId(null)}
+                  >
                   <form
+                    onClick={(e) => e.stopPropagation()}
                     onSubmit={async (e) => {
                       e.preventDefault();
                       const amt = Number(quickRecAmount) || 0;
@@ -4309,41 +4336,42 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                         setBusy(false);
                       }
                     }}
-                    className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/70 p-3.5 space-y-2.5 shadow-xs"
+                    className="w-full max-w-xl rounded-2xl border-2 border-emerald-300 bg-white shadow-2xl p-4 space-y-3"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-emerald-100">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
                         <Receipt className="h-4 w-4 text-emerald-700 shrink-0" />
-                        <span className="font-bold text-emerald-950">
+                        <span className="text-sm font-extrabold text-emerald-950">
                           سند قبض مباشر للعميل: {quickReceiptEntry.ledger.name}
                         </span>
-                        <span className="rounded-md bg-white border border-rose-200 px-2 py-0.5 text-[11px] font-bold text-rose-700 tabular-nums">
+                        <span className="rounded-md bg-rose-50 border border-rose-200 px-2 py-0.5 text-[11px] font-bold text-rose-700 tabular-nums">
                           الرصيد الحالي: {formatOMR(Math.abs(quickReceiptEntry.netDebt))}
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => setQuickRecCustomerId(null)}
-                        className="rounded-lg border border-emerald-200 bg-white p-1 text-slate-500 hover:text-slate-900"
+                        className="rounded-lg border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                       >
                         <X className="h-4 w-4" />
                       </button>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <input
                         type="number"
                         step="0.001"
                         min={0.001}
                         required
+                        autoFocus
                         placeholder="المبلغ المقبوض (ر.ع.) *"
                         value={quickRecAmount}
                         onChange={(e) => setQuickRecAmount(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold"
+                        className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold"
                       />
                       <select
                         value={quickRecAccount}
                         onChange={(e) => setQuickRecAccount(e.target.value as TreasuryAccount)}
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold"
+                        className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
                       >
                         {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
                           <option key={acc} value={acc}>
@@ -4356,17 +4384,18 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                         placeholder="رقم فاتورة مرجعية (اختياري)"
                         value={quickRecRefInvoice}
                         onChange={(e) => setQuickRecRefInvoice(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                        className="sm:col-span-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
                       />
                       <button
                         type="submit"
                         disabled={busy}
-                        className="rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                        className="sm:col-span-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
                       >
                         حفظ سند القبض
                       </button>
                     </div>
                   </form>
+                  </div>
                 )}
 
                 {/* Smart Search directly ABOVE Customer Names */}

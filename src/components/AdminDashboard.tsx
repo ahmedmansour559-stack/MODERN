@@ -5417,56 +5417,78 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              {/* Inline Quick Price Update Bar (Triggered from Toolbar "تعديل السعر") */}
+              {/* Centered Floating Modal for Quick Price Update (F4 or Toolbar "تعديل السعر") */}
               {quickPriceId && (() => {
                 const targetProd = products.find((p) => p.id === quickPriceId);
                 if (!targetProd) return null;
                 return (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs">
-                    <span className="font-bold text-emerald-950 truncate">
-                      تعديل سعر بيع: {targetProd.name} (الحالي: {formatOMR(targetProd.price)})
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="number"
-                        step="0.05"
-                        min={0}
-                        max={50000}
-                        autoFocus
-                        dir="ltr"
-                        value={quickPriceVal}
-                        onChange={(e) => setQuickPriceVal(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleSaveQuickPrice(targetProd);
-                          } else if (e.key === 'Escape') {
+                  <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3"
+                    onClick={() => {
+                      if (!savingQuickPrice) {
+                        setQuickPriceId(null);
+                        setQuickPriceVal('');
+                      }
+                    }}
+                  >
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="w-full max-w-md rounded-2xl border-2 border-emerald-300 bg-white shadow-2xl p-4 space-y-3 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-emerald-100">
+                        <span className="text-sm font-extrabold text-emerald-950 flex items-center gap-1.5">
+                          <Tag className="h-4 w-4 text-emerald-600" />
+                          تعديل سعر البيع السريع
+                        </span>
+                        <button
+                          type="button"
+                          disabled={savingQuickPrice}
+                          onClick={() => {
                             setQuickPriceId(null);
                             setQuickPriceVal('');
-                          }
-                        }}
-                        className="w-24 rounded-lg border border-emerald-400 bg-white px-2 py-1 text-xs font-bold text-slate-900 tabular-nums text-center focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={savingQuickPrice}
-                        onClick={() => handleSaveQuickPrice(targetProd)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        {savingQuickPrice ? '...' : 'حفظ السعر'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingQuickPrice}
-                        onClick={() => {
-                          setQuickPriceId(null);
-                          setQuickPriceVal('');
-                        }}
-                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
-                      >
-                        إلغاء
-                      </button>
+                          }}
+                          className="rounded-lg border border-slate-200 p-1 text-slate-500 hover:bg-slate-100"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <div className="space-y-1">
+                        <p className="font-bold text-slate-900">{targetProd.name}</p>
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          السعر الحالي: <strong className="text-emerald-800">{formatOMR(targetProd.price)}</strong>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          step="0.05"
+                          min={0}
+                          max={50000}
+                          autoFocus
+                          dir="ltr"
+                          value={quickPriceVal}
+                          onChange={(e) => setQuickPriceVal(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSaveQuickPrice(targetProd);
+                            } else if (e.key === 'Escape') {
+                              setQuickPriceId(null);
+                              setQuickPriceVal('');
+                            }
+                          }}
+                          className="flex-1 rounded-xl border-2 border-emerald-400 bg-emerald-50/40 px-3 py-2 text-sm font-extrabold text-slate-900 tabular-nums text-center focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingQuickPrice}
+                          onClick={() => handleSaveQuickPrice(targetProd)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          {savingQuickPrice ? '...' : 'حفظ السعر'}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );

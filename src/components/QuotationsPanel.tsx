@@ -30,6 +30,8 @@ import { printDocumentReliably } from '../lib/printDocument';
 import { buildQuotationSignUrl } from '../lib/remoteSignLink';
 import { A4PreviewViewport } from './A4PreviewViewport';
 import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
+import { findBestCatalogProduct } from '../lib/documentScanner';
+import { VoiceCommandButton, type VoiceQuotationResult } from './VoiceCommandButton';
 import {
   formatOMR,
   formatShortDate,
@@ -730,6 +732,88 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     ],
   );
 
+  const voiceQuoteContext = useMemo(
+    () => ({
+      customers: allSelectableCustomers.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
+      products: products.map((p) => ({ id: p.id, name: p.name, brand: p.brand, price: p.price })),
+    }),
+    [allSelectableCustomers, products],
+  );
+
+  const handleApplyVoiceQuotation = useCallback(
+    (raw: unknown) => {
+      const data = raw as VoiceQuotationResult;
+      const matchedCust =
+        (data.matchedCustomerId
+          ? allSelectableCustomers.find((c) => c.id === data.matchedCustomerId)
+          : undefined) ||
+        (data.customerName
+          ? allSelectableCustomers.find((c) =>
+              smartMatch(data.customerName || '', c.name, c.phone, c.company),
+            )
+          : undefined);
+
+      if (matchedCust) {
+        setCustomerName(matchedCust.name);
+        if (matchedCust.phone) setCustomerPhone(matchedCust.phone);
+        if (matchedCust.company) setCustomerCompany(matchedCust.company);
+      } else if (data.customerName && data.customerName.trim()) {
+        setCustomerName(data.customerName.trim().slice(0, 100));
+        if (data.customerPhone) setCustomerPhone(data.customerPhone.trim().slice(0, 24));
+        if (data.customerCompany) setCustomerCompany(data.customerCompany.trim().slice(0, 120));
+      }
+
+      if (typeof data.discount === 'number' && data.discount > 0) {
+        setDiscountAmount(String(Number(data.discount.toFixed(3))));
+      }
+      if (typeof data.validDays === 'number' && data.validDays >= 1 && data.validDays <= 180) {
+        setValidUntil(
+          new Date(Date.now() + Math.round(data.validDays) * 86400000).toISOString().slice(0, 10),
+        );
+      }
+      if (data.notes) {
+        setNotes(data.notes.trim().slice(0, 400));
+      }
+
+      const defaultRowVat = vatEnabled ? Math.max(0, Math.min(30, Number(vatPercent) || 0)) : 0;
+      const voiceRows: QuoteLineRow[] = (data.items || [])
+        .filter((it) => it && String(it.name || '').trim().length > 0)
+        .slice(0, 30)
+        .map((it, idx) => {
+          const cleanName = String(it.name).trim().slice(0, 140);
+          const matchedProd = findBestCatalogProduct(cleanName, products, it.matchedProductId);
+          const spokenPrice = Number(it.unitPrice) || 0;
+          const resolvedPrice =
+            spokenPrice > 0 ? Number(spokenPrice.toFixed(3)) : matchedProd ? Number(matchedProd.price) || 0 : 0;
+          return {
+            uid: `vq-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+            productId: matchedProd?.id || '',
+            sku: matchedProd
+              ? generateSmartProductCode(matchedProd.name, matchedProd.brand)
+              : generateSmartProductCode(cleanName),
+            name: matchedProd ? matchedProd.name : cleanName,
+            unit: 'قطعة',
+            available: matchedProd ? matchedProd.stockQty : 0,
+            costPrice: matchedProd ? Number(matchedProd.costPrice) || 0 : 0,
+            qty: Math.max(0.1, Number(it.qty) || 1),
+            price: resolvedPrice,
+            discount: 0,
+            taxPercent: defaultRowVat,
+          };
+        });
+
+      if (voiceRows.length > 0) {
+        setRows((prev) => [...prev, ...voiceRows].slice(0, 30));
+        setSelectedRowIdx(0);
+      }
+      onToast(
+        `تم تعبئة عرض السعر بالصوت (${voiceRows.length} صنف) — راجع ثم اضغط حفظ.`,
+        'success',
+      );
+    },
+    [allSelectableCustomers, products, vatEnabled, vatPercent, onToast],
+  );
+
   // Navigation (First, Prev, Next, Last)
   const currentQuoteIdx = useMemo(
     () => (activeQuoteId ? quotations.findIndex((q) => q.id === activeQuoteId) : -1),
@@ -1068,6 +1152,14 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
               <span className="text-sm font-black text-sky-900 tabular-nums">
                 {formatOMR(computed.grandTotal)}
               </span>
+              <VoiceCommandButton
+                mode="quotation"
+                compact
+                label="صوت"
+                context={voiceQuoteContext}
+                onResult={handleApplyVoiceQuotation}
+                onNotify={onToast}
+              />
               <button
                 type="button"
                 onClick={() => setSearchQuoteModalOpen(true)}
@@ -1112,6 +1204,16 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                   <Printer className="h-3.5 w-3.5 text-sky-700" />
                   معاينة وطباعة
                 </button>
+
+                <div className="w-full flex justify-center">
+                  <VoiceCommandButton
+                    mode="quotation"
+                    label="عرض بالصوت"
+                    context={voiceQuoteContext}
+                    onResult={handleApplyVoiceQuotation}
+                    onNotify={onToast}
+                  />
+                </div>
 
                 {activeQuoteId && (
                   <button

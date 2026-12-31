@@ -31,6 +31,8 @@ import {
 } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { buildSearchIndex, filterSearchIndex, generateSmartProductCode, smartMatch } from '../lib/smartSearch';
+import { findBestCatalogProduct } from '../lib/documentScanner';
+import { VoiceCommandButton, type VoiceSalesResult } from './VoiceCommandButton';
 import {
   formatOMR,
   generateCode,
@@ -1486,6 +1488,92 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     }
   };
 
+  const voiceContext = useMemo(
+    () => ({
+      customers: customersLedger.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
+      products: products.map((p) => ({ id: p.id, name: p.name, brand: p.brand, price: p.price })),
+    }),
+    [customersLedger, products],
+  );
+
+  const handleApplyVoiceSales = useCallback(
+    (raw: unknown) => {
+      const data = raw as VoiceSalesResult;
+      const matchedCust =
+        (data.matchedCustomerId
+          ? customersLedger.find((c) => c.id === data.matchedCustomerId)
+          : undefined) ||
+        (data.customerName
+          ? customersLedger.find((c) => smartMatch(data.customerName || '', c.name, c.phone))
+          : undefined);
+
+      if (matchedCust) {
+        setCustomerName(matchedCust.name);
+        if (matchedCust.phone) setCustomerPhone(matchedCust.phone);
+        if (matchedCust.taxNumber) setCustomerTaxNumber(matchedCust.taxNumber);
+      } else if (data.customerName && data.customerName.trim()) {
+        setCustomerName(data.customerName.trim().slice(0, 100));
+        if (data.customerPhone) setCustomerPhone(data.customerPhone.trim().slice(0, 24));
+      }
+
+      if (data.paymentChoice === 'credit' && allowSalesCredit) {
+        setPaymentChoice('credit');
+      } else if (
+        (data.paymentChoice === 'bank_muscat' ||
+          data.paymentChoice === 'oman_arab_bank' ||
+          data.paymentChoice === 'cash') &&
+        allowSalesCash
+      ) {
+        setPaymentChoice(data.paymentChoice);
+      }
+
+      if (typeof data.discount === 'number' && data.discount > 0 && allowDiscount) {
+        setInvoiceDiscountAmount(String(round3(data.discount)));
+      }
+      if (data.notes) {
+        setNotes(data.notes.trim().slice(0, 300));
+      }
+
+      const defaultRowVat = vatEnabled ? Math.max(0, Math.min(30, Number(vatPercent) || 0)) : 0;
+      const newVoiceRows: SalesLineRow[] = (data.items || [])
+        .filter((it) => it && String(it.name || '').trim().length > 0)
+        .slice(0, 30)
+        .map((it) => {
+          const cleanName = String(it.name).trim().slice(0, 140);
+          const matchedProd = findBestCatalogProduct(cleanName, products, it.matchedProductId);
+          const spokenPrice = Number(it.unitPrice) || 0;
+          const resolvedPrice =
+            spokenPrice > 0 ? round3(spokenPrice) : matchedProd ? Number(matchedProd.price) || 0 : 0;
+          return {
+            uid: makeUid(),
+            productId: matchedProd?.id || '',
+            sku: matchedProd
+              ? generateSmartProductCode(matchedProd.name, matchedProd.brand)
+              : generateSmartProductCode(cleanName),
+            name: matchedProd ? matchedProd.name : cleanName,
+            unit: 'قطعة',
+            available: matchedProd ? matchedProd.stockQty : 0,
+            costPrice: matchedProd ? Number(matchedProd.costPrice) || 0 : 0,
+            catalogPrice: matchedProd ? Number(matchedProd.price) || 0 : resolvedPrice,
+            qty: Math.max(0.1, Number(it.qty) || 1),
+            price: resolvedPrice,
+            discount: 0,
+            taxPercent: defaultRowVat,
+          };
+        });
+
+      if (newVoiceRows.length > 0) {
+        setRows((prev) => [...prev, ...newVoiceRows].slice(0, 30));
+        setSelectedRowIdx(0);
+      }
+      onNotify(
+        `تم تعبئة الفاتورة بالصوت (${newVoiceRows.length} صنف${data.transcript ? ` — «${data.transcript.slice(0, 60)}»` : ''}) — راجع ثم اضغط حفظ.`,
+        'success',
+      );
+    },
+    [customersLedger, products, allowSalesCash, allowSalesCredit, allowDiscount, vatEnabled, vatPercent, onNotify],
+  );
+
   // Invoice Navigation (First, Prev, Next, Last)
   const currentInvoiceIdx = useMemo(
     () => (activeInvoiceId ? invoices.findIndex((inv) => inv.id === activeInvoiceId) : -1),
@@ -2021,9 +2109,17 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <span className="text-sm font-black text-emerald-900 tabular-nums ml-1">
+          <span className="text-sm font-black text-emerald-900 tabular-nums ml-0.5">
             {formatOMR(computed.grandTotal)}
           </span>
+          <VoiceCommandButton
+            mode="sales"
+            compact
+            label="صوت"
+            context={voiceContext}
+            onResult={handleApplyVoiceSales}
+            onNotify={onNotify}
+          />
           <button
             type="button"
             title="بحث الفواتير"
@@ -2077,6 +2173,16 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
               <Printer className="h-3.5 w-3.5 text-emerald-700" />
               معاينة وطباعة <span className="font-mono text-[10px] text-emerald-700">(F4)</span>
             </button>
+
+            <div className="w-full flex justify-center">
+              <VoiceCommandButton
+                mode="sales"
+                label="فاتورة بالصوت"
+                context={voiceContext}
+                onResult={handleApplyVoiceSales}
+                onNotify={onNotify}
+              />
+            </div>
 
             {/* Optional Import from Ticket / Order / Quotation */}
             <button

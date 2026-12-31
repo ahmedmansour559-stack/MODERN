@@ -144,6 +144,7 @@ import { ProductQuickModal } from './ProductQuickModal';
 import { SignatureImage } from './SignatureImage';
 import { type SignaturePayload } from './SignaturePadBox';
 import { SmartPartCombobox } from './SmartPartCombobox';
+import { VoiceCommandButton, type VoiceTicketResult } from './VoiceCommandButton';
 import { type SignaturePayload as QuoteSigPayload } from './SignaturePadBox';
 
 const AccountingPanel = lazy(() =>
@@ -3738,14 +3739,107 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </div>
                     {onAdminCreateTicket && (
-                      <button
-                        type="button"
-                        onClick={() => setNewTicketModalOpen(true)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-xs font-extrabold text-amber-800 hover:bg-amber-50 shadow-xs transition-colors"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        كرت صيانة جديد
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <VoiceCommandButton
+                          mode="ticket"
+                          compact
+                          label="تيكت بالصوت"
+                          context={{
+                            technicians: technicians.map((tc) => ({ id: tc.id, name: tc.name })),
+                          }}
+                          onResult={async (raw) => {
+                            const data = raw as VoiceTicketResult;
+                            const cleanName = (data.customerName || '').trim().slice(0, 100);
+                            const cleanPhone = (data.customerPhone || '')
+                              .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+                              .replace(/[^\d+]/g, '')
+                              .slice(0, 24);
+                            const cleanIssue = (data.issueSummary || '').trim().slice(0, 500);
+                            const cleanDevice = (data.deviceType || 'لابتوب').trim().slice(0, 80);
+                            const cleanBrand = (data.deviceBrand || '').trim().slice(0, 80);
+                            const cleanMode: ServiceMode =
+                              data.serviceMode === 'on_site' ? 'on_site' : 'in_shop';
+                            const cleanArea = (data.area || 'صلالة').trim().slice(0, 120);
+                            const cleanAddr = (
+                              data.address || (cleanMode === 'on_site' ? cleanArea : 'داخل المحل')
+                            )
+                              .trim()
+                              .slice(0, 250);
+                            const cleanQuote = Math.max(0, Number(data.quoteAmount) || 0);
+                            const cleanNote = (data.quoteNote || '').trim().slice(0, 400);
+                            const matchedTech = data.matchedTechId
+                              ? technicians.find((tc) => tc.id === data.matchedTechId)
+                              : undefined;
+
+                            // Auto-create immediately if all essential fields (name + phone + issue) are spoken!
+                            if (
+                              cleanName.length >= 2 &&
+                              cleanPhone.replace(/\D/g, '').length >= 7 &&
+                              cleanIssue.length >= 2
+                            ) {
+                              setSavingNewTicket(true);
+                              try {
+                                const code = await onAdminCreateTicket({
+                                  customerName: cleanName,
+                                  customerPhone: cleanPhone,
+                                  serviceMode: cleanMode,
+                                  deviceType: cleanDevice,
+                                  deviceBrand: cleanBrand || 'غير محدد',
+                                  issueSummary: cleanIssue,
+                                  area: cleanArea,
+                                  address: cleanAddr,
+                                  preferredSlot:
+                                    cleanMode === 'on_site' ? 'زيارة موقع العميل' : 'فوري — داخل المحل',
+                                  quoteAmount: cleanQuote,
+                                  quoteNote: cleanNote,
+                                  assignedTechId: matchedTech ? matchedTech.id : '',
+                                  assignedTechName: matchedTech ? matchedTech.name : '',
+                                });
+                                if (code) {
+                                  onNotify(
+                                    `تم تسجيل كرت الصيانة ${code} بالصوت تلقائياً للعميل «${cleanName}».`,
+                                    'success',
+                                  );
+                                  return;
+                                }
+                              } finally {
+                                setSavingNewTicket(false);
+                              }
+                            }
+
+                            // Otherwise open modal pre-filled so user can complete the missing field (e.g. phone)
+                            setNewTicketForm({
+                              customerName: cleanName,
+                              customerPhone: cleanPhone,
+                              serviceMode: cleanMode,
+                              deviceType: cleanDevice,
+                              deviceBrand: cleanBrand,
+                              issueSummary: cleanIssue,
+                              area: cleanArea,
+                              address: cleanAddr,
+                              preferredSlot:
+                                cleanMode === 'on_site' ? 'زيارة موقع العميل' : 'فوري — داخل المحل',
+                              quoteAmount: String(cleanQuote),
+                              quoteNote: cleanNote,
+                              assignedTechId: matchedTech ? matchedTech.id : '',
+                            });
+                            setNewTicketModalOpen(true);
+                            onNotify(
+                              'تم تفريغ بيانات التذكرة من الصوت — أكمل الحقل الناقص (مثل رقم الهاتف) ثم اضغط حفظ.',
+                              'info',
+                            );
+                          }}
+                          onNotify={onNotify}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setNewTicketModalOpen(true)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-xs font-extrabold text-amber-800 hover:bg-amber-50 shadow-xs transition-colors"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          كرت صيانة جديد
+                        </button>
+                      </div>
                     )}
                   </div>
 

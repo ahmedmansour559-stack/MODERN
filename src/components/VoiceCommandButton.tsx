@@ -1,0 +1,393 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Loader2, Mic, Send, Square, X } from 'lucide-react';
+import { getSavedGeminiKey } from '../lib/documentScanner';
+
+export type VoiceCommandMode = 'ticket' | 'sales' | 'expense' | 'quotation';
+
+export interface VoiceTicketResult {
+  transcript?: string;
+  customerName: string;
+  customerPhone?: string;
+  deviceType?: string;
+  deviceBrand?: string;
+  issueSummary: string;
+  serviceMode?: 'in_shop' | 'on_site';
+  area?: string;
+  address?: string;
+  quoteAmount?: number;
+  quoteNote?: string;
+  matchedTechId?: string;
+}
+
+export interface VoiceSalesResult {
+  transcript?: string;
+  matchedCustomerId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  paymentChoice?: 'cash' | 'credit' | 'bank_muscat' | 'oman_arab_bank';
+  discount?: number;
+  notes?: string;
+  items: { matchedProductId?: string; name: string; qty: number; unitPrice?: number }[];
+}
+
+export interface VoiceExpenseResult {
+  transcript?: string;
+  title: string;
+  category: string;
+  amount: number;
+  paymentAccount?: 'cash' | 'bank_muscat' | 'oman_arab_bank';
+  matchedSupplierId?: string;
+  supplierName?: string;
+  notes?: string;
+}
+
+export interface VoiceQuotationResult {
+  transcript?: string;
+  matchedCustomerId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerCompany?: string;
+  discount?: number;
+  validDays?: number;
+  notes?: string;
+  items: { matchedProductId?: string; name: string; qty: number; unitPrice?: number }[];
+}
+
+export interface VoiceContextHints {
+  customers?: { id: string; name: string; phone?: string }[];
+  products?: { id: string; name: string; brand?: string; price?: number }[];
+  suppliers?: { id: string; name: string; company?: string }[];
+  technicians?: { id: string; name: string }[];
+}
+
+interface VoiceCommandButtonProps {
+  mode: VoiceCommandMode;
+  compact?: boolean;
+  label?: string;
+  context?: VoiceContextHints;
+  onResult: (data: unknown) => void | Promise<void>;
+  onNotify?: (msg: string, tone?: 'success' | 'error' | 'warning' | 'info') => void;
+}
+
+const MODE_EXAMPLES: Record<VoiceCommandMode, string> = {
+  ticket: 'مثال: «سجل كرت صيانة لمحمد البلوشي رقم 99123456 لابتوب ديل الشاشة مكسورة السعر المتوقع 25 ريال»',
+  sales: 'مثال: «فاتورة بيع لأحمد، 2 ماوس لوجيتك و1 حبر اتش بي 85A، الدفع كاش»',
+  expense: 'مثال: «سجل مصروف كهرباء المحل 42 ريال ونصف من الكاش»',
+  quotation: 'مثال: «عرض سعر لشركة النور، 3 طابعات اتش بي و5 أحبار، خصم 10 ريال»',
+};
+
+function pickSupportedAudioMime(): string {
+  if (typeof MediaRecorder === 'undefined') return 'audio/webm';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ];
+  for (const mime of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    } catch {
+      // ignore
+    }
+  }
+  return '';
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('تعذّر قراءة التسجيل الصوتي.'));
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      resolve(dataUrl.replace(/^data:[^;]+;base64,/, ''));
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+export const VoiceCommandButton: React.FC<VoiceCommandButtonProps> = ({
+  mode,
+  compact = false,
+  label = 'تسجيل صوتي',
+  context,
+  onResult,
+  onNotify,
+}) => {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [textFallback, setTextFallback] = useState('');
+
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const timerRef = useRef<number | null>(null);
+
+  const stopTracks = () => {
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopTracks();
+    };
+  }, []);
+
+  const sendToVoiceApi = async (payload: { audioBase64?: string; mimeType?: string; textCommand?: string }) => {
+    setProcessing(true);
+    try {
+      const customApiKey = getSavedGeminiKey();
+      const resp = await fetch('/api/voice-command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          ...payload,
+          ...(context?.customers?.length ? { existingCustomers: context.customers.slice(0, 200) } : {}),
+          ...(context?.products?.length ? { existingProducts: context.products.slice(0, 350) } : {}),
+          ...(context?.suppliers?.length ? { existingSuppliers: context.suppliers.slice(0, 180) } : {}),
+          ...(context?.technicians?.length ? { existingTechnicians: context.technicians.slice(0, 50) } : {}),
+          ...(customApiKey ? { customApiKey } : {}),
+        }),
+      });
+      const json = (await resp.json()) as
+        | { ok: true; data: unknown }
+        | { ok: false; message?: string };
+      if (!json.ok) {
+        onNotify?.(json.message || 'تعذّر فهم التسجيل الصوتي، حاول مرة أخرى.', 'error');
+        return;
+      }
+      setModalOpen(false);
+      setTextFallback('');
+      await onResult(json.data);
+    } catch {
+      onNotify?.('تعذّر الاتصال بخدمة التحليل الصوتي، تحقق من الإنترنت.', 'error');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const startRecording = async () => {
+    if (recording || processing) return;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      onNotify?.('المتصفح لا يدعم التسجيل الصوتي — يمكنك كتابة الأمر بالأسفل.', 'warning');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+      const mimeType = pickSupportedAudioMime();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        const finalMime = recorder.mimeType || mimeType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: finalMime });
+        stopTracks();
+        setRecording(false);
+        if (blob.size < 400) {
+          onNotify?.('التسجيل قصير جداً، تحدث بوضوح ثم اضغط إيقاف.', 'warning');
+          return;
+        }
+        try {
+          const audioBase64 = await blobToBase64(blob);
+          await sendToVoiceApi({ audioBase64, mimeType: finalMime });
+        } catch {
+          onNotify?.('تعذّر قراءة التسجيل الصوتي.', 'error');
+        }
+      };
+
+      recorder.start();
+      setRecording(true);
+      setSeconds(0);
+      timerRef.current = window.setInterval(() => {
+        setSeconds((s) => {
+          if (s >= 44) {
+            try {
+              recorder.stop();
+            } catch {
+              // ignore
+            }
+            return 45;
+          }
+          return s + 1;
+        });
+      }, 1000);
+    } catch {
+      stopTracks();
+      setRecording(false);
+      onNotify?.('يرجى السماح للمتصفح بالوصول إلى الميكروفون (أو اكتب الأمر بالأسفل).', 'warning');
+    }
+  };
+
+  const stopRecording = () => {
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      try {
+        recorderRef.current.stop();
+      } catch {
+        stopTracks();
+        setRecording(false);
+      }
+    } else {
+      stopTracks();
+      setRecording(false);
+    }
+  };
+
+  const handleCloseModal = () => {
+    if (recording) {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.onstop = null;
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      stopTracks();
+      setRecording(false);
+    }
+    if (!processing) setModalOpen(false);
+  };
+
+  const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
+  const ss = String(seconds % 60).padStart(2, '0');
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          setModalOpen(true);
+          void startRecording();
+        }}
+        title="تسجيل صوتي ذكي بالذكاء الاصطناعي"
+        className={
+          compact
+            ? 'inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-gradient-to-l from-rose-600 to-pink-600 px-2 text-[11px] font-extrabold text-white shadow-xs hover:from-rose-700 hover:to-pink-700 whitespace-nowrap'
+            : 'inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-rose-600 to-pink-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-xs hover:from-rose-700 hover:to-pink-700 whitespace-nowrap'
+        }
+      >
+        <Mic className="h-3.5 w-3.5 shrink-0" />
+        <span>{label}</span>
+      </button>
+
+      {modalOpen && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-4"
+          onClick={handleCloseModal}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Mic className="h-4 w-4 text-rose-600" />
+                الأمر الصوتي الذكي
+              </h3>
+              <button
+                type="button"
+                disabled={processing}
+                onClick={handleCloseModal}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-[11.5px] text-slate-600 leading-relaxed">
+              {MODE_EXAMPLES[mode]}
+            </p>
+
+            {/* Mic Recorder Control */}
+            <div className="flex flex-col items-center justify-center py-3 gap-3">
+              {processing ? (
+                <div className="flex flex-col items-center gap-2 text-indigo-700">
+                  <Loader2 className="h-12 w-12 animate-spin" />
+                  <span className="text-xs font-extrabold">جارٍ تحليل الصوت وتعبئة البيانات تلقائياً...</span>
+                </div>
+              ) : recording ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={stopRecording}
+                    className="flex h-20 w-20 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg ring-8 ring-rose-100 animate-pulse hover:bg-rose-700"
+                    aria-label="إيقاف التسجيل وإرسال"
+                  >
+                    <Square className="h-7 w-7 fill-white" />
+                  </button>
+                  <div className="text-center">
+                    <p className="font-mono text-base font-black text-rose-700 tabular-nums">
+                      {mm}:{ss}
+                    </p>
+                    <p className="text-xs font-bold text-slate-600">
+                      تحدث الآن... ثم اضغط المربع الأحمر للتحليل والتسجيل
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void startRecording()}
+                    className="flex h-20 w-20 items-center justify-center rounded-full bg-emerald-600 text-white shadow-lg ring-8 ring-emerald-50 hover:bg-emerald-700"
+                    aria-label="بدء التسجيل الصوتي"
+                  >
+                    <Mic className="h-8 w-8" />
+                  </button>
+                  <p className="text-xs font-bold text-slate-600">اضغط الميكروفون وابدأ بالتحدث</p>
+                </>
+              )}
+            </div>
+
+            {/* Optional Quick Text Command Fallback */}
+            {!recording && !processing && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!textFallback.trim()) return;
+                  void sendToVoiceApi({ textCommand: textFallback.trim() });
+                }}
+                className="pt-2 border-t border-slate-100 flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={textFallback}
+                  onChange={(e) => setTextFallback(e.target.value)}
+                  placeholder="أو اكتب الأمر هنا (إملاء بالكيبورد)..."
+                  className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-rose-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!textFallback.trim()}
+                  className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  تنفيذ
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+};

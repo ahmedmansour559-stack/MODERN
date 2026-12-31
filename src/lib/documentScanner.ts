@@ -1,4 +1,7 @@
+import type { Product, Supplier } from '../types';
+
 export interface ScannedPurchaseItem {
+  matchedProductId?: string;
   name: string;
   unit?: string;
   qty: number;
@@ -7,6 +10,7 @@ export interface ScannedPurchaseItem {
 }
 
 export interface ScannedPurchaseResult {
+  matchedSupplierId?: string;
   supplierName: string;
   supplierPhone?: string;
   invoiceNumber?: string;
@@ -22,8 +26,14 @@ export interface ScannedExpenseResult {
   title: string;
   category: string;
   amount: number;
+  matchedSupplierId?: string;
   supplierName?: string;
   notes?: string;
+}
+
+export interface ScanCatalogContext {
+  suppliers?: { id: string; name: string; company?: string }[];
+  products?: { id: string; name: string; brand?: string }[];
 }
 
 const LOCAL_GEMINI_KEY_STORAGE = 'mtc_gemini_api_key_v1';
@@ -44,6 +54,122 @@ export function saveLocalGeminiKey(key: string): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+function normalizeForFuzzy(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[^a-z0-9\u0600-\u06FF]+/g, ' ')
+    .trim();
+}
+
+function extractModelCodes(text: string): string[] {
+  const matches = normalizeForFuzzy(text).match(/[a-z]+[0-9]+[a-z0-9]*|[0-9]+[a-z]+[a-z0-9]*/g);
+  return matches ? Array.from(new Set(matches)) : [];
+}
+
+/**
+ * Local token & model-code fallback matcher when AI didn't already return an exact matchedProductId.
+ */
+export function findBestCatalogProduct(
+  scannedName: string,
+  products: Product[],
+  aiMatchedId?: string,
+): Product | undefined {
+  if (aiMatchedId) {
+    const byId = products.find((p) => p.id === aiMatchedId);
+    if (byId) return byId;
+  }
+  const clean = normalizeForFuzzy(scannedName);
+  if (!clean) return undefined;
+
+  // 1. Exact normalized match
+  const exact = products.find((p) => normalizeForFuzzy(p.name) === clean);
+  if (exact) return exact;
+
+  // 2. Score by shared tokens + strong weight for shared model codes (e.g. 26a, 85a, 512gb, ddr4)
+  const queryTokens = clean.split(' ').filter((t) => t.length >= 2);
+  const queryCodes = extractModelCodes(clean);
+  if (queryTokens.length === 0) return undefined;
+
+  let best: Product | undefined;
+  let bestScore = 0;
+
+  for (const p of products) {
+    const pNorm = normalizeForFuzzy(`${p.name} ${p.brand && p.brand !== '0' ? p.brand : ''}`);
+    if (!pNorm) continue;
+    const pTokens = new Set(pNorm.split(' ').filter((t) => t.length >= 2));
+    const pCodes = extractModelCodes(pNorm);
+
+    let score = 0;
+    for (const qt of queryTokens) {
+      if (pTokens.has(qt)) score += 2;
+      else if (pNorm.includes(qt) && qt.length >= 3) score += 1;
+    }
+    for (const code of queryCodes) {
+      if (pCodes.includes(code)) score += 5;
+    }
+
+    const ratio = score / Math.max(2, queryTokens.length * 2);
+    if (score >= 4 && ratio >= 0.55 && score > bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+  return best;
+}
+
+/**
+ * Local fallback supplier matcher when AI didn't already return an exact matchedSupplierId.
+ */
+export function findBestSupplier(
+  scannedName: string,
+  suppliers: Supplier[],
+  aiMatchedId?: string,
+  scannedPhone?: string,
+): Supplier | undefined {
+  if (aiMatchedId) {
+    const byId = suppliers.find((s) => s.id === aiMatchedId);
+    if (byId) return byId;
+  }
+  const cleanPhone = (scannedPhone || '').replace(/\D/g, '');
+  if (cleanPhone.length >= 7) {
+    const phoneMatch = suppliers.find((s) => {
+      const sp = (s.phone || '').replace(/\D/g, '');
+      return sp.length >= 7 && (sp.endsWith(cleanPhone.slice(-8)) || cleanPhone.endsWith(sp.slice(-8)));
+    });
+    if (phoneMatch) return phoneMatch;
+  }
+
+  const clean = normalizeForFuzzy(scannedName);
+  if (!clean) return undefined;
+
+  const exact = suppliers.find(
+    (s) => normalizeForFuzzy(s.name) === clean || normalizeForFuzzy(s.company || '') === clean,
+  );
+  if (exact) return exact;
+
+  const tokens = clean.split(' ').filter((t) => t.length >= 2);
+  let best: Supplier | undefined;
+  let bestScore = 0;
+  for (const s of suppliers) {
+    const sNorm = normalizeForFuzzy(`${s.name} ${s.company || ''}`);
+    if (!sNorm) continue;
+    let hits = 0;
+    for (const t of tokens) {
+      if (sNorm.includes(t)) hits += 1;
+    }
+    const ratio = hits / Math.max(1, tokens.length);
+    if (hits >= 1 && ratio >= 0.6 && hits > bestScore) {
+      bestScore = hits;
+      best = s;
+    }
+  }
+  return best;
 }
 
 /**
@@ -100,6 +226,7 @@ export type ScanApiResponse<T> =
 export async function scanDocumentWithAI<T>(
   mode: 'purchase' | 'expense',
   file: File,
+  context?: ScanCatalogContext,
   overrideKey?: string,
 ): Promise<ScanApiResponse<T>> {
   const { base64, mimeType } = await compressImageForOcr(file);
@@ -112,6 +239,8 @@ export async function scanDocumentWithAI<T>(
       mode,
       imageBase64: base64,
       mimeType,
+      ...(context?.suppliers?.length ? { existingSuppliers: context.suppliers.slice(0, 200) } : {}),
+      ...(context?.products?.length ? { existingProducts: context.products.slice(0, 350) } : {}),
       ...(customApiKey ? { customApiKey } : {}),
     }),
   });

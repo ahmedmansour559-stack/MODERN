@@ -11,6 +11,18 @@ interface VercelRes {
   setHeader: (name: string, value: string) => void;
 }
 
+interface CatalogSupplierHint {
+  id: string;
+  name: string;
+  company?: string;
+}
+
+interface CatalogProductHint {
+  id: string;
+  name: string;
+  brand?: string;
+}
+
 const EXPENSE_CATEGORY_LIST = [
   'إيجار المحل',
   'كهرباء ومياه',
@@ -36,6 +48,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     imageBase64?: string;
     mimeType?: string;
     customApiKey?: string;
+    existingSuppliers?: CatalogSupplierHint[];
+    existingProducts?: CatalogProductHint[];
   } = {};
 
   try {
@@ -65,12 +79,28 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     });
   }
 
+  const suppliersList = Array.isArray(body.existingSuppliers)
+    ? body.existingSuppliers
+        .slice(0, 200)
+        .map((s) => `${s.id}|${s.name}${s.company ? ` (${s.company})` : ''}`)
+        .join('\n')
+    : '';
+
+  const productsList =
+    mode === 'purchase' && Array.isArray(body.existingProducts)
+      ? body.existingProducts
+          .slice(0, 350)
+          .map((p) => `${p.id}|${p.name}${p.brand && p.brand !== '0' ? ` [${p.brand}]` : ''}`)
+          .join('\n')
+      : '';
+
   const prompt =
     mode === 'purchase'
       ? [
           'أنت محاسب خبير لقراءة فواتير المشتريات باللغة العربية والإنجليزية في سلطنة عمان (الريال العماني OMR، 3 خانات عشرية).',
           'استخرج من صورة الفاتورة كل البيانات بدقة عالية وبصيغة JSON فقط:',
-          '- supplierName: اسم المورد أو الشركة أو المحل البائع.',
+          '- matchedSupplierId: قارن اسم المورد/الشركة في الفاتورة (سواء بالإنجليزية أو العربية أو باختصار أو اختلاف بسيط) مع قائمة الموردين المسجلين أدناه، وإذا كان نفس المورد فأعد معرّفه (id) بالضبط، وإلا أعد نصاً فارغاً "".',
+          '- supplierName: اسم المورد كما هو في الفاتورة (أو الاسم المسجّل إذا تم الربط).',
           '- supplierPhone: رقم هاتف المورد إن وُجد.',
           '- invoiceNumber: رقم الفاتورة إن وُجد.',
           '- paymentType: cash إذا نقدي، credit إذا آجل، bank إذا تحويل بنكي أو بطاقة.',
@@ -78,24 +108,38 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           '- taxInclusive: true إذا كانت أسعار الأصناف شاملة للضريبة، وإلا false.',
           '- discount: إجمالي الخصم على الفاتورة إن وُجد (رقم، وإلا 0).',
           '- notes: تاريخ الفاتورة أو ملاحظة مختصرة.',
-          '- items: قائمة جميع الأصناف في الفاتورة، لكل صنف: name (اسم الصنف واضحاً)، unit (قطعة/حبة/علبة/كرتون/طقم/خدمة)، qty (الكمية كرقم > 0)، unitCost (سعر الوحدة كرقم)، discount (خصم السطر أو 0).',
-          'إذا كان السعر الإجمالي للسطر فقط مذكوراً فاقسمه على الكمية لاستخراج unitCost. تجاهل السطور الفارغة أو الإجماليات ضمن items.',
-        ].join('\n')
+          '- items: قائمة جميع الأصناف في الفاتورة، لكل صنف:',
+          '  * matchedProductId: طابق الصنف بذكاء دلالي مع قائمة أصناف المخزن أدناه (حتى لو الفاتورة بالإنجليزية والكتالوج بالعربية أو العكس، أو اختصار للموديل مثل HP 85A = حبر اتش بي 85A، أو SSD 512GB = هارد SSD 512 جيجا، أو ماوس لوجيتك = Logitech Mouse). إذا كان يطابق صنفاً مسجلاً فأعد معرّفه (id) بالضبط! ولا تتركه فارغاً "" إلا إذا كان الصنف جديداً تماماً وغير موجود بالكتالوج.',
+          '  * name: اسم الصنف واضحاً.',
+          '  * unit: قطعة/حبة/علبة/كرتون/طقم/خدمة.',
+          '  * qty: الكمية كرقم > 0.',
+          '  * unitCost: سعر شراء الوحدة كرقم (إذا ذُكر الإجمالي فقط اقسمه على الكمية).',
+          '  * discount: خصم السطر أو 0.',
+          suppliersList ? `\nقائمة الموردين المسجلين (id|الاسم):\n${suppliersList}` : '',
+          productsList ? `\nقائمة أصناف المخزن المسجلة (id|اسم الصنف [الماركة]):\n${productsList}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
       : [
           'أنت محاسب خبير لقراءة إيصالات وفواتير المصروفات باللغة العربية والإنجليزية في سلطنة عمان (الريال العماني OMR).',
           'استخرج من الصورة بيانات سند الصرف بدقة وبصيغة JSON فقط:',
           '- title: وصف واضح ومختصر للمصروف بالعربية (مثلاً: فاتورة كهرباء، مستلزمات مكتبية، إيجار المحل، وقود وتوصيل، أو اسم الجهة).',
           `- category: اختر الأنسب من هذه البنود فقط: ${EXPENSE_CATEGORY_LIST.join(' ، ')}.`,
           '- amount: المبلغ الإجمالي المدفوع كرقم موجب (بالريال العماني).',
+          '- matchedSupplierId: إذا كانت الفاتورة تخص أحد الموردين المسجلين أدناه (سواء بالعربية أو الإنجليزية) فأعد معرّفه (id) بالضبط، وإلا "".',
           '- supplierName: اسم الجهة أو المورد إن وُجد (أو نص فارغ).',
           '- notes: رقم الإيصال وتاريخه وأي تفاصيل مفيدة مختصرة.',
-        ].join('\n');
+          suppliersList ? `\nقائمة الموردين المسجلين (id|الاسم):\n${suppliersList}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
 
   const responseSchema =
     mode === 'purchase'
       ? {
           type: 'OBJECT',
           properties: {
+            matchedSupplierId: { type: 'STRING' },
             supplierName: { type: 'STRING' },
             supplierPhone: { type: 'STRING' },
             invoiceNumber: { type: 'STRING' },
@@ -109,6 +153,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
               items: {
                 type: 'OBJECT',
                 properties: {
+                  matchedProductId: { type: 'STRING' },
                   name: { type: 'STRING' },
                   unit: { type: 'STRING' },
                   qty: { type: 'NUMBER' },
@@ -127,6 +172,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
             title: { type: 'STRING' },
             category: { type: 'STRING' },
             amount: { type: 'NUMBER' },
+            matchedSupplierId: { type: 'STRING' },
             supplierName: { type: 'STRING' },
             notes: { type: 'STRING' },
           },

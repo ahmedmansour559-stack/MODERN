@@ -15,7 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import { buildSearchIndex, filterSearchIndex, generateSmartProductCode, smartMatch } from '../lib/smartSearch';
-import type { ScannedPurchaseResult } from '../lib/documentScanner';
+import {
+  findBestCatalogProduct,
+  findBestSupplier,
+  type ScanCatalogContext,
+  type ScannedPurchaseResult,
+} from '../lib/documentScanner';
 import { CameraScanButton } from './CameraScanButton';
 import {
   formatOMR,
@@ -741,19 +746,33 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     ],
   );
 
+  const scanCatalogContext = useMemo<ScanCatalogContext>(
+    () => ({
+      suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, company: s.company })),
+      products: products.map((p) => ({ id: p.id, name: p.name, brand: p.brand })),
+    }),
+    [suppliers, products],
+  );
+
   const handleApplyScannedPurchase = useCallback(
     (data: ScannedPurchaseResult) => {
       const scannedSup = (data.supplierName || '').trim();
-      if (scannedSup) {
-        const matchedSup =
-          suppliers.find((s) => s.name.trim().toLowerCase() === scannedSup.toLowerCase()) ||
-          suppliers.find((s) => smartMatch(scannedSup, s.name, s.company, s.phone));
+      let linkedSupplierLabel = '';
+      if (scannedSup || data.matchedSupplierId) {
+        const matchedSup = findBestSupplier(
+          scannedSup,
+          suppliers,
+          data.matchedSupplierId,
+          data.supplierPhone,
+        );
         if (matchedSup) {
           setSupplierId(matchedSup.id);
           setSupplierName(matchedSup.name);
-        } else {
+          linkedSupplierLabel = `${matchedSup.name} (مرتبط تلقائياً)`;
+        } else if (scannedSup) {
           setSupplierId('');
           setSupplierName(scannedSup.slice(0, 100));
+          linkedSupplierLabel = scannedSup;
         }
       }
       if (data.invoiceNumber && data.invoiceNumber.trim().length >= 3) {
@@ -789,14 +808,14 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
             ? Number(vatPercent) || 0
             : 0;
 
+      let matchedProdCount = 0;
       const scannedRows: SahlLineRow[] = (data.items || [])
         .filter((it) => it && String(it.name || '').trim().length > 0)
         .slice(0, 40)
         .map((it) => {
           const cleanName = String(it.name).trim().slice(0, 140);
-          const matchedProd =
-            products.find((p) => p.name.trim().toLowerCase() === cleanName.toLowerCase()) ||
-            products.find((p) => smartMatch(cleanName, p.name, p.brand));
+          const matchedProd = findBestCatalogProduct(cleanName, products, it.matchedProductId);
+          if (matchedProd) matchedProdCount += 1;
           const unitRaw = String(it.unit || '').trim();
           const matchedUnit = UNIT_PRESETS.includes(unitRaw) ? unitRaw : 'قطعة';
           return {
@@ -820,8 +839,12 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
         setSelectedRowIdx(0);
       }
 
+      const linkInfo =
+        matchedProdCount > 0
+          ? ` (تم ضم ${matchedProdCount} من ${scannedRows.length} صنف لأصنافك المسجّلة تلقائياً)`
+          : '';
       onNotify(
-        `تم قراءة الفاتورة بالكاميرا بنجاح (${scannedRows.length} صنف${scannedSup ? ` — ${scannedSup}` : ''}) — راجع البيانات ثم اضغط حفظ.`,
+        `تم قراءة الفاتورة بنجاح${linkInfo}${linkedSupplierLabel ? ` · المورد: ${linkedSupplierLabel}` : ''} — راجع ثم اضغط حفظ.`,
         'success',
       );
     },
@@ -1273,6 +1296,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
             mode="purchase"
             compact
             label="كاميرا"
+            catalogContext={scanCatalogContext}
             onScannedPurchase={handleApplyScannedPurchase}
             onNotify={onNotify}
           />
@@ -1335,6 +1359,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
               <CameraScanButton
                 mode="purchase"
                 label="تصوير فاتورة بالكاميرا"
+                catalogContext={scanCatalogContext}
                 onScannedPurchase={handleApplyScannedPurchase}
                 onNotify={onNotify}
               />

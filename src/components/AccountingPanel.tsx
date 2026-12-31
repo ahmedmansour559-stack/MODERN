@@ -40,7 +40,8 @@ import {
 import { SearchableEntitySelect, type EntityOption } from './SearchableEntitySelect';
 import { VoucherPrintModal, type PrintableVoucher } from './VoucherPrintModal';
 import { CameraScanButton } from './CameraScanButton';
-import type { ScannedExpenseResult } from '../lib/documentScanner';
+import { findBestSupplier, type ScannedExpenseResult } from '../lib/documentScanner';
+import { VoiceCommandButton, type VoiceExpenseResult } from './VoiceCommandButton';
 import {
   formatOMR,
   formatShortDate,
@@ -1918,10 +1919,59 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     تسجيل سند صرف / مصروف أو سداد دين مورد (يُخصم تلقائياً من الرصيد المحدد)
                   </h4>
                   <div className="flex flex-wrap items-center gap-2">
+                    <VoiceCommandButton
+                      mode="expense"
+                      compact
+                      label="مصروف بالصوت"
+                      context={{
+                        suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, company: s.company })),
+                      }}
+                      onResult={(raw) => {
+                        const data = raw as VoiceExpenseResult;
+                        if (data.title) setExpTitle(data.title.trim().slice(0, 140));
+                        if (typeof data.amount === 'number' && data.amount > 0) {
+                          setExpAmount(String(Number(data.amount.toFixed(3))));
+                        }
+                        if (data.category) {
+                          const matchedCat = allExpenseCategories.find(
+                            (c) => c.trim() === data.category.trim(),
+                          );
+                          if (matchedCat) setExpCategory(matchedCat);
+                        }
+                        if (
+                          data.paymentAccount === 'bank_muscat' ||
+                          data.paymentAccount === 'oman_arab_bank' ||
+                          data.paymentAccount === 'cash'
+                        ) {
+                          setExpAccount(data.paymentAccount);
+                        }
+                        if (data.supplierName || data.matchedSupplierId) {
+                          const matchedSup = findBestSupplier(
+                            data.supplierName || '',
+                            suppliers,
+                            data.matchedSupplierId,
+                          );
+                          if (matchedSup) {
+                            setExpIsSupplierPayment(true);
+                            setExpSupplierId(matchedSup.id);
+                            setExpSupplierName(matchedSup.name);
+                          }
+                        }
+                        if (data.notes) setExpNotes(data.notes.trim().slice(0, 280));
+                        onToast(
+                          `تم تعبئة سند الصرف بالصوت (${data.title || 'مصروف'} — ${formatOMR(data.amount || 0)}) — راجع ثم اضغط حفظ.`,
+                          'success',
+                        );
+                      }}
+                      onNotify={onToast}
+                    />
                     <CameraScanButton
                       mode="expense"
                       compact
                       label="تصوير فاتورة مصروف"
+                      catalogContext={{
+                        suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, company: s.company })),
+                      }}
                       onScannedExpense={(data: ScannedExpenseResult) => {
                         if (data.title) setExpTitle(data.title.trim().slice(0, 140));
                         if (typeof data.amount === 'number' && data.amount > 0) {
@@ -1933,9 +1983,11 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                           );
                           if (matchedCat) setExpCategory(matchedCat);
                         }
-                        if (data.supplierName) {
-                          const matchedSup = suppliers.find((s) =>
-                            smartMatch(data.supplierName || '', s.name, s.company, s.phone),
+                        if (data.supplierName || data.matchedSupplierId) {
+                          const matchedSup = findBestSupplier(
+                            data.supplierName || '',
+                            suppliers,
+                            data.matchedSupplierId,
                           );
                           if (matchedSup) {
                             setExpIsSupplierPayment(true);

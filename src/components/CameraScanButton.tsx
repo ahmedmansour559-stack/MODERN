@@ -4,6 +4,7 @@ import {
   getSavedGeminiKey,
   saveLocalGeminiKey,
   scanDocumentWithAI,
+  type ScanCatalogContext,
   type ScannedExpenseResult,
   type ScannedPurchaseResult,
 } from '../lib/documentScanner';
@@ -12,6 +13,7 @@ interface CameraScanButtonProps {
   mode: 'purchase' | 'expense';
   compact?: boolean;
   label?: string;
+  catalogContext?: ScanCatalogContext;
   onScannedPurchase?: (data: ScannedPurchaseResult) => void;
   onScannedExpense?: (data: ScannedExpenseResult) => void;
   onNotify?: (msg: string, tone?: 'success' | 'error' | 'warning' | 'info') => void;
@@ -21,6 +23,7 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   mode,
   compact = false,
   label,
+  catalogContext,
   onScannedPurchase,
   onScannedExpense,
   onNotify,
@@ -38,7 +41,12 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
     setScanning(true);
     try {
       if (mode === 'purchase') {
-        const res = await scanDocumentWithAI<ScannedPurchaseResult>('purchase', file, explicitKey);
+        const res = await scanDocumentWithAI<ScannedPurchaseResult>(
+          'purchase',
+          file,
+          catalogContext,
+          explicitKey,
+        );
         if (!res.ok) {
           if (res.code === 'MISSING_API_KEY' || res.code === 'INVALID_API_KEY') {
             setPendingFile(file);
@@ -51,7 +59,12 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
         }
         onScannedPurchase?.(res.data);
       } else {
-        const res = await scanDocumentWithAI<ScannedExpenseResult>('expense', file, explicitKey);
+        const res = await scanDocumentWithAI<ScannedExpenseResult>(
+          'expense',
+          file,
+          catalogContext,
+          explicitKey,
+        );
         if (!res.ok) {
           if (res.code === 'MISSING_API_KEY' || res.code === 'INVALID_API_KEY') {
             setPendingFile(file);

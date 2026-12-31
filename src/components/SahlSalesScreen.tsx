@@ -31,8 +31,8 @@ import {
 } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { buildSearchIndex, filterSearchIndex, generateSmartProductCode, smartMatch } from '../lib/smartSearch';
-import { findBestCatalogProduct } from '../lib/documentScanner';
 import { VoiceCommandButton, type VoiceSalesResult } from './VoiceCommandButton';
+import { resolveSmartVoiceItems } from '../lib/voiceSmartBundle';
 import {
   formatOMR,
   generateCode,
@@ -1491,7 +1491,15 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
   const voiceContext = useMemo(
     () => ({
       customers: customersLedger.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
-      products: products.map((p) => ({ id: p.id, name: p.name, brand: p.brand, price: p.price })),
+      products: products.map((p) => ({
+        id: p.id,
+        name: p.name,
+        brand: p.brand,
+        category: p.category,
+        specs: p.specs ? p.specs.slice(0, 60) : '',
+        price: p.price,
+        stockQty: p.stockQty,
+      })),
     }),
     [customersLedger, products],
   );
@@ -1535,39 +1543,42 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       }
 
       const defaultRowVat = vatEnabled ? Math.max(0, Math.min(30, Number(vatPercent) || 0)) : 0;
-      const newVoiceRows: SalesLineRow[] = (data.items || [])
-        .filter((it) => it && String(it.name || '').trim().length > 0)
-        .slice(0, 30)
-        .map((it) => {
-          const cleanName = String(it.name).trim().slice(0, 140);
-          const matchedProd = findBestCatalogProduct(cleanName, products, it.matchedProductId);
-          const spokenPrice = Number(it.unitPrice) || 0;
-          const resolvedPrice =
-            spokenPrice > 0 ? round3(spokenPrice) : matchedProd ? Number(matchedProd.price) || 0 : 0;
-          return {
-            uid: makeUid(),
-            productId: matchedProd?.id || '',
-            sku: matchedProd
-              ? generateSmartProductCode(matchedProd.name, matchedProd.brand)
-              : generateSmartProductCode(cleanName),
-            name: matchedProd ? matchedProd.name : cleanName,
-            unit: 'قطعة',
-            available: matchedProd ? matchedProd.stockQty : 0,
-            costPrice: matchedProd ? Number(matchedProd.costPrice) || 0 : 0,
-            catalogPrice: matchedProd ? Number(matchedProd.price) || 0 : resolvedPrice,
-            qty: Math.max(0.1, Number(it.qty) || 1),
-            price: resolvedPrice,
-            discount: 0,
-            taxPercent: defaultRowVat,
-          };
-        });
+      const { lines: smartLines, autoAddedCount } = resolveSmartVoiceItems(
+        data.items || [],
+        products,
+        {
+          excludeAccessories: data.excludeAccessories,
+          transcript: data.transcript,
+        },
+      );
+      const newVoiceRows: SalesLineRow[] = smartLines.map((ln) => {
+        const matchedProd = ln.product;
+        const resolvedPrice = round3(ln.unitPrice);
+        return {
+          uid: makeUid(),
+          productId: matchedProd?.id || '',
+          sku: matchedProd
+            ? generateSmartProductCode(matchedProd.name, matchedProd.brand)
+            : generateSmartProductCode(ln.name),
+          name: ln.name,
+          unit: 'قطعة',
+          available: matchedProd ? matchedProd.stockQty : 0,
+          costPrice: matchedProd ? Number(matchedProd.costPrice) || 0 : 0,
+          catalogPrice: matchedProd ? Number(matchedProd.price) || 0 : resolvedPrice,
+          qty: ln.qty,
+          price: resolvedPrice,
+          discount: 0,
+          taxPercent: defaultRowVat,
+        };
+      });
 
       if (newVoiceRows.length > 0) {
         setRows((prev) => [...prev, ...newVoiceRows].slice(0, 30));
         setSelectedRowIdx(0);
       }
+      const autoNote = autoAddedCount > 0 ? ` (منها ${autoAddedCount} ملحقات متوافقة تلقائياً)` : '';
       onNotify(
-        `تم تعبئة الفاتورة بالصوت (${newVoiceRows.length} صنف${data.transcript ? ` — «${data.transcript.slice(0, 60)}»` : ''}) — راجع ثم اضغط حفظ.`,
+        `تم تعبئة الفاتورة بالصوت (${newVoiceRows.length} صنف${autoNote}) — راجع ثم اضغط حفظ.`,
         'success',
       );
     },

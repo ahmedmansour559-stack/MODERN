@@ -27,7 +27,15 @@ export interface VoiceSalesResult {
   paymentChoice?: 'cash' | 'credit' | 'bank_muscat' | 'oman_arab_bank';
   discount?: number;
   notes?: string;
-  items: { matchedProductId?: string; name: string; qty: number; unitPrice?: number }[];
+  excludeAccessories?: boolean;
+  items: {
+    matchedProductId?: string;
+    modelCode?: string;
+    name: string;
+    qty: number;
+    unitPrice?: number;
+    isAutoAccessory?: boolean;
+  }[];
 }
 
 export interface VoiceExpenseResult {
@@ -50,12 +58,28 @@ export interface VoiceQuotationResult {
   discount?: number;
   validDays?: number;
   notes?: string;
-  items: { matchedProductId?: string; name: string; qty: number; unitPrice?: number }[];
+  excludeAccessories?: boolean;
+  items: {
+    matchedProductId?: string;
+    modelCode?: string;
+    name: string;
+    qty: number;
+    unitPrice?: number;
+    isAutoAccessory?: boolean;
+  }[];
 }
 
 export interface VoiceContextHints {
   customers?: { id: string; name: string; phone?: string }[];
-  products?: { id: string; name: string; brand?: string; price?: number }[];
+  products?: {
+    id: string;
+    name: string;
+    brand?: string;
+    category?: string;
+    specs?: string;
+    price?: number;
+    stockQty?: number;
+  }[];
   suppliers?: { id: string; name: string; company?: string }[];
   technicians?: { id: string; name: string }[];
 }
@@ -70,10 +94,10 @@ interface VoiceCommandButtonProps {
 }
 
 const MODE_EXAMPLES: Record<VoiceCommandMode, string> = {
-  ticket: 'مثال: «سجل كرت صيانة لمحمد البلوشي رقم 99123456 لابتوب ديل الشاشة مكسورة السعر المتوقع 25 ريال»',
-  sales: 'مثال: «فاتورة بيع لأحمد، 2 ماوس لوجيتك و1 حبر اتش بي 85A، الدفع كاش»',
+  ticket: 'مثال: «سجل كرت صيانة لمحمد البلوشي رقم 99123456 لابتوب ديل 5420 الشاشة مكسورة السعر المتوقع 25 ريال»',
+  sales: 'مثال: «فاتورة بيع لأحمد لابتوب ديل 5420 كاش» (يضيف تلقائياً الموديل بدقة + ماوس ZM-03 + شاحن متوافق + كابل باور!)',
   expense: 'مثال: «سجل مصروف كهرباء المحل 42 ريال ونصف من الكاش»',
-  quotation: 'مثال: «عرض سعر لشركة النور، 3 طابعات اتش بي و5 أحبار، خصم 10 ريال»',
+  quotation: 'مثال: «عرض سعر لشركة النور لـ 4 كاميرات مراقبة» (يضيف تلقائياً DVR + هاردسك 1 تيرا + باور سبلاي + كابلات!)',
 };
 
 function pickSupportedAudioMime(): string {
@@ -154,7 +178,7 @@ export const VoiceCommandButton: React.FC<VoiceCommandButtonProps> = ({
           mode,
           ...payload,
           ...(context?.customers?.length ? { existingCustomers: context.customers.slice(0, 200) } : {}),
-          ...(context?.products?.length ? { existingProducts: context.products.slice(0, 350) } : {}),
+          ...(context?.products?.length ? { existingProducts: context.products.slice(0, 600) } : {}),
           ...(context?.suppliers?.length ? { existingSuppliers: context.suppliers.slice(0, 180) } : {}),
           ...(context?.technicians?.length ? { existingTechnicians: context.technicians.slice(0, 50) } : {}),
           ...(customApiKey ? { customApiKey } : {}),

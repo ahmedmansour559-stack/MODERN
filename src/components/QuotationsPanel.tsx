@@ -30,8 +30,8 @@ import { printDocumentReliably } from '../lib/printDocument';
 import { buildQuotationSignUrl } from '../lib/remoteSignLink';
 import { A4PreviewViewport } from './A4PreviewViewport';
 import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
-import { findBestCatalogProduct } from '../lib/documentScanner';
 import { VoiceCommandButton, type VoiceQuotationResult } from './VoiceCommandButton';
+import { resolveSmartVoiceItems } from '../lib/voiceSmartBundle';
 import {
   formatOMR,
   formatShortDate,
@@ -735,7 +735,15 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   const voiceQuoteContext = useMemo(
     () => ({
       customers: allSelectableCustomers.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
-      products: products.map((p) => ({ id: p.id, name: p.name, brand: p.brand, price: p.price })),
+      products: products.map((p) => ({
+        id: p.id,
+        name: p.name,
+        brand: p.brand,
+        category: p.category,
+        specs: p.specs ? p.specs.slice(0, 60) : '',
+        price: p.price,
+        stockQty: p.stockQty,
+      })),
     }),
     [allSelectableCustomers, products],
   );
@@ -776,38 +784,40 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       }
 
       const defaultRowVat = vatEnabled ? Math.max(0, Math.min(30, Number(vatPercent) || 0)) : 0;
-      const voiceRows: QuoteLineRow[] = (data.items || [])
-        .filter((it) => it && String(it.name || '').trim().length > 0)
-        .slice(0, 30)
-        .map((it, idx) => {
-          const cleanName = String(it.name).trim().slice(0, 140);
-          const matchedProd = findBestCatalogProduct(cleanName, products, it.matchedProductId);
-          const spokenPrice = Number(it.unitPrice) || 0;
-          const resolvedPrice =
-            spokenPrice > 0 ? Number(spokenPrice.toFixed(3)) : matchedProd ? Number(matchedProd.price) || 0 : 0;
-          return {
-            uid: `vq-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-            productId: matchedProd?.id || '',
-            sku: matchedProd
-              ? generateSmartProductCode(matchedProd.name, matchedProd.brand)
-              : generateSmartProductCode(cleanName),
-            name: matchedProd ? matchedProd.name : cleanName,
-            unit: 'قطعة',
-            available: matchedProd ? matchedProd.stockQty : 0,
-            costPrice: matchedProd ? Number(matchedProd.costPrice) || 0 : 0,
-            qty: Math.max(0.1, Number(it.qty) || 1),
-            price: resolvedPrice,
-            discount: 0,
-            taxPercent: defaultRowVat,
-          };
-        });
+      const { lines: smartLines, autoAddedCount } = resolveSmartVoiceItems(
+        data.items || [],
+        products,
+        {
+          excludeAccessories: data.excludeAccessories,
+          transcript: data.transcript,
+        },
+      );
+      const voiceRows: QuoteLineRow[] = smartLines.map((ln, idx) => {
+        const matchedProd = ln.product;
+        return {
+          uid: `vq-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          productId: matchedProd?.id || '',
+          sku: matchedProd
+            ? generateSmartProductCode(matchedProd.name, matchedProd.brand)
+            : generateSmartProductCode(ln.name),
+          name: ln.name,
+          unit: 'قطعة',
+          available: matchedProd ? matchedProd.stockQty : 0,
+          costPrice: matchedProd ? Number(matchedProd.costPrice) || 0 : 0,
+          qty: ln.qty,
+          price: Number(ln.unitPrice.toFixed(3)),
+          discount: 0,
+          taxPercent: defaultRowVat,
+        };
+      });
 
       if (voiceRows.length > 0) {
         setRows((prev) => [...prev, ...voiceRows].slice(0, 30));
         setSelectedRowIdx(0);
       }
+      const autoNote = autoAddedCount > 0 ? ` (منها ${autoAddedCount} ملحقات متوافقة تلقائياً)` : '';
       onToast(
-        `تم تعبئة عرض السعر بالصوت (${voiceRows.length} صنف) — راجع ثم اضغط حفظ.`,
+        `تم تعبئة عرض السعر بالصوت (${voiceRows.length} صنف${autoNote}) — راجع ثم اضغط حفظ.`,
         'success',
       );
     },

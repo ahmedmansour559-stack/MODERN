@@ -38,7 +38,15 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     textCommand?: string;
     customApiKey?: string;
     existingCustomers?: { id: string; name: string; phone?: string }[];
-    existingProducts?: { id: string; name: string; brand?: string; price?: number }[];
+    existingProducts?: {
+      id: string;
+      name: string;
+      brand?: string;
+      category?: string;
+      specs?: string;
+      price?: number;
+      stockQty?: number;
+    }[];
     existingSuppliers?: { id: string; name: string; company?: string }[];
     existingTechnicians?: { id: string; name: string }[];
   } = {};
@@ -98,10 +106,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
   const productsHint = Array.isArray(body.existingProducts)
     ? body.existingProducts
-        .slice(0, 350)
+        .slice(0, 600)
         .map(
           (p) =>
-            `${p.id}|${p.name}${p.brand && p.brand !== '0' ? ` [${p.brand}]` : ''}${typeof p.price === 'number' ? ` =${p.price}` : ''}`,
+            `${p.id}|${p.name}${p.brand && p.brand !== '0' ? ` [${p.brand}]` : ''}${p.category ? ` {${p.category}}` : ''}${p.specs ? ` (${String(p.specs).slice(0, 48)})` : ''}${typeof p.price === 'number' ? ` =${p.price}` : ''}`,
         )
         .join('\n')
     : '';
@@ -123,6 +131,26 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   let prompt = '';
   let responseSchema: Record<string, unknown> = {};
 
+  const smartBundleRules = [
+    'قواعد الذكاء والالتزام بالموديل والملحقات التلقائية (مهم جداً):',
+    '1) الالتزام الصارم برقم الموديل: إذا ذكر المتحدث رقم موديل معين (مثلاً "لابتوب ديل 5420"، "اتش بي 840 جي 5"، "ماوس زد إم 03" = ZM-03، "طابعة 1102") فيجب الالتزام بنفس رقم الموديل حرفياً في modelCode و name، ومطابقته بـ matchedProductId فقط إذا كان الصنف في القائمة يحمل نفس رقم الموديل فعلاً! يُمنع تماماً استبدال موديل بموديل مختلف من القائمة.',
+    '2) حزمة اللابتوب الذكية (تلقائياً عند طلب أي لابتوب، ما لم يقل المتحدث "بدون ملحقات" أو "فقط"):',
+    '   - أضف اللابتوب بالموديل المذكور بالضبط.',
+    '   - وأضف تلقائياً (isAutoAccessory: true) بنفس كمية اللابتوب من قائمة الأصناف المسجلة إن وُجدت:',
+    '     أ) ماوس ZM-03 (ابحث في القائمة عن ZM-03 أو ZM03 أولاً).',
+    '     ب) شاحن لابتوب متوافق مع نفس ماركة وموديل اللابتوب من القائمة (مثلاً شاحن Dell للابتوب ديل، شاحن HP للابتوب اتش بي).',
+    '     ج) كابل باور (Power Cable) من القائمة.',
+    '3) حزمة كاميرات المراقبة الذكية (تلقائياً عند طلب كاميرات مراقبة، ما لم يقل "بدون ملحقات" أو "كاميرات فقط"):',
+    '   - أضف الكاميرات بالعدد والموديل المذكور (مثلاً 4 كاميرات أو 8 كاميرات).',
+    '   - وأضف تلقائياً (isAutoAccessory: true) من قائمة الأصناف المسجلة إن وُجدت:',
+    '     أ) جهاز تسجيل DVR (أو NVR إذا كانت كاميرات IP) متوافق مع عدد الكاميرات (4 قنوات حتى 4 كاميرات، 8 قنوات لـ 5-8 كاميرات، 16 قناة لـ 9-16 كاميرا) ومن نفس الماركة إن وجدت.',
+    '     ب) وحدة تخزين / هاردسك مناسب (1 تيرا لـ 4 كاميرات، 2 تيرا لـ 8 كاميرات، 4 تيرا لـ 16 كاميرا — أو السعة التي ذكرها المتحدث).',
+    '     ج) باور سبلاي مناسب (Power Supply 12V أو PoE Switch لكاميرات IP).',
+    '     د) كابل باور (Power Cable).',
+    '     هـ) كابلات التوصيل المناسبة: كابل كوكسيال (Coaxial / RG59) لكاميرات DVR، أو كابل شبكة UTP Cat6 لكاميرات IP أو إذا طلب UTP.',
+    '4) إذا ذكر المتحدث صراحةً "بدون ملحقات" أو "فقط"، ضع excludeAccessories: true ولا تضف ملحقات تلقائية. ولا تكرر أي ملحق ذكره المتحدث بنفسه.',
+  ].join('\n');
+
   if (mode === 'ticket') {
     prompt = [
       'أنت مساعد ذكي لمركز صيانة كمبيوتر وطابعات في صلالة بسلطنة عمان (الريال العماني OMR).',
@@ -131,7 +159,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       '- customerName: اسم العميل (حرفان على الأقل إن ذُكر).',
       '- customerPhone: رقم هاتف العميل بالأرقام الإنجليزية فقط (مثلاً 99123456) إن ذُكر.',
       '- deviceType: نوع الجهاز (مثل: لابتوب، كمبيوتر مكتبي، طابعة، شاشة، جوال، راوتر، كاميرا مراقبة).',
-      '- deviceBrand: ماركة أو موديل الجهاز (مثل HP، Dell، Lenovo، Asus، Canon، Epson، Apple).',
+      '- deviceBrand: ماركة وموديل الجهاز بدقة وبنفس رقم الموديل الذي قاله المتحدث (مثل Dell Latitude 5420، HP EliteBook 840 G5، Canon MF3010).',
       '- issueSummary: وصف العطل أو الخدمة المطلوبة بوضوح.',
       '- serviceMode: "on_site" إذا طلب زيارة خارجية/في موقع العميل، وإلا "in_shop".',
       '- area: المنطقة في صلالة إن ذُكرت (افتراضي "صلالة").',
@@ -164,7 +192,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     };
   } else if (mode === 'sales') {
     prompt = [
-      'أنت كاشير ومساعد مبيعات ذكي لمركز كمبيوتر وصيانة في صلالة (الريال العماني OMR).',
+      'أنت كاشير ومساعد مبيعات ذكي خبير في الكمبيوتر واللابتوبات وكاميرات المراقبة لمركز في صلالة (الريال العماني OMR).',
       'استمع للأمر الصوتي واستخرج بيانات فاتورة المبيعات بدقة وبصيغة JSON فقط:',
       '- transcript: النص الكامل لما قاله المتحدث.',
       '- matchedCustomerId: طابق اسم العميل المذكور مع قائمة العملاء المسجلين أدناه وأعد معرّفه (id) إن تطابق، وإلا "".',
@@ -173,9 +201,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       '- paymentChoice: "credit" إذا آجل/دين، "bank_muscat" إذا بنك مسقط، "oman_arab_bank" إذا بنك عمان العربي، وإلا "cash".',
       '- discount: قيمة الخصم بالريال إن ذُكر، وإلا 0.',
       '- notes: أي ملاحظة إضافية.',
-      '- items: قائمة الأصناف المطلوبة. لكل صنف: matchedProductId (طابقه بذكاء مع قائمة الأصناف أدناه وأعد id بالضبط!)، name، qty (الكمية، افتراضي 1)، unitPrice (السعر إن ذكره المتحدث، وإلا 0 ليأخذ سعر الكتالوج تلقائياً).',
+      '- excludeAccessories: true فقط إذا طلب المتحدث صراحةً "بدون ملحقات" أو "فقط"، وإلا false.',
+      '- items: قائمة الأصناف المطلوبة + الملحقات المتوافقة التلقائية. لكل صنف: matchedProductId (من القائمة أدناه بشرط تطابق الموديل بدقة)، modelCode (رقم الموديل المذكور إن وجد مثل 5420 أو ZM-03 أو 4CH)، name، qty (الكمية، افتراضي 1)، unitPrice (السعر إن ذكره المتحدث، وإلا 0 ليأخذ سعر الكتالوج)، isAutoAccessory (true للملحقات المضافة تلقائياً، false للأصناف التي ذكرها المتحدث).',
+      smartBundleRules,
       customersHint ? `\nقائمة العملاء (id|الاسم):\n${customersHint}` : '',
-      productsHint ? `\nقائمة الأصناف والأسعار (id|الاسم =السعر):\n${productsHint}` : '',
+      productsHint ? `\nقائمة الأصناف المسجلة بالنظام (id|الاسم [الماركة] {القسم} (المواصفات) =السعر):\n${productsHint}` : '',
     ]
       .filter(Boolean)
       .join('\n');
@@ -190,15 +220,18 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         paymentChoice: { type: 'STRING' },
         discount: { type: 'NUMBER' },
         notes: { type: 'STRING' },
+        excludeAccessories: { type: 'BOOLEAN' },
         items: {
           type: 'ARRAY',
           items: {
             type: 'OBJECT',
             properties: {
               matchedProductId: { type: 'STRING' },
+              modelCode: { type: 'STRING' },
               name: { type: 'STRING' },
               qty: { type: 'NUMBER' },
               unitPrice: { type: 'NUMBER' },
+              isAutoAccessory: { type: 'BOOLEAN' },
             },
             required: ['name', 'qty'],
           },
@@ -240,7 +273,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   } else {
     // quotation
     prompt = [
-      'أنت مساعد ذكي لإعداد عروض الأسعار في مركز كمبيوتر وصيانة بصلالة (الريال العماني OMR).',
+      'أنت مهندس ومساعد ذكي خبير لإعداد عروض الأسعار للكمبيوتر واللابتوبات وكاميرات المراقبة في مركز بصلالة (الريال العماني OMR).',
       'استمع للأمر الصوتي واستخرج بيانات عرض السعر بدقة وبصيغة JSON فقط:',
       '- transcript: النص الكامل لما قاله المتحدث.',
       '- matchedCustomerId: طابق اسم العميل مع قائمة العملاء المسجلين أدناه وأعد معرّفه (id) إن وجد، وإلا "".',
@@ -250,9 +283,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       '- discount: الخصم إن ذُكر، وإلا 0.',
       '- validDays: عدد أيام صلاحية العرض إن ذُكر (افتراضي 7).',
       '- notes: ملاحظات إضافية.',
-      '- items: قائمة الأصناف/الخدمات في العرض. لكل بند: matchedProductId (طابقه مع الأصناف أدناه)، name، qty (افتراضي 1)، unitPrice (السعر إن ذُكر، وإلا 0 ليأخذ سعر الكتالوج).',
+      '- excludeAccessories: true فقط إذا طلب المتحدث صراحةً "بدون ملحقات" أو "فقط"، وإلا false.',
+      '- items: قائمة الأصناف/الخدمات في العرض + الملحقات المتوافقة التلقائية. لكل بند: matchedProductId (من القائمة أدناه بشرط تطابق الموديل بدقة)، modelCode (رقم الموديل المذكور إن وجد)، name، qty (افتراضي 1)، unitPrice (السعر إن ذُكر، وإلا 0 ليأخذ سعر الكتالوج)، isAutoAccessory (true للملحقات المضافة تلقائياً).',
+      smartBundleRules,
       customersHint ? `\nقائمة العملاء (id|الاسم):\n${customersHint}` : '',
-      productsHint ? `\nقائمة الأصناف والأسعار (id|الاسم =السعر):\n${productsHint}` : '',
+      productsHint ? `\nقائمة الأصناف المسجلة بالنظام (id|الاسم [الماركة] {القسم} (المواصفات) =السعر):\n${productsHint}` : '',
     ]
       .filter(Boolean)
       .join('\n');
@@ -268,15 +303,18 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         discount: { type: 'NUMBER' },
         validDays: { type: 'NUMBER' },
         notes: { type: 'STRING' },
+        excludeAccessories: { type: 'BOOLEAN' },
         items: {
           type: 'ARRAY',
           items: {
             type: 'OBJECT',
             properties: {
               matchedProductId: { type: 'STRING' },
+              modelCode: { type: 'STRING' },
               name: { type: 'STRING' },
               qty: { type: 'NUMBER' },
               unitPrice: { type: 'NUMBER' },
+              isAutoAccessory: { type: 'BOOLEAN' },
             },
             required: ['name', 'qty'],
           },

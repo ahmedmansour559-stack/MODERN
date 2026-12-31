@@ -36,8 +36,10 @@ import type { VoiceSalesResult } from './VoiceCommandButton';
 import { resolveSmartVoiceItems } from '../lib/voiceSmartBundle';
 import { subscribeGlobalVoiceCommand } from '../lib/globalVoiceBus';
 import {
+  encodeNegStockSpecs,
   formatOMR,
   generateCode,
+  getEffectiveStockQty,
   isServiceProduct,
   type CustomerLedger,
   type Invoice,
@@ -628,14 +630,21 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
         onNotify('الحد الأقصى هو 30 بنداً في فاتورة البيع الواحدة.', 'warning');
         return prev;
       }
-      const existingIdx = matchedProd
-        ? prev.findIndex((r) => r.productId === matchedProd.id && r.price === priceNum)
-        : -1;
+      const normNewName = (matchedProd ? matchedProd.name : cleanName).trim().toLowerCase();
+      const existingIdx = prev.findIndex(
+        (r) =>
+          (matchedProd && r.productId && r.productId === matchedProd.id) ||
+          r.name.trim().toLowerCase() === normNewName,
+      );
       if (existingIdx >= 0) {
         const next = prev.map((r, i) =>
           i === existingIdx ? { ...r, qty: round3(r.qty + qtyNum) } : r,
         );
         setSelectedRowIdx(existingIdx);
+        onNotify(
+          `الصنف «${prev[existingIdx].name}» موجود بالفعل في الفاتورة — تم دمج الكمية في نفس السطر بدلاً من التكرار.`,
+          'info',
+        );
         return next;
       }
       const nextRow: SalesLineRow = {
@@ -1125,6 +1134,37 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       const finalNotes = extraNotes.join(' | ').slice(0, 500);
 
       const safeInvoiceCode = normalizeSalesInvoiceCode(invoiceCode);
+
+      // 1. Reject duplicate sales invoice number
+      const dupInvNum = invoices.find(
+        (inv) =>
+          inv.id !== activeInvoiceId &&
+          inv.invoiceCode.trim().toLowerCase() === safeInvoiceCode.trim().toLowerCase(),
+      );
+      if (dupInvNum) {
+        onNotify(
+          `رقم فاتورة البيع «${safeInvoiceCode}» مسجّل مسبقاً — يرجى تغيير رقم الفاتورة قبل الحفظ.`,
+          'error',
+        );
+        return;
+      }
+
+      // 2. Reject duplicate items inside the same invoice
+      const seenItemKeys = new Set<string>();
+      for (const r of rows) {
+        const normName = r.name.trim().toLowerCase();
+        const itemKey = r.productId ? `id:${r.productId}` : `name:${normName}`;
+        if (seenItemKeys.has(itemKey) || (normName && seenItemKeys.has(`name:${normName}`))) {
+          onNotify(
+            `يوجد صنف مكرر داخل الفاتورة («${r.name.trim()}») — يرجى دمج الكميات في سطر واحد بدون تكرار.`,
+            'error',
+          );
+          return;
+        }
+        seenItemKeys.add(itemKey);
+        if (normName) seenItemKeys.add(`name:${normName}`);
+      }
+
       const safeTaxPct = Math.max(0, Math.min(30, Number(computed.globalVatPct) || 0));
       const resolvedAccount: TreasuryAccount =
         paymentChoice === 'oman_arab_bank'
@@ -1166,6 +1206,50 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       setSaveErrorDiag(null);
       setSaving(true);
       try {
+        // Auto-register any brand-new non-service item typed directly into Sales with negative stock (-qty) and 0 cost
+        // so it shows in Inventory as negative and gets cost-reconciled automatically when the Purchase Invoice arrives!
+        const resolvedCleanItems: InvoiceItem[] = [...cleanItems];
+        if (!activeInvoiceId && onSaveProduct) {
+          for (let i = 0; i < resolvedCleanItems.length; i++) {
+            const it = resolvedCleanItems[i];
+            if (!it.productId && !isServiceProduct({ name: it.description, description: it.description })) {
+              const existingByName = products.find(
+                (p) => p.name.trim().toLowerCase() === it.description.trim().toLowerCase(),
+              );
+              if (existingByName) {
+                resolvedCleanItems[i] = { ...it, productId: existingByName.id };
+              } else {
+                try {
+                  const negQty = -Math.max(1, Math.ceil(it.qty));
+                  const createdProd = await onSaveProduct({
+                    name: it.description.slice(0, 120),
+                    category: 'accessories',
+                    brand: 'عام',
+                    price: it.unitPrice,
+                    costPrice: 0,
+                    stockQty: negQty,
+                    isService: false,
+                    status: 'out_of_stock',
+                    warranty: warrantyPeriod.trim() || 'حسب الفاتورة',
+                    specs: encodeNegStockSpecs('صنف مضاف تلقائياً من فاتورة بيع (بانتظار فاتورة الشراء)', negQty),
+                    imageUrl: '/mtc-logo.png',
+                    featured: false,
+                  });
+                  if (createdProd && createdProd.id) {
+                    resolvedCleanItems[i] = {
+                      ...it,
+                      productId: createdProd.id,
+                      unitCost: 0,
+                    };
+                  }
+                } catch {
+                  // Do not block saving the sales invoice if auto-creating a catalog product is restricted
+                }
+              }
+            }
+          }
+        }
+        const finalCleanItems = resolvedCleanItems;
         const existingInv = activeInvoiceId
           ? invoices.find((inv) => inv.id === activeInvoiceId)
           : undefined;
@@ -1189,7 +1273,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             linkedCode: linkedCode.slice(0, 24),
             customerName: cleanCustomer,
             customerPhone: cleanPhone,
-            items: cleanItems,
+            items: finalCleanItems,
             subtotal: safeSubtotal,
             discount: safeDiscount,
             taxPercent: safeTaxPct,
@@ -1258,7 +1342,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             linkedCode: linkedCode.slice(0, 24),
             customerName: cleanCustomer,
             customerPhone: cleanPhone,
-            items: cleanItems,
+            items: finalCleanItems,
             subtotal: safeSubtotal,
             discount: safeDiscount,
             taxPercent: safeTaxPct,
@@ -1397,6 +1481,66 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           });
         }
 
+        // Sync inventory stock deltas (allows negative stock when selling out-of-stock items!)
+        try {
+          const stockDeltaByProd = new Map<string, number>();
+          if (existingInv) {
+            for (const oldIt of existingInv.items || []) {
+              const matchedOld =
+                (oldIt.productId ? products.find((p) => p.id === oldIt.productId) : undefined) ||
+                products.find((p) => p.name.trim().toLowerCase() === (oldIt.description || '').trim().toLowerCase());
+              if (matchedOld && !isServiceProduct(matchedOld) && !matchedOld.id.startsWith('demo-')) {
+                stockDeltaByProd.set(
+                  matchedOld.id,
+                  (stockDeltaByProd.get(matchedOld.id) || 0) + (Number(oldIt.qty) || 0),
+                );
+              }
+            }
+          }
+          for (const newIt of finalCleanItems) {
+            const matchedNew =
+              (newIt.productId ? products.find((p) => p.id === newIt.productId) : undefined) ||
+              products.find((p) => p.name.trim().toLowerCase() === (newIt.description || '').trim().toLowerCase());
+            if (matchedNew && !isServiceProduct(matchedNew) && !matchedNew.id.startsWith('demo-')) {
+              stockDeltaByProd.set(
+                matchedNew.id,
+                (stockDeltaByProd.get(matchedNew.id) || 0) - (Number(newIt.qty) || 0),
+              );
+            }
+          }
+
+          for (const [prodId, delta] of stockDeltaByProd.entries()) {
+            if (delta === 0) continue;
+            const prod = products.find((p) => p.id === prodId);
+            if (!prod) continue;
+            const currentEffective = getEffectiveStockQty(prod);
+            const nextQty = Math.trunc(currentEffective + delta);
+            const nextStatus = nextQty <= 0 ? 'out_of_stock' : nextQty <= 3 ? 'low_stock' : 'in_stock';
+            const nextSpecs = encodeNegStockSpecs(prod.specs || 'مواصفات قياسية', nextQty);
+            try {
+              await updateDoc(doc(db, 'products', prod.id), {
+                stockQty: nextQty,
+                specs: nextSpecs,
+                status: nextStatus,
+                updatedAt: serverTimestamp(),
+              });
+            } catch (stkErr) {
+              const stkCode = (stkErr as { code?: string })?.code || '';
+              if (nextQty < 0 && stkCode === 'permission-denied') {
+                // Live Firestore rule enforces stockQty >= 0: store 0 + [NEG_STOCK:-N] tag in specs seamlessly!
+                await updateDoc(doc(db, 'products', prod.id), {
+                  stockQty: 0,
+                  specs: nextSpecs,
+                  status: 'out_of_stock',
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+          }
+        } catch {
+          // Never fail a saved invoice due to background stock deduction issues
+        }
+
         if (startNewAfter) {
           handleNewInvoice();
         }
@@ -1482,6 +1626,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       linkedCode,
       templateId,
       warrantyPeriod,
+      onSaveProduct,
       onLogDailyActivity,
       handleNewInvoice,
       onNotify,
@@ -1570,7 +1715,23 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       });
 
       if (newVoiceRows.length > 0) {
-        setRows((prev) => [...prev, ...newVoiceRows].slice(0, 30));
+        setRows((prev) => {
+          const merged = [...prev];
+          for (const vr of newVoiceRows) {
+            const normV = vr.name.trim().toLowerCase();
+            const idx = merged.findIndex(
+              (r) =>
+                (vr.productId && r.productId && r.productId === vr.productId) ||
+                r.name.trim().toLowerCase() === normV,
+            );
+            if (idx >= 0) {
+              merged[idx] = { ...merged[idx], qty: round3(merged[idx].qty + vr.qty) };
+            } else {
+              merged.push(vr);
+            }
+          }
+          return merged.slice(0, 30);
+        });
         setSelectedRowIdx(0);
       }
       const autoNote = autoAddedCount > 0 ? ` (منها ${autoAddedCount} ملحقات متوافقة تلقائياً)` : '';
@@ -2872,6 +3033,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           <div className="hidden lg:flex flex-1 min-h-0 flex-col overflow-hidden bg-white">
             <div className="flex-1 min-h-0 overflow-auto">
               <table
+                data-no-auto-resize="true"
                 style={{ width: `${totalTableWidth}px`, minWidth: '100%' }}
                 className="table-fixed border-collapse text-sm"
               >

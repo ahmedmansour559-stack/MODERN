@@ -284,6 +284,10 @@ interface AdminDashboardProps {
     data: Omit<Supplier, 'id' | 'createdAt' | 'updatedAt'>,
     options?: { silent?: boolean },
   ) => Promise<void>;
+  onUpdateSupplier?: (
+    id: string,
+    updates: Partial<Omit<Supplier, 'id' | 'createdAt' | 'updatedAt'>>,
+  ) => Promise<void>;
   onDeleteSupplier: (id: string) => Promise<void>;
   onAddCustomerLedger: (
     data: Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>,
@@ -403,6 +407,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onConvertQuotationToInvoice,
   onSignQuotationCustomer,
   onAddSupplier,
+  onUpdateSupplier,
   onDeleteSupplier,
   onAddCustomerLedger,
   onUpdateCustomerLedger,
@@ -3238,6 +3243,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               returnsLedger={returnsLedger}
               transfers={transfers}
               onAddSupplier={onAddSupplier}
+              onUpdateSupplier={onUpdateSupplier}
               onDeleteSupplier={onDeleteSupplier}
               onAddCustomerLedger={onAddCustomerLedger}
               onUpdateCustomerLedger={onUpdateCustomerLedger}
@@ -3286,6 +3292,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               returnsLedger={returnsLedger}
               transfers={transfers}
               onAddSupplier={onAddSupplier}
+              onUpdateSupplier={onUpdateSupplier}
               onDeleteSupplier={onDeleteSupplier}
               onAddCustomerLedger={onAddCustomerLedger}
               onUpdateCustomerLedger={onUpdateCustomerLedger}
@@ -3334,6 +3341,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               returnsLedger={returnsLedger}
               transfers={transfers}
               onAddSupplier={onAddSupplier}
+              onUpdateSupplier={onUpdateSupplier}
               onDeleteSupplier={onDeleteSupplier}
               onAddCustomerLedger={onAddCustomerLedger}
               onUpdateCustomerLedger={onUpdateCustomerLedger}
@@ -3382,6 +3390,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               returnsLedger={returnsLedger}
               transfers={transfers}
               onAddSupplier={onAddSupplier}
+              onUpdateSupplier={onUpdateSupplier}
               onDeleteSupplier={onDeleteSupplier}
               onAddCustomerLedger={onAddCustomerLedger}
               onUpdateCustomerLedger={onUpdateCustomerLedger}
@@ -3430,6 +3439,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               returnsLedger={returnsLedger}
               transfers={transfers}
               onAddSupplier={onAddSupplier}
+              onUpdateSupplier={onUpdateSupplier}
               onDeleteSupplier={onDeleteSupplier}
               onAddCustomerLedger={onAddCustomerLedger}
               onUpdateCustomerLedger={onUpdateCustomerLedger}
@@ -5347,7 +5357,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     const isChecked = selectedProductIds.has(p.id);
                     const isRowActive = pIdx === activeProductRowIdx;
                     const stockLabel =
-                      p.stockQty <= 0 ? 'نفد' : p.stockQty <= 3 ? 'منخفض' : 'متوفر';
+                      p.stockQty < 0
+                        ? `سالب (${p.stockQty})`
+                        : p.stockQty === 0
+                          ? 'نفد'
+                          : p.stockQty <= 3
+                            ? 'منخفض'
+                            : 'متوفر';
                     const stockCls =
                       p.stockQty <= 0
                         ? 'bg-rose-50 text-rose-700 border-rose-200'

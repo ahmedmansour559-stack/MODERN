@@ -298,6 +298,26 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     return map;
   }, [products]);
 
+  // Helper: compute exact Cost & Net Profit (excluding VAT) for any sales invoice
+  const getInvoiceCostAndProfit = (inv: Invoice) => {
+    let cost = typeof inv.costTotal === 'number' && inv.costTotal > 0 ? inv.costTotal : 0;
+    if (cost <= 0) {
+      cost = (inv.items || []).reduce((sum, it) => {
+        const qty = Number(it.qty) || 0;
+        const unitCost =
+          Number(it.unitCost) > 0
+            ? Number(it.unitCost)
+            : (it.productId ? productCostLookup.get(it.productId) : undefined) ??
+              productCostLookup.get((it.description || '').trim().toLowerCase()) ??
+              0;
+        return sum + qty * unitCost;
+      }, 0);
+    }
+    const netSale = Math.max(0, (Number(inv.totalAmount) || 0) - (Number(inv.taxAmount) || 0));
+    const profit = netSale - cost;
+    return { cost, netSale, profit };
+  };
+
   // Dedicated Services Revenue Analytics (explicit isService OR legacy items containing "service" / "install" / Arabic service terms)
   const serviceReport = useMemo(() => {
     type ServiceLineEntry = {
@@ -1481,21 +1501,50 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
       return;
     }
     const sumTotal = target.reduce((s, inv) => s + (Number(inv.totalAmount) || 0), 0);
+    const sumCost = target.reduce((s, inv) => s + getInvoiceCostAndProfit(inv).cost, 0);
+    const sumProfit = target.reduce((s, inv) => s + getInvoiceCostAndProfit(inv).profit, 0);
     exportTableToExcel({
       fileName: `sales-report-${todayIso()}.xlsx`,
       sheetName: 'تقرير المبيعات',
-      headers: ['رقم الفاتورة', 'التاريخ', 'العميل', 'المُصدر / الفني', 'الحساب', 'الحالة', 'مرات الطباعة', 'الإجمالي (ر.ع.)'],
-      rows: target.map((inv) => [
-        inv.invoiceCode,
-        formatShortDate(inv.createdAt),
-        inv.customerName,
-        inv.staffSignedName || inv.createdByName || '',
-        inv.paymentAccount ? TREASURY_ACCOUNT_LABELS[inv.paymentAccount].ar : '—',
-        INVOICE_STATUS_LABELS[inv.status],
-        inv.printCount || 0,
-        Number((Number(inv.totalAmount) || 0).toFixed(3)),
-      ]),
-      totalsRow: ['الإجمالي', '', `${target.length} فاتورة`, '', '', '', '', Number(sumTotal.toFixed(3))],
+      headers: [
+        'رقم الفاتورة',
+        'التاريخ',
+        'العميل',
+        'المُصدر / الفني',
+        'الحساب',
+        'الحالة',
+        'مرات الطباعة',
+        'الإجمالي (ر.ع.)',
+        'التكلفة (ر.ع.)',
+        'الربح (ر.ع.)',
+      ],
+      rows: target.map((inv) => {
+        const { cost, profit } = getInvoiceCostAndProfit(inv);
+        return [
+          inv.invoiceCode,
+          formatShortDate(inv.createdAt),
+          inv.customerName,
+          inv.staffSignedName || inv.createdByName || '',
+          inv.paymentAccount ? TREASURY_ACCOUNT_LABELS[inv.paymentAccount].ar : '—',
+          INVOICE_STATUS_LABELS[inv.status],
+          inv.printCount || 0,
+          Number((Number(inv.totalAmount) || 0).toFixed(3)),
+          Number(cost.toFixed(3)),
+          Number(profit.toFixed(3)),
+        ];
+      }),
+      totalsRow: [
+        'الإجمالي',
+        '',
+        `${target.length} فاتورة`,
+        '',
+        '',
+        '',
+        '',
+        Number(sumTotal.toFixed(3)),
+        Number(sumCost.toFixed(3)),
+        Number(sumProfit.toFixed(3)),
+      ],
     });
     onNotify(
       isPartial
@@ -2462,6 +2511,13 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
             const selTotal = invoices
               .filter((inv) => isRowSelected('sales', inv.id))
               .reduce((s, inv) => s + (Number(inv.totalAmount) || 0), 0);
+            const selProfit = invoices
+              .filter((inv) => isRowSelected('sales', inv.id))
+              .reduce((s, inv) => s + getInvoiceCostAndProfit(inv).profit, 0);
+            const allInvoicesProfit = invoices.reduce(
+              (s, inv) => s + getInvoiceCostAndProfit(inv).profit,
+              0,
+            );
             return (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2471,6 +2527,15 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                     </h3>
                     <span className="text-xs font-bold text-emerald-700 tabular-nums">
                       إجمالي الفواتير: {formatOMR(financial.allInvoicesTotal)}
+                    </span>
+                    <span
+                      className={`rounded-lg px-2 py-0.5 text-xs font-extrabold tabular-nums ${
+                        allInvoicesProfit >= 0
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}
+                    >
+                      إجمالي الربح: {formatOMR(allInvoicesProfit)}
                     </span>
                   </div>
                   <button
@@ -2482,7 +2547,11 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                     {selCount > 0 ? `تصدير المحدد (${selCount}) Excel` : 'تصدير Excel'}
                   </button>
                 </div>
-                {renderSelectionBar('sales', selCount, `الإجمالي المحدد: ${formatOMR(selTotal)}`)}
+                {renderSelectionBar(
+                  'sales',
+                  selCount,
+                  `الإجمالي: ${formatOMR(selTotal)} · الربح: ${formatOMR(selProfit)}`,
+                )}
                 {invoices.length === 0 ? (
                   <p className="py-8 text-center text-xs text-slate-500">لا توجد فواتير مسجّلة بعد.</p>
                 ) : (
@@ -2513,11 +2582,14 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                           <th className="py-2.5 px-2 text-start">الحالة</th>
                           <th className="py-2.5 px-2 text-center">الطباعة</th>
                           <th className="py-2.5 px-2 text-end">الإجمالي</th>
+                          <th className="py-2.5 px-2 text-end">التكلفة</th>
+                          <th className="py-2.5 px-2 text-end">الربح</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {invoices.map((inv) => {
                           const checked = isRowSelected('sales', inv.id);
+                          const { cost, profit } = getInvoiceCostAndProfit(inv);
                           return (
                             <tr
                               key={inv.id}
@@ -2555,6 +2627,16 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                               </td>
                               <td className="py-2 px-2 text-end font-bold text-slate-900 tabular-nums whitespace-nowrap">
                                 {formatOMR(inv.totalAmount)}
+                              </td>
+                              <td className="py-2 px-2 text-end font-semibold text-amber-800 tabular-nums whitespace-nowrap">
+                                {formatOMR(cost)}
+                              </td>
+                              <td
+                                className={`py-2 px-2 text-end font-extrabold tabular-nums whitespace-nowrap ${
+                                  profit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                              >
+                                {formatOMR(profit)}
                               </td>
                             </tr>
                           );

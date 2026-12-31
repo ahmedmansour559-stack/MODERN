@@ -487,14 +487,23 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     const defaultRowVat = vatEnabled ? Math.max(0, Math.min(50, Number(vatPercent) || 0)) : 0;
 
     setRows((prev) => {
-      const existingIdx = matchedProd
-        ? prev.findIndex((r) => r.productId === matchedProd.id && r.price === priceNum)
-        : -1;
+      const normNewName = (matchedProd ? matchedProd.name : cleanName).trim().toLowerCase();
+      const existingIdx = prev.findIndex(
+        (r) =>
+          (matchedProd && r.productId && r.productId === matchedProd.id) ||
+          r.name.trim().toLowerCase() === normNewName,
+      );
       if (existingIdx >= 0) {
         const next = prev.map((r, i) =>
-          i === existingIdx ? { ...r, qty: round3(r.qty + qtyNum) } : r,
+          i === existingIdx
+            ? { ...r, qty: round3(r.qty + qtyNum), price: priceNum > 0 ? priceNum : r.price }
+            : r,
         );
         setSelectedRowIdx(existingIdx);
+        onNotify(
+          `الصنف «${prev[existingIdx].name}» موجود بالفعل في فاتورة الشراء — تم دمج الكمية في نفس السطر بدلاً من التكرار.`,
+          'info',
+        );
         return next;
       }
       const nextRow: SahlLineRow = {
@@ -598,6 +607,36 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
 
       const cleanCodeRaw = purchaseCode.trim().slice(0, 24);
       const safePurchaseCode = cleanCodeRaw.length >= 3 ? cleanCodeRaw : generateCode('PUR');
+
+      // 1. Reject duplicate purchase invoice number
+      const dupPurNum = purchases.find(
+        (p) =>
+          p.id !== activePurchaseId &&
+          p.purchaseCode.trim().toLowerCase() === safePurchaseCode.trim().toLowerCase(),
+      );
+      if (dupPurNum) {
+        onNotify(
+          `رقم فاتورة الشراء «${safePurchaseCode}» مسجّل مسبقاً — يرجى تغيير رقم الفاتورة قبل الحفظ.`,
+          'error',
+        );
+        return;
+      }
+
+      // 2. Reject duplicate items inside the same purchase invoice
+      const seenItemKeys = new Set<string>();
+      for (const r of rows) {
+        const normName = r.name.trim().toLowerCase();
+        const itemKey = r.productId ? `id:${r.productId}` : `name:${normName}`;
+        if (seenItemKeys.has(itemKey) || (normName && seenItemKeys.has(`name:${normName}`))) {
+          onNotify(
+            `يوجد صنف مكرر داخل فاتورة الشراء («${r.name.trim()}») — يرجى دمج الكميات في سطر واحد بدون تكرار.`,
+            'error',
+          );
+          return;
+        }
+        seenItemKeys.add(itemKey);
+        if (normName) seenItemKeys.add(`name:${normName}`);
+      }
 
       const purchaseItems: PurchaseItem[] = rows.map((r) => ({
         ...(r.productId ? { productId: r.productId } : {}),
@@ -835,8 +874,27 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
           };
         });
 
-      if (scannedRows.length > 0) {
-        setRows(scannedRows);
+      // Merge any duplicate items detected in scanned pages into single rows
+      const dedupedScanned: SahlLineRow[] = [];
+      for (const sr of scannedRows) {
+        const normSr = sr.name.trim().toLowerCase();
+        const idx = dedupedScanned.findIndex(
+          (r) =>
+            (sr.productId && r.productId && r.productId === sr.productId) ||
+            r.name.trim().toLowerCase() === normSr,
+        );
+        if (idx >= 0) {
+          dedupedScanned[idx] = {
+            ...dedupedScanned[idx],
+            qty: round3(dedupedScanned[idx].qty + sr.qty),
+          };
+        } else {
+          dedupedScanned.push(sr);
+        }
+      }
+
+      if (dedupedScanned.length > 0) {
+        setRows(dedupedScanned);
         setSelectedRowIdx(0);
       }
 
@@ -1878,6 +1936,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
           <div className="hidden lg:flex flex-1 min-h-0 flex-col overflow-hidden bg-white">
             <div className="flex-1 min-h-0 overflow-auto">
               <table
+                data-no-auto-resize="true"
                 style={{ width: `${totalTableWidth}px`, minWidth: '100%' }}
                 className="table-fixed border-collapse text-sm"
               >

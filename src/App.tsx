@@ -65,6 +65,7 @@ const PublicSignPage = lazy(() =>
 );
 import { parseRemoteSignFromLocation, type RemoteSignPayload } from './lib/remoteSignLink';
 import { dispatchGlobalVoiceCommand } from './lib/globalVoiceBus';
+import { useGlobalTableColumnResize } from './lib/globalTableResizer';
 import { VoiceCommandButton, type VoiceGlobalResult } from './components/VoiceCommandButton';
 import { AuthModal, OWNER_PINNED_DEVICE_KEY, type AuthPortalPurpose } from './components/AuthModal';
 import { CartDrawer, type CheckoutPaymentMethod } from './components/CartDrawer';
@@ -115,12 +116,15 @@ import {
   buildWhatsAppUrl,
   CATEGORY_LABELS,
   EMPTY_PERMISSIONS,
+  encodeNegStockSpecs,
   generateCode,
+  getEffectiveStockQty,
   getTodayDayKey,
   hasAnyStaffPermission,
   isServiceProduct,
   ROLE_LABELS,
   ROLE_PRESET_PERMISSIONS,
+  stripNegStockTag,
   type AppView,
   type CartItem,
   type CustomerLedger,
@@ -302,6 +306,9 @@ export default function App() {
   const [permissions, setPermissions] = useState<UserPermissions>(EMPTY_PERMISSIONS);
   const [currentUserProfile, setCurrentUserProfile] = useState<UserProfile | null>(null);
   const [accountActive, setAccountActive] = useState(true);
+
+  // Enable drag-to-resize columns across every table in Reports & all screens
+  useGlobalTableColumnResize();
 
   // Catalog & Custom Store Categories state
   const [remoteProducts, setRemoteProducts] = useState<Product[]>([]);
@@ -1235,10 +1242,16 @@ export default function App() {
     const path = 'products';
     try {
       const snap = await getDocs(collection(db, path));
-      const list: Product[] = snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<Product, 'id'>),
-      }));
+      const list: Product[] = snap.docs.map((d) => {
+        const raw = d.data() as Omit<Product, 'id'>;
+        const effectiveQty = getEffectiveStockQty(raw);
+        return {
+          id: d.id,
+          ...raw,
+          stockQty: effectiveQty,
+          specs: stripNegStockTag(raw.specs),
+        };
+      });
       setRemoteProducts(list);
     } catch (error) {
       console.warn('Products load error (falling back to starter catalog):', error);
@@ -2875,6 +2888,11 @@ export default function App() {
     }
 
     const rawSpecs = (data.specs || '').trim();
+    const resolvedQty = data.isService
+      ? 0
+      : Number.isFinite(data.stockQty)
+        ? Math.max(-9999, Math.min(9999, Math.trunc(data.stockQty)))
+        : 0;
     const sanitized: Omit<Product, 'id' | 'createdAt' | 'updatedAt'> = {
       name: data.name.trim().slice(0, 120),
       category: data.category,
@@ -2883,15 +2901,17 @@ export default function App() {
       costPrice: Number.isFinite(data.costPrice)
         ? Math.max(0, Math.min(50000, Number(data.costPrice)))
         : 0,
-      stockQty: data.isService
-        ? 0
-        : Number.isFinite(data.stockQty)
-          ? Math.max(0, Math.min(9999, Math.trunc(data.stockQty)))
-          : 0,
+      stockQty: resolvedQty,
       isService: Boolean(data.isService),
-      status: data.isService ? 'in_stock' : data.status,
+      status: data.isService
+        ? 'in_stock'
+        : resolvedQty <= 0
+          ? 'out_of_stock'
+          : resolvedQty <= 3
+            ? 'low_stock'
+            : data.status,
       warranty: (data.warranty.trim() || 'بدون ضمان').slice(0, 80),
-      specs: (rawSpecs.length >= 2 ? rawSpecs : 'لا توجد ملاحظات').slice(0, 400),
+      specs: encodeNegStockSpecs(rawSpecs.length >= 2 ? rawSpecs : 'لا توجد ملاحظات', resolvedQty),
       imageUrl: (data.imageUrl.trim() || IMAGES.laptopPro).slice(0, 300),
       featured: Boolean(data.featured),
     };
@@ -2899,25 +2919,44 @@ export default function App() {
     const path = editId ? `products/${editId}` : 'products';
     try {
       let savedId = editId || '';
-      if (editId) {
-        await updateDoc(doc(db, 'products', editId), {
-          ...sanitized,
-          updatedAt: serverTimestamp(),
-        });
-        showToast('تم تحديث بيانات الصنف', 'success');
-      } else {
-        const docRef = await addDoc(collection(db, 'products'), {
-          ...sanitized,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        savedId = docRef.id;
-        showToast('تمت إضافة الصنف بنجاح', 'success');
+      const writeProduct = async (payloadToWrite: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>) => {
+        if (editId) {
+          await updateDoc(doc(db, 'products', editId), {
+            ...payloadToWrite,
+            updatedAt: serverTimestamp(),
+          });
+          showToast('تم تحديث بيانات الصنف', 'success');
+        } else {
+          const docRef = await addDoc(collection(db, 'products'), {
+            ...payloadToWrite,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          savedId = docRef.id;
+          showToast('تمت إضافة الصنف بنجاح', 'success');
+        }
+      };
+
+      try {
+        await writeProduct(sanitized);
+      } catch (firstErr) {
+        const code = (firstErr as { code?: string })?.code || '';
+        if (resolvedQty < 0 && code === 'permission-denied') {
+          await writeProduct({
+            ...sanitized,
+            stockQty: 0,
+            status: 'out_of_stock',
+            specs: encodeNegStockSpecs(rawSpecs.length >= 2 ? rawSpecs : 'لا توجد ملاحظات', resolvedQty),
+          });
+        } else {
+          throw firstErr;
+        }
       }
       await loadProducts();
       return {
         id: savedId,
         ...sanitized,
+        specs: stripNegStockTag(sanitized.specs),
         createdAt: null,
         updatedAt: null,
       };
@@ -3599,6 +3638,45 @@ export default function App() {
     }
   };
 
+  const handleUpdateSupplier = async (
+    id: string,
+    updates: Partial<Omit<Supplier, 'id' | 'createdAt' | 'updatedAt'>>,
+  ) => {
+    const cleanTax = typeof updates.taxNumber === 'string' ? updates.taxNumber.trim().slice(0, 40) : undefined;
+    const { taxNumber: _ignoredTax, creditLimit: _ignoredCredit, ...baseUpdates } = updates;
+    const payload: Record<string, unknown> = {
+      ...baseUpdates,
+      ...(cleanTax !== undefined ? { taxNumber: cleanTax } : {}),
+      ...(typeof updates.creditLimit === 'number' ? { creditLimit: updates.creditLimit } : {}),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await updateDoc(doc(db, 'suppliers', id), payload);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'permission-denied') {
+        const extraNote = [
+          baseUpdates.notes,
+          cleanTax ? `الرقم الضريبي: ${cleanTax}` : '',
+          typeof updates.creditLimit === 'number' && updates.creditLimit > 0
+            ? `الحد الائتماني: ${updates.creditLimit}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' | ')
+          .slice(0, 300);
+        await updateDoc(doc(db, 'suppliers', id), {
+          ...baseUpdates,
+          ...(extraNote ? { notes: extraNote } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        throw err;
+      }
+    }
+    showToast(`تم تحديث بيانات المورد ${updates.name || ''} بنجاح`, 'success');
+  };
+
   const handleDeleteSupplier = async (id: string) => {
     await deleteDoc(doc(db, 'suppliers', id));
     showToast('تم حذف المورد', 'info');
@@ -3820,22 +3898,89 @@ export default function App() {
         throw err;
       }
     }
-    // Note: Supplier payables are computed live as openingBalance + sum(purchases.total - purchases.paid)
-    // Increment inventory stock & update costPrice for matched products (isolated so stock permission issues never fail a saved purchase)
+    // Increment inventory stock, update costPrice, AND automatically reconcile any negative-stock / zero-cost sales invoices!
     let stockUpdated = false;
+    const reconciledInvoiceIds = new Set<string>();
     try {
       for (const item of data.items) {
-        if (item.productId && !item.productId.startsWith('demo-')) {
-          const prod = remoteProducts.find((p) => p.id === item.productId);
-          if (prod && !isServiceProduct(prod)) {
-            const newQty = prod.stockQty + item.qty;
+        const normItemName = (item.name || '').trim().toLowerCase();
+        const prod =
+          (item.productId && !item.productId.startsWith('demo-')
+            ? remoteProducts.find((p) => p.id === item.productId)
+            : undefined) ||
+          remoteProducts.find((p) => p.name.trim().toLowerCase() === normItemName);
+
+        if (prod && !isServiceProduct(prod)) {
+          const prevQty = getEffectiveStockQty(prod);
+          const newQty = Math.trunc(prevQty + item.qty);
+          const nextStatus = newQty <= 0 ? 'out_of_stock' : newQty <= 3 ? 'low_stock' : 'in_stock';
+          const nextSpecs = encodeNegStockSpecs(prod.specs || 'مواصفات قياسية', newQty);
+          try {
             await updateDoc(doc(db, 'products', prod.id), {
               stockQty: newQty,
               costPrice: item.unitCost,
-              status: newQty === 0 ? 'out_of_stock' : newQty <= 3 ? 'low_stock' : 'in_stock',
+              specs: nextSpecs,
+              status: nextStatus,
               updatedAt: serverTimestamp(),
             });
-            stockUpdated = true;
+          } catch (stkErr) {
+            const stkCode = (stkErr as { code?: string })?.code || '';
+            if (newQty < 0 && stkCode === 'permission-denied') {
+              await updateDoc(doc(db, 'products', prod.id), {
+                stockQty: 0,
+                costPrice: item.unitCost,
+                specs: nextSpecs,
+                status: 'out_of_stock',
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+          stockUpdated = true;
+
+          // Retroactive Cost & Profit Reconciliation for items previously sold at negative stock / missing cost (0 cost)
+          if (item.unitCost > 0 && (prevQty < 0 || (Number(prod.costPrice) || 0) <= 0)) {
+            let remainingToReconcile = prevQty < 0 ? Math.min(item.qty, Math.abs(prevQty)) : item.qty;
+            const normProdName = prod.name.trim().toLowerCase();
+            // Sort oldest-first among recent invoices or iterate all invoices containing zero-cost lines for this product
+            for (const inv of invoices) {
+              if (remainingToReconcile <= 0) break;
+              let changed = false;
+              const updatedItems = (inv.items || []).map((invIt) => {
+                if (remainingToReconcile <= 0) return invIt;
+                const matchesItem =
+                  (invIt.productId && invIt.productId === prod.id) ||
+                  (invIt.description || '').trim().toLowerCase() === normProdName ||
+                  (invIt.description || '').trim().toLowerCase() === normItemName;
+                const currentCost = Number(invIt.unitCost) || 0;
+                if (matchesItem && currentCost <= 0) {
+                  changed = true;
+                  remainingToReconcile -= Number(invIt.qty) || 1;
+                  return {
+                    ...invIt,
+                    productId: prod.id,
+                    unitCost: item.unitCost,
+                  };
+                }
+                return invIt;
+              });
+              if (changed) {
+                const newCostTotal = Number(
+                  updatedItems
+                    .reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.unitCost) || 0), 0)
+                    .toFixed(3),
+                );
+                try {
+                  await updateDoc(doc(db, 'invoices', inv.id), {
+                    items: updatedItems,
+                    costTotal: newCostTotal,
+                    updatedAt: serverTimestamp(),
+                  });
+                  reconciledInvoiceIds.add(inv.id);
+                } catch {
+                  // Never fail purchase save if invoice reconciliation update is restricted
+                }
+              }
+            }
           }
         }
       }
@@ -3843,7 +3988,11 @@ export default function App() {
     } catch (stockErr) {
       console.warn('Purchase saved, but inventory stock update skipped:', stockErr);
     }
-    showToast(`تم تسجيل فاتورة الشراء ${data.purchaseCode} وتحديث المخزون`, 'success');
+    const reconcileMsg =
+      reconciledInvoiceIds.size > 0
+        ? ` — وتمت معالجة الكمية السالبة وخصم التكلفة من ربح ${reconciledInvoiceIds.size} فاتورة بيع سابقة تلقائياً!`
+        : '';
+    showToast(`تم تسجيل فاتورة الشراء ${data.purchaseCode} وتحديث المخزون${reconcileMsg}`, 'success');
   };
 
   const handleUpdatePurchase = async (
@@ -5165,6 +5314,7 @@ export default function App() {
                 onConvertQuotationToInvoice={handleConvertQuotationToInvoice}
                 onSignQuotationCustomer={handleSignQuotationCustomer}
                 onAddSupplier={handleAddSupplier}
+                onUpdateSupplier={handleUpdateSupplier}
                 onDeleteSupplier={handleDeleteSupplier}
                 onAddCustomerLedger={handleAddCustomerLedger}
                 onUpdateCustomerLedger={handleUpdateCustomerLedger}

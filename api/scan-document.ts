@@ -47,6 +47,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     mode?: ScanMode;
     imageBase64?: string;
     mimeType?: string;
+    images?: Array<{ base64?: string; mimeType?: string }>;
     customApiKey?: string;
     existingSuppliers?: CatalogSupplierHint[];
     existingProducts?: CatalogProductHint[];
@@ -59,10 +60,28 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   const mode: ScanMode = body.mode === 'expense' ? 'expense' : 'purchase';
-  const rawBase64 = (body.imageBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
-  const mimeType = (body.mimeType || 'image/jpeg').trim();
+  const normalizedImages: Array<{ mimeType: string; data: string }> = [];
+  if (Array.isArray(body.images) && body.images.length > 0) {
+    for (const img of body.images.slice(0, 10)) {
+      const cleaned = (img?.base64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+      if (cleaned.length >= 100) {
+        normalizedImages.push({
+          mimeType: (img?.mimeType || 'image/jpeg').trim(),
+          data: cleaned,
+        });
+      }
+    }
+  } else {
+    const rawBase64 = (body.imageBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+    if (rawBase64.length >= 100) {
+      normalizedImages.push({
+        mimeType: (body.mimeType || 'image/jpeg').trim(),
+        data: rawBase64,
+      });
+    }
+  }
 
-  if (!rawBase64 || rawBase64.length < 100) {
+  if (normalizedImages.length === 0) {
     return res.status(400).json({
       ok: false,
       code: 'MISSING_IMAGE',
@@ -70,12 +89,13 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     });
   }
 
+  // Always prefer server-configured GEMINI_API_KEY so phones & PCs work automatically without asking employees for a key
   const apiKey = (process.env.GEMINI_API_KEY || body.customApiKey || '').trim();
   if (!apiKey) {
     return res.status(400).json({
       ok: false,
       code: 'MISSING_API_KEY',
-      message: 'مفتاح الذكاء الاصطناعي GEMINI_API_KEY غير مضاف بعد. أضفه من الزر أدناه أو من إعدادات Vercel.',
+      message: 'خدمة قراءة الفواتير بالذكاء الاصطناعي غير مفعّلة على الخادم حالياً.',
     });
   }
 
@@ -98,6 +118,9 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     mode === 'purchase'
       ? [
           'أنت محاسب خبير لقراءة فواتير المشتريات باللغة العربية والإنجليزية في سلطنة عمان (الريال العماني OMR، 3 خانات عشرية).',
+          normalizedImages.length > 1
+            ? `مرفق ${normalizedImages.length} صفحات من الفاتورة — اقرأ جميع الصفحات بالكامل واجمع كل الأصناف بدون تكرار.`
+            : '',
           'استخرج من صورة الفاتورة كل البيانات بدقة عالية وبصيغة JSON فقط:',
           '- matchedSupplierId: قارن اسم المورد/الشركة في الفاتورة (سواء بالإنجليزية أو العربية أو باختصار أو اختلاف بسيط) مع قائمة الموردين المسجلين أدناه، وإذا كان نفس المورد فأعد معرّفه (id) بالضبط، وإلا أعد نصاً فارغاً "".',
           '- supplierName: اسم المورد كما هو في الفاتورة (أو الاسم المسجّل إذا تم الربط).',
@@ -190,7 +213,9 @@ export default async function handler(req: VercelReq, res: VercelRes) {
             role: 'user',
             parts: [
               { text: prompt },
-              { inlineData: { mimeType, data: rawBase64 } },
+              ...normalizedImages.map((img) => ({
+                inlineData: { mimeType: img.mimeType, data: img.data },
+              })),
             ],
           },
         ],

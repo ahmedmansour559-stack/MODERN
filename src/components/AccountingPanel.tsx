@@ -93,6 +93,10 @@ interface AccountingPanelProps {
     data: Omit<Supplier, 'id' | 'createdAt' | 'updatedAt'>,
     options?: { silent?: boolean },
   ) => Promise<void>;
+  onUpdateSupplier?: (
+    id: string,
+    updates: Partial<Omit<Supplier, 'id' | 'createdAt' | 'updatedAt'>>,
+  ) => Promise<void>;
   onDeleteSupplier: (id: string) => Promise<void>;
   onAddCustomerLedger: (
     data: Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>,
@@ -217,6 +221,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   returnsLedger,
   transfers,
   onAddSupplier,
+  onUpdateSupplier,
   onDeleteSupplier,
   onAddCustomerLedger,
   onUpdateCustomerLedger,
@@ -438,11 +443,43 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     [products],
   );
 
-  // Supplier form
+  // Supplier form (full rich details matching Customers + click-to-edit)
+  const [editingSupplierId, setEditingSupplierId] = useState<string | null>(null);
   const [supName, setSupName] = useState('');
   const [supPhone, setSupPhone] = useState('');
   const [supCompany, setSupCompany] = useState('');
+  const [supTaxNumber, setSupTaxNumber] = useState('');
+  const [supEmail, setSupEmail] = useState('');
+  const [supAddress, setSupAddress] = useState('');
+  const [supCreditLimit, setSupCreditLimit] = useState('');
+  const [supNotes, setSupNotes] = useState('');
   const [supBalance, setSupBalance] = useState('0');
+  const resetSupplierForm = () => {
+    setEditingSupplierId(null);
+    setSupName('');
+    setSupPhone('');
+    setSupCompany('');
+    setSupTaxNumber('');
+    setSupEmail('');
+    setSupAddress('');
+    setSupCreditLimit('');
+    setSupNotes('');
+    setSupBalance('0');
+    setShowAddSupplierForm(false);
+  };
+  const openSupplierForEdit = (s: Supplier) => {
+    setEditingSupplierId(s.id);
+    setSupName(s.name || '');
+    setSupPhone(s.phone || '');
+    setSupCompany(s.company || '');
+    setSupTaxNumber(s.taxNumber || '');
+    setSupEmail(s.email || '');
+    setSupAddress(s.address || '');
+    setSupCreditLimit(s.creditLimit ? String(s.creditLimit) : '');
+    setSupNotes(s.notes || '');
+    setSupBalance(String(Number(s.openingBalance) || 0));
+    setShowAddSupplierForm(true);
+  };
   const supExcelRef = useRef<HTMLInputElement | null>(null);
   const [partyImportState, setPartyImportState] = useState<{
     kind: 'customers' | 'suppliers';
@@ -1311,29 +1348,41 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
         </div>
       )}
 
+      {/* LIVE TREASURY BALANCES BAR AT TOP (always visible in Treasury, Payment Vouchers & Receipt Vouchers so changes appear immediately on the same screen) */}
+      {(subTab === 'treasury' || subTab === 'expenses' || subTab === 'receipts') &&
+        canManageAccounting &&
+        allowSummaries && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sticky top-0 z-10 bg-slate-50/95 backdrop-blur-xs py-1">
+            <div className="rounded-xl bg-gradient-to-br from-emerald-600 to-emerald-800 text-white px-3.5 py-2 shadow-sm flex items-center justify-between gap-2">
+              <span className="text-[11px] sm:text-xs text-emerald-100 font-semibold">الخزينة (كاش)</span>
+              <span className="text-sm sm:text-base font-extrabold tabular-nums">
+                {formatOMR(balances.cash)}
+              </span>
+            </div>
+            <div className="rounded-xl bg-gradient-to-br from-rose-700 to-red-900 text-white px-3.5 py-2 shadow-sm flex items-center justify-between gap-2">
+              <span className="text-[11px] sm:text-xs text-rose-100 font-semibold">بنك مسقط</span>
+              <span className="text-sm sm:text-base font-extrabold tabular-nums">
+                {formatOMR(balances.bank_muscat)}
+              </span>
+            </div>
+            <div className="rounded-xl bg-gradient-to-br from-sky-700 to-indigo-900 text-white px-3.5 py-2 shadow-sm flex items-center justify-between gap-2">
+              <span className="text-[11px] sm:text-xs text-sky-100 font-semibold">بنك عمان العربي</span>
+              <span className="text-sm sm:text-base font-extrabold tabular-nums">
+                {formatOMR(balances.oman_arab_bank)}
+              </span>
+            </div>
+            <div className="rounded-xl bg-gradient-to-br from-slate-800 to-slate-950 text-white px-3.5 py-2 shadow-sm flex items-center justify-between gap-2">
+              <span className="text-[11px] sm:text-xs text-slate-300 font-semibold">إجمالي الأرصدة</span>
+              <span className="text-sm sm:text-base font-extrabold text-amber-300 tabular-nums">
+                {formatOMR(balances.cash + balances.bank_muscat + balances.oman_arab_bank)}
+              </span>
+            </div>
+          </div>
+        )}
+
       {/* 1. TREASURY & BANKS TAB */}
       {subTab === 'treasury' && canManageAccounting && (
         <div className="space-y-3">
-          {allowSummaries && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              <div className="rounded-xl bg-gradient-to-br from-emerald-600 to-emerald-800 text-white px-4 py-2.5 shadow-sm flex items-center justify-between gap-2">
-                <span className="text-xs text-emerald-100 font-semibold">الخزينة النقدية (كاش)</span>
-                <span className="text-lg font-extrabold tabular-nums">{formatOMR(balances.cash)}</span>
-              </div>
-              <div className="rounded-xl bg-gradient-to-br from-rose-700 to-red-900 text-white px-4 py-2.5 shadow-sm flex items-center justify-between gap-2">
-                <span className="text-xs text-rose-100 font-semibold">بنك مسقط</span>
-                <span className="text-lg font-extrabold tabular-nums">
-                  {formatOMR(balances.bank_muscat)}
-                </span>
-              </div>
-              <div className="rounded-xl bg-gradient-to-br from-sky-700 to-indigo-900 text-white px-4 py-2.5 shadow-sm flex items-center justify-between gap-2">
-                <span className="text-xs text-sky-100 font-semibold">بنك عمان العربي (OAB)</span>
-                <span className="text-lg font-extrabold tabular-nums">
-                  {formatOMR(balances.oman_arab_bank)}
-                </span>
-              </div>
-            </div>
-          )}
 
           {/* Transfer between Cash & Banks */}
           <form
@@ -1496,7 +1545,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 {allowAddSupplier && (
                   <button
                     type="button"
-                    onClick={() => setShowAddSupplierForm((p) => !p)}
+                    onClick={() => {
+                      if (showAddSupplierForm && !editingSupplierId) {
+                        resetSupplierForm();
+                      } else {
+                        resetSupplierForm();
+                        setShowAddSupplierForm(true);
+                      }
+                    }}
                     className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-800"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -1540,60 +1596,149 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   if (!supName.trim()) return;
                   setBusy(true);
                   try {
-                    await onAddSupplier({
+                    const payload = {
                       name: supName.trim(),
                       phone: supPhone.trim(),
                       company: supCompany.trim(),
+                      taxNumber: supTaxNumber.trim().slice(0, 40),
+                      email: supEmail.trim().slice(0, 120),
+                      address: supAddress.trim().slice(0, 180),
+                      creditLimit: Number(supCreditLimit) > 0 ? Number(supCreditLimit) : 0,
+                      notes: supNotes.trim().slice(0, 280),
                       openingBalance: Number(supBalance) || 0,
-                    });
-                    setSupName('');
-                    setSupPhone('');
-                    setSupCompany('');
-                    setSupBalance('0');
-                    setShowAddSupplierForm(false);
+                    };
+                    if (editingSupplierId && onUpdateSupplier) {
+                      await onUpdateSupplier(editingSupplierId, payload);
+                    } else {
+                      await onAddSupplier(payload);
+                    }
+                    resetSupplierForm();
                   } finally {
                     setBusy(false);
                   }
                 }}
-                className="grid grid-cols-1 sm:grid-cols-5 gap-2 rounded-xl border border-rose-200 bg-rose-50/40 p-2.5"
+                className="rounded-xl border-2 border-rose-300 bg-rose-50/50 p-3 space-y-2.5"
               >
-                <input
-                  type="text"
-                  required
-                  placeholder="اسم المورد *"
-                  value={supName}
-                  onChange={(e) => setSupName(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                />
-                <input
-                  type="tel"
-                  placeholder="رقم الهاتف"
-                  value={supPhone}
-                  onChange={(e) => setSupPhone(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                />
-                <input
-                  type="text"
-                  placeholder="الشركة"
-                  value={supCompany}
-                  onChange={(e) => setSupCompany(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  placeholder="رصيد افتتاحي له"
-                  value={supBalance}
-                  onChange={(e) => setSupBalance(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-800"
-                >
-                  حفظ المورد
-                </button>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-rose-950">
+                    {editingSupplierId ? `تعديل بيانات المورد: ${supName}` : 'إضافة مورد جديد ببيانات كاملة'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetSupplierForm}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">اسم المورد *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="اسم المورد *"
+                      value={supName}
+                      onChange={(e) => setSupName(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">رقم الهاتف</label>
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      placeholder="99XXXXXX"
+                      value={supPhone}
+                      onChange={(e) => setSupPhone(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الشركة / الجهة</label>
+                    <input
+                      type="text"
+                      placeholder="اسم الشركة أو الوكيل"
+                      value={supCompany}
+                      onChange={(e) => setSupCompany(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الرصيد الافتتاحي له (ر.ع.)</label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      placeholder="0.000"
+                      value={supBalance}
+                      onChange={(e) => setSupBalance(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الحد الائتماني (ر.ع.)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.001"
+                      placeholder="0.000"
+                      value={supCreditLimit}
+                      onChange={(e) => setSupCreditLimit(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الرقم الضريبي (VAT)</label>
+                    <input
+                      type="text"
+                      dir="auto"
+                      placeholder="الرقم الضريبي"
+                      value={supTaxNumber}
+                      onChange={(e) => setSupTaxNumber(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">العنوان / المدينة</label>
+                    <input
+                      type="text"
+                      placeholder="صلالة / مسقط / دبي..."
+                      value={supAddress}
+                      onChange={(e) => setSupAddress(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">البريد الإلكتروني</label>
+                    <input
+                      type="email"
+                      dir="ltr"
+                      placeholder="supplier@company.com"
+                      value={supEmail}
+                      onChange={(e) => setSupEmail(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 flex items-end gap-2">
+                    <div className="flex-1">
+                      <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">ملاحظات</label>
+                      <input
+                        type="text"
+                        placeholder="شروط السداد / مسؤول المبيعات / ملاحظات..."
+                        value={supNotes}
+                        onChange={(e) => setSupNotes(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="h-8 shrink-0 rounded-lg bg-rose-700 px-4 text-xs font-extrabold text-white hover:bg-rose-800 disabled:opacity-60"
+                    >
+                      {editingSupplierId ? 'حفظ التعديل' : 'حفظ المورد'}
+                    </button>
+                  </div>
+                </div>
               </form>
             )}
 
@@ -1831,14 +1976,19 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       return (
                         <div
                           key={supplier.id}
-                          onClick={() =>
-                            setSelectedSupplierIds((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(supplier.id)) next.delete(supplier.id);
-                              else next.add(supplier.id);
-                              return next;
-                            })
-                          }
+                          title="اضغط لتعديل بيانات المورد"
+                          onClick={() => {
+                            if (allowAddSupplier && onUpdateSupplier) {
+                              openSupplierForEdit(supplier);
+                            } else {
+                              setSelectedSupplierIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(supplier.id)) next.delete(supplier.id);
+                                else next.add(supplier.id);
+                                return next;
+                              });
+                            }
+                          }}
                           className={`px-3 py-1.5 cursor-pointer flex items-center justify-between gap-2 text-xs transition-colors ${
                             isChecked ? 'bg-rose-50/80' : 'bg-white hover:bg-slate-50/70'
                           }`}

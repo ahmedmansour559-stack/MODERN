@@ -754,6 +754,11 @@ export function formatCalendarDate(ts?: Timestamp | null): string {
 const SERVICE_KEYWORDS_REGEX =
   /service|install|repair|maintenance|setup|format|خدمة|خدمه|خدمات|تركيب|صيانة|صيانه|تمديد|برمجة|برمجه|فورمات|فحص|أجور|اجور/i;
 
+// Physical consumables / spare parts whose names may contain "maintenance" (e.g. "Maintenance Cartridge", "Maintenance Box")
+// must NEVER be misclassified as maintenance services!
+const PHYSICAL_CONSUMABLE_REGEX =
+  /cartridge|maint(?:enance)?\s*(?:box|tank|kit|cartridge|pad|unit|chip)|waste\s*ink|toner|ink\b|drum|fuser|roller|ribbon|bottle|print\s*head|adapter|charger|battery|cable|screen|lcd|keyboard|mouse|ssd|hdd|nvme|ram|router|switch|camera|dvr|nvr|printer|laptop|خرطوش|خزان\s*حبر|صندوق\s*صيان|علبة\s*صيان|طقم\s*صيان|حبر|تونر|درام|كابل|شاحن|بطاري/i;
+
 export function isServiceProduct(item?: {
   isService?: boolean;
   category?: string;
@@ -762,9 +767,40 @@ export function isServiceProduct(item?: {
 } | null): boolean {
   if (!item) return false;
   if (item.isService === true) return true;
+  if (item.isService === false) return false;
   if (item.category === 'service' || item.category === 'services') return true;
   const text = `${item.name || ''} ${item.description || ''}`;
+  if (PHYSICAL_CONSUMABLE_REGEX.test(text)) return false;
   return SERVICE_KEYWORDS_REGEX.test(text);
+}
+
+const NEG_STOCK_TAG_REGEX = /\s*\[NEG_STOCK:(-\d+)\]\s*$/;
+
+export function stripNegStockTag(specs?: string): string {
+  return String(specs || '').replace(NEG_STOCK_TAG_REGEX, '').trim();
+}
+
+export function getEffectiveStockQty(item?: { stockQty?: number; specs?: string } | null): number {
+  if (!item) return 0;
+  const rawQty = Number(item.stockQty) || 0;
+  if (rawQty < 0) return Math.trunc(rawQty);
+  if (rawQty === 0 && typeof item.specs === 'string') {
+    const m = item.specs.match(NEG_STOCK_TAG_REGEX);
+    if (m) {
+      const parsed = parseInt(m[1], 10);
+      if (Number.isFinite(parsed) && parsed < 0) return parsed;
+    }
+  }
+  return Math.trunc(rawQty);
+}
+
+export function encodeNegStockSpecs(specs: string, stockQty: number): string {
+  const cleaned = stripNegStockTag(specs || 'مواصفات قياسية');
+  if (stockQty < 0) {
+    const tag = ` [NEG_STOCK:${Math.trunc(stockQty)}]`;
+    return `${cleaned.slice(0, Math.max(2, 395 - tag.length))}${tag}`;
+  }
+  return cleaned || 'مواصفات قياسية';
 }
 
 export function getTodayDayKey(): string {

@@ -1214,7 +1214,7 @@ export const InventoryAuditPanel: React.FC<InventoryAuditPanelProps> = ({
       {/* Resizable & Sortable Audit Table */}
       <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
         <div className="overflow-x-auto max-h-[60vh]">
-          <table className="w-full table-fixed text-xs">
+          <table data-no-auto-resize="true" className="w-full table-fixed text-xs">
             <thead className="sticky top-0 z-10 bg-indigo-50/95 border-b border-indigo-200 text-indigo-950 font-extrabold">
               <tr>
                 <th style={{ width: colWidths.select }} className="p-2 text-center">

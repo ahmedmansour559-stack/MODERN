@@ -83,7 +83,7 @@ function readJsonBody(req) {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 15 * 1024 * 1024) {
+      if (raw.length > 35 * 1024 * 1024) {
         reject(new Error('Payload too large'));
       }
     });

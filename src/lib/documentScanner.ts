@@ -261,10 +261,11 @@ export function findBestSupplier(
 
 /**
  * Compresses large phone camera photos (5–12MB) down to ~180–350KB JPEG (max 1600px)
- * so upload is fast over mobile 4G and stays well under Vercel's request size limit.
+ * with optional document-scanner contrast enhancement (CamScanner-style crispness).
  */
 export async function compressImageForOcr(
   file: File,
+  options?: { enhanceDocument?: boolean },
 ): Promise<{ base64: string; mimeType: string; previewUrl: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -295,8 +296,12 @@ export async function compressImageForOcr(
         }
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, width, height);
+        if (options?.enhanceDocument !== false && 'filter' in ctx) {
+          ctx.filter = 'contrast(1.22) brightness(1.05) saturate(0.85)';
+        }
         ctx.drawImage(img, 0, 0, width, height);
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+        if ('filter' in ctx) ctx.filter = 'none';
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.84);
         const base64 = compressedUrl.replace(/^data:image\/jpeg;base64,/, '');
         resolve({ base64, mimeType: 'image/jpeg', previewUrl: compressedUrl });
       };
@@ -312,24 +317,35 @@ export type ScanApiResponse<T> =
 
 export async function scanDocumentWithAI<T>(
   mode: 'purchase' | 'expense',
-  file: File,
+  filesInput: File | File[],
   context?: ScanCatalogContext,
-  overrideKey?: string,
+  options?: { enhanceDocument?: boolean },
 ): Promise<ScanApiResponse<T>> {
-  const { base64, mimeType } = await compressImageForOcr(file);
-  const customApiKey = (overrideKey ?? getSavedGeminiKey()).trim();
+  const fileList = Array.isArray(filesInput) ? filesInput : [filesInput];
+  if (fileList.length === 0) {
+    return { ok: false, code: 'MISSING_IMAGE', message: 'يرجى التقاط أو اختيار صورة واضحة للفاتورة.' };
+  }
+
+  const prepared = await Promise.all(
+    fileList.slice(0, 10).map((f) => compressImageForOcr(f, { enhanceDocument: options?.enhanceDocument })),
+  );
+
+  // Use server-side GEMINI_API_KEY directly (do not send stale localStorage keys that could override or trigger prompts)
+  const payload: Record<string, unknown> = {
+    mode,
+    ...(prepared.length === 1
+      ? { imageBase64: prepared[0].base64, mimeType: prepared[0].mimeType }
+      : {
+          images: prepared.map((p) => ({ base64: p.base64, mimeType: p.mimeType })),
+        }),
+    ...(context?.suppliers?.length ? { existingSuppliers: context.suppliers.slice(0, 200) } : {}),
+    ...(context?.products?.length ? { existingProducts: context.products.slice(0, 350) } : {}),
+  };
 
   const resp = await fetch('/api/scan-document', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      mode,
-      imageBase64: base64,
-      mimeType,
-      ...(context?.suppliers?.length ? { existingSuppliers: context.suppliers.slice(0, 200) } : {}),
-      ...(context?.products?.length ? { existingProducts: context.products.slice(0, 350) } : {}),
-      ...(customApiKey ? { customApiKey } : {}),
-    }),
+    body: JSON.stringify(payload),
   });
 
   const text = await resp.text();
@@ -340,7 +356,7 @@ export async function scanDocumentWithAI<T>(
     return {
       ok: false,
       code: 'BAD_RESPONSE',
-      message: 'تعذّر الاتصال بخدمة قراءة الفواتير، حاول مرة أخرى.',
+      message: 'تعذّر الاتصال بخدمة قراءة الفواتير، تأكد من توفر الإنترنت وحاول مرة أخرى.',
     };
   }
 }

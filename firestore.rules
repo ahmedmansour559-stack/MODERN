@@ -337,7 +337,7 @@ service cloud.firestore {
         && data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 60
         && data.price is number && data.price >= 0 && data.price <= 50000
         && (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 50000))
-        && data.stockQty is int && data.stockQty >= 0 && data.stockQty <= 9999
+        && data.stockQty is int && data.stockQty >= -9999 && data.stockQty <= 9999
         && (!('isService' in data) || data.isService is bool)
         && data.status in ['in_stock', 'low_stock', 'out_of_stock']
         && data.warranty is string && data.warranty.size() >= 1 && data.warranty.size() <= 80

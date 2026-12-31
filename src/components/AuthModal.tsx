@@ -41,6 +41,8 @@ import {
 import { useLang } from '../lib/i18n';
 import { buildWhatsAppUrl } from '../types';
 
+export const OWNER_PINNED_DEVICE_KEY = 'mtc_pinned_owner_device_v1';
+
 export type AuthPortalPurpose = 'customer' | 'staff' | 'owner';
 
 interface AuthModalProps {
@@ -102,6 +104,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [pinOwnerDevice, setPinOwnerDevice] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(OWNER_PINNED_DEVICE_KEY);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
   const [loading, setLoading] = useState(false);
   const [errorInfo, setErrorInfo] = useState<{
     title: string;
@@ -165,11 +175,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  const applyOwnerPinPreference = () => {
+    if (!isOwnerPortal) return;
+    try {
+      if (pinOwnerDevice) {
+        localStorage.setItem(OWNER_PINNED_DEVICE_KEY, '1');
+      } else {
+        localStorage.removeItem(OWNER_PINNED_DEVICE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const handleGoogleRedirect = async () => {
     setErrorInfo(null);
     setInfoMessage(null);
     setLoading(true);
     try {
+      applyOwnerPinPreference();
       try {
         sessionStorage.setItem(
           PENDING_DASHBOARD_REDIRECT_KEY,
@@ -200,6 +224,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setLoading(true);
     try {
       const cred = await signInWithGoogle();
+      if (isOwnerPortal) applyOwnerPinPreference();
       onSuccess(
         t('تم تسجيل الدخول بحساب Google بنجاح', 'Signed in with Google successfully'),
         cred.user.email,
@@ -451,6 +476,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           signInWithEmail(resolvedEmail || rawInput, password),
           15000,
         );
+        if (isOwnerPortal) applyOwnerPinPreference();
         if (isOwnerPortal) {
           onSuccess(
             t('تم التحقق من دخول المالك بنجاح', 'Owner signed in successfully'),
@@ -1214,6 +1240,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           </button>
                         </div>
                       </div>
+                    )}
+
+                    {mode !== 'reset' && (
+                      <label className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={pinOwnerDevice}
+                          onChange={(e) => setPinOwnerDevice(e.target.checked)}
+                          className="h-4 w-4 rounded border-amber-400 text-amber-700 focus:ring-amber-500"
+                        />
+                        <span className="text-[11.5px] font-bold text-amber-950 leading-snug">
+                          {t(
+                            'تثبيت حساب المالك على هذا الهاتف فقط (يفتح التطبيق مباشرة على المالك بدون تسجيل دخول متكرر)',
+                            'Pin Owner account on this device only (auto-open directly into Owner Dashboard)',
+                          )}
+                        </span>
+                      </label>
                     )}
 
                     <button

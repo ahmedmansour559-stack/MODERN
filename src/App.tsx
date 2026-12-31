@@ -66,7 +66,7 @@ const PublicSignPage = lazy(() =>
 import { parseRemoteSignFromLocation, type RemoteSignPayload } from './lib/remoteSignLink';
 import { dispatchGlobalVoiceCommand } from './lib/globalVoiceBus';
 import { VoiceCommandButton, type VoiceGlobalResult } from './components/VoiceCommandButton';
-import { AuthModal, type AuthPortalPurpose } from './components/AuthModal';
+import { AuthModal, OWNER_PINNED_DEVICE_KEY, type AuthPortalPurpose } from './components/AuthModal';
 import { CartDrawer, type CheckoutPaymentMethod } from './components/CartDrawer';
 import { FeedbackSection } from './components/FeedbackSection';
 import { MaintenanceView } from './components/MaintenanceView';
@@ -201,10 +201,20 @@ function clearPersistedSessionState() {
   }
 }
 
+function isOwnerDevicePinned(): boolean {
+  try {
+    return localStorage.getItem(OWNER_PINNED_DEVICE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const { lang, toggleLang, t } = useLang();
+  const [ownerDevicePinned, setOwnerDevicePinned] = useState<boolean>(() => isOwnerDevicePinned());
   const [view, setView] = useState<AppView>(() => {
     try {
+      if (isOwnerDevicePinned()) return 'admin';
       const saved = localStorage.getItem(SESSION_LAST_VIEW_KEY) as AppView | null;
       if (saved === 'home' || saved === 'store' || saved === 'maintenance' || saved === 'tracking' || saved === 'admin') {
         return saved;
@@ -220,7 +230,7 @@ export default function App() {
   const [authModalPurpose, setAuthModalPurpose] = useState<AuthPortalPurpose>('customer');
   const [dashboardUnlocked, setDashboardUnlocked] = useState<boolean>(() => {
     try {
-      return Boolean(localStorage.getItem(SESSION_DASHBOARD_UID_KEY));
+      return isOwnerDevicePinned() || Boolean(localStorage.getItem(SESSION_DASHBOARD_UID_KEY));
     } catch {
       return false;
     }
@@ -361,7 +371,20 @@ export default function App() {
         }
       }
     });
-    const unsub = onAuthStateChanged(auth, async (currentUser) => {
+    let cancelled = false;
+    let unsub: (() => void) | null = null;
+
+    const initAuthListener = async () => {
+      try {
+        if (typeof auth.authStateReady === 'function') {
+          await auth.authStateReady();
+        }
+      } catch {
+        // ignore if unavailable
+      }
+      if (cancelled) return;
+
+      unsub = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
       if (!currentUser) {
         setPermissions(EMPTY_PERMISSIONS);
@@ -380,6 +403,7 @@ export default function App() {
       const isTrustedForStaff =
         currentUser.emailVerified || isInternalStaffEmail(currentUser.email);
       const cachedSession = readCachedSessionProfile(currentUser.uid);
+      const pinnedOwner = isOwnerDevicePinned();
       let persistedAdminUid: string | null = null;
       try {
         persistedAdminUid = localStorage.getItem(SESSION_DASHBOARD_UID_KEY);
@@ -393,8 +417,21 @@ export default function App() {
         if (cachedSession?.profile) {
           setCurrentUserProfile(cachedSession.profile);
         }
-        if (persistedAdminUid === currentUser.uid) {
-          setDashboardUnlocked(true);
+        // Always keep the verified Owner unlocked on their device, and auto-open Admin if pinned
+        setDashboardUnlocked(true);
+        try {
+          localStorage.setItem(SESSION_DASHBOARD_UID_KEY, currentUser.uid);
+        } catch {
+          // ignore
+        }
+        if (pinnedOwner) {
+          setOwnerDevicePinned(true);
+          setView('admin');
+          try {
+            localStorage.setItem(SESSION_LAST_VIEW_KEY, 'admin');
+          } catch {
+            // ignore
+          }
         }
         setProfileSyncedUid(currentUser.uid);
         setAuthReady(true);
@@ -622,7 +659,10 @@ export default function App() {
       };
 
       await syncProfile();
-    });
+      });
+    };
+
+    void initAuthListener();
 
     const handleOnline = () => {
       ensureFirestoreOnline().finally(() => {
@@ -667,7 +707,8 @@ export default function App() {
     window.addEventListener('online', handleOnline);
 
     return () => {
-      unsub();
+      cancelled = true;
+      unsub?.();
       window.removeEventListener('online', handleOnline);
     };
   }, []);
@@ -750,14 +791,27 @@ export default function App() {
     if (portal === 'owner') {
       if (isOwner) {
         const displayName = currentUserProfile?.displayName || user.displayName || user.email || '';
+        const pinnedNow = isOwnerDevicePinned();
+        setOwnerDevicePinned(pinnedNow);
         setDashboardUnlocked(true);
         setView('admin');
+        try {
+          localStorage.setItem(SESSION_DASHBOARD_UID_KEY, user.uid);
+          localStorage.setItem(SESSION_LAST_VIEW_KEY, 'admin');
+        } catch {
+          // ignore
+        }
         window.scrollTo({ top: 0, behavior: 'smooth' });
         showToast(
-          t(
-            `مرحباً ${displayName} — تم فتح لوحة التحكم بصلاحيات المالك الكاملة`,
-            `Welcome ${displayName} — Owner Dashboard unlocked`,
-          ),
+          pinnedNow
+            ? t(
+                `مرحباً ${displayName} — تم تثبيت حساب المالك على هذا الهاتف للفتح المباشر`,
+                `Welcome ${displayName} — Owner account pinned on this device`,
+              )
+            : t(
+                `مرحباً ${displayName} — تم فتح لوحة التحكم بصلاحيات المالك الكاملة`,
+                `Welcome ${displayName} — Owner Dashboard unlocked`,
+              ),
           'admin',
         );
       } else if (!user.emailVerified && isOwnerEmail(user.email)) {
@@ -1642,8 +1696,62 @@ export default function App() {
     setAuthModalOpen(true);
   };
 
+  // Guard mobile Back button / edge-swipe inside Admin Dashboard so accidental gestures never kick user out
+  useEffect(() => {
+    if (view !== 'admin' || !dashboardUnlocked || !canAccessAdmin) return;
+    try {
+      window.history.pushState({ mtcAdminLock: true }, '', window.location.href);
+    } catch {
+      // ignore history errors
+    }
+    const handlePopState = () => {
+      try {
+        window.history.pushState({ mtcAdminLock: true }, '', window.location.href);
+      } catch {
+        // ignore
+      }
+      showToast(
+        t('أنت داخل لوحة التحكم — استخدم القائمة للتنقل بين الشاشات', 'Inside Dashboard — use menu to navigate'),
+        'info',
+      );
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [view, dashboardUnlocked, canAccessAdmin]);
+
+  const handleToggleOwnerDevicePin = () => {
+    const next = !ownerDevicePinned;
+    setOwnerDevicePinned(next);
+    try {
+      if (next) {
+        localStorage.setItem(OWNER_PINNED_DEVICE_KEY, '1');
+        if (user) localStorage.setItem(SESSION_DASHBOARD_UID_KEY, user.uid);
+        localStorage.setItem(SESSION_LAST_VIEW_KEY, 'admin');
+      } else {
+        localStorage.removeItem(OWNER_PINNED_DEVICE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+    showToast(
+      next
+        ? t(
+            'تم تثبيت حساب المالك على هذا الهاتف فقط — سيفتح التطبيق مباشرة على لوحة التحكم',
+            'Owner account pinned on this device only — opens directly to Dashboard',
+          )
+        : t('تم إلغاء التثبيت التلقائي على هذا الهاتف', 'Auto-pin disabled on this device'),
+      next ? 'success' : 'info',
+    );
+  };
+
   const handleSignOut = async () => {
     clearPersistedSessionState();
+    try {
+      localStorage.removeItem(OWNER_PINNED_DEVICE_KEY);
+    } catch {
+      // ignore
+    }
+    setOwnerDevicePinned(false);
     await signOutUser();
     setPermissions(EMPTY_PERMISSIONS);
     setCurrentUserProfile(null);
@@ -3756,7 +3864,13 @@ export default function App() {
         >
           <button
             type="button"
-            onClick={() => navigate('home')}
+            onClick={() => {
+              if (view === 'admin') {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              } else {
+                navigate('home');
+              }
+            }}
             className={`${
               view === 'admin' ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
             } font-bold tracking-tight bg-gradient-to-l from-slate-900 via-sky-900 to-sky-700 bg-clip-text text-transparent whitespace-nowrap shrink-0`}
@@ -3852,24 +3966,47 @@ export default function App() {
               </button>
             ) : null}
 
-            {/* Dedicated Authorized Staff Login Button (hedia & turky / registered staff) right next to Dashboard */}
-            <button
-              type="button"
-              onClick={openStaffLogin}
-              title={t(
-                'دخول المصرح لهم فقط (الموظفون المسجّلون مثل hedia و turky)',
-                'Authorized Staff Sign In Only (hedia & turky)',
-              )}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/90 px-2.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 hover:border-indigo-300 transition-colors whitespace-nowrap shrink-0 ${
-                view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'
-              }`}
-            >
-              <KeyRound className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-              <span className="hidden sm:inline">{t('دخول المصرح لهم', 'Staff Login')}</span>
-              <span className="sm:hidden">{t('المصرح لهم', 'Staff')}</span>
-            </button>
+            {/* Dedicated Authorized Staff Login Button — hidden while already inside Admin to prevent accidental logout */}
+            {!(view === 'admin' && user && canAccessAdmin) && (
+              <button
+                type="button"
+                onClick={openStaffLogin}
+                title={t(
+                  'دخول المصرح لهم فقط (الموظفون المسجّلون مثل hedia و turky)',
+                  'Authorized Staff Sign In Only (hedia & turky)',
+                )}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/90 px-2.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 hover:border-indigo-300 transition-colors whitespace-nowrap shrink-0 ${
+                  view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'
+                }`}
+              >
+                <KeyRound className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                <span className="hidden sm:inline">{t('دخول المصرح لهم', 'Staff Login')}</span>
+                <span className="sm:hidden">{t('المصرح لهم', 'Staff')}</span>
+              </button>
+            )}
 
-            {/* Dashboard Icon / Button — Owner Login when signed out, or opens Dashboard for signed-in Owner/Staff */}
+            {/* Owner-only 1-Tap Device Pin Pill inside Admin (strictly local to this phone only) */}
+            {view === 'admin' && isOwner && (
+              <button
+                type="button"
+                onClick={handleToggleOwnerDevicePin}
+                title={
+                  ownerDevicePinned
+                    ? t('هذا الهاتف مثبّت للدخول المباشر كمالك (اضغط لإلغاء التثبيت)', 'Device pinned for Owner auto-open')
+                    : t('تثبيت حساب المالك على هذا الهاتف فقط', 'Pin Owner on this device only')
+                }
+                className={`inline-flex h-8 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 ${
+                  ownerDevicePinned
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                }`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                <span>{ownerDevicePinned ? t('هاتفي مثبّت', 'Pinned') : t('تثبيت هاتفي', 'Pin Phone')}</span>
+              </button>
+            )}
+
+            {/* Dashboard Icon / Button — outside Admin opens Dashboard; inside Admin shows explicit Storefront button */}
             <button
               type="button"
               onClick={() => {
@@ -3882,28 +4019,33 @@ export default function App() {
               title={
                 user && canAccessAdmin
                   ? view === 'admin'
-                    ? t('العودة للرئيسية', 'Back to Home')
+                    ? t('زيارة واجهة المتجر', 'Open Storefront')
                     : t('فتح لوحة التحكم', 'Open Dashboard')
                   : t('دخول المالك إلى لوحة التحكم', 'Owner Dashboard Login')
               }
               className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                 user && canAccessAdmin
-                  ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                  ? view === 'admin'
+                    ? 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
                   : 'border-amber-300 bg-amber-50/90 text-amber-900 hover:bg-amber-100'
               } ${view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'}`}
             >
-              <ShieldCheck
-                className={`h-4 w-4 shrink-0 ${
-                  user && canAccessAdmin ? 'text-sky-600' : 'text-amber-600'
-                }`}
-              />
-              <span className="hidden sm:inline">
-                {user && canAccessAdmin
-                  ? view === 'admin'
-                    ? t('الرئيسية', 'Home')
-                    : t('لوحة التحكم', 'Dashboard')
-                  : t('لوحة التحكم', 'Dashboard')}
-              </span>
+              {user && canAccessAdmin && view === 'admin' ? (
+                <>
+                  <Store className="h-3.5 w-3.5 shrink-0 text-slate-600" />
+                  <span className="text-[11px]">{t('المتجر', 'Store')}</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck
+                    className={`h-4 w-4 shrink-0 ${
+                      user && canAccessAdmin ? 'text-sky-600' : 'text-amber-600'
+                    }`}
+                  />
+                  <span className="hidden sm:inline">{t('لوحة التحكم', 'Dashboard')}</span>
+                </>
+              )}
             </button>
 
             {view !== 'admin' && (

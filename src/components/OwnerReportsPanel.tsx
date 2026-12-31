@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   ArrowUpDown,
   BarChart3,
+  Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -13,7 +14,9 @@ import {
   FileText,
   Filter,
   Landmark,
+  Layers,
   MessageCircle,
+  Package,
   Phone,
   Printer,
   Receipt,
@@ -30,6 +33,18 @@ import type { Timestamp } from 'firebase/firestore';
 import { computeTreasuryBalances } from './AccountingPanel';
 import { SearchableEntitySelect, type EntityOption } from './SearchableEntitySelect';
 import { VoucherPrintModal, type PrintableVoucher } from './VoucherPrintModal';
+import {
+  CategoryProfitsReport,
+  ItemMovementReport,
+  ServiceItemsCatalogBox,
+} from './SmartCategoryAndItemReports';
+import {
+  buildPeriodWindow,
+  formatMonthLabel,
+  isTimestampInWindow,
+  tsToLocalYmd,
+  type ReportPeriodPreset,
+} from '../lib/reportDateUtils';
 import { exportTableToExcel } from '../lib/excelUtils';
 import { smartMatch } from '../lib/smartSearch';
 import {
@@ -50,6 +65,7 @@ import {
   type PurchaseRecord,
   type Quotation,
   type ReturnRecord,
+  type StoreCategory,
   type Supplier,
   type ToastTone,
   type TreasuryAccount,
@@ -62,6 +78,7 @@ interface OwnerReportsPanelProps {
   invoices: Invoice[];
   quotations: Quotation[];
   products: Product[];
+  customCategories?: StoreCategory[];
   suppliers: Supplier[];
   customersLedger: CustomerLedger[];
   purchases: PurchaseRecord[];
@@ -70,11 +87,14 @@ interface OwnerReportsPanelProps {
   returnsLedger: ReturnRecord[];
   transfers: TreasuryTransfer[];
   approvedStaffSignature?: string;
+  onConvertServiceToGoods?: (product: Product) => Promise<void>;
   onNotify: (msg: string, tone?: ToastTone) => void;
 }
 
 type ReportTab =
   | 'overview'
+  | 'categories'
+  | 'item_movement'
   | 'services'
   | 'vouchers'
   | 'accounts'
@@ -119,8 +139,7 @@ function toWhatsAppNumber(digits: string): string {
 }
 
 function tsToDateStr(ts?: Timestamp | null): string {
-  if (!ts || typeof ts.toDate !== 'function') return '';
-  return ts.toDate().toISOString().slice(0, 10);
+  return tsToLocalYmd(ts);
 }
 
 export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
@@ -129,6 +148,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   invoices,
   quotations,
   products,
+  customCategories = [],
   suppliers,
   customersLedger,
   purchases,
@@ -137,6 +157,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   returnsLedger,
   transfers,
   approvedStaffSignature = '',
+  onConvertServiceToGoods,
   onNotify,
 }) => {
   const productOptions = useMemo<EntityOption[]>(
@@ -222,11 +243,66 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
       </div>
     ) : null;
 
+  // Global Smart Date Period State (Today / Yesterday / Week / Month / Prev Month / Year / All / Custom + Prev/Next)
+  const [periodPreset, setPeriodPreset] = useState<ReportPeriodPreset>('month');
+  const [periodOffset, setPeriodOffset] = useState(0);
+  const [periodCustomFrom, setPeriodCustomFrom] = useState('');
+  const [periodCustomTo, setPeriodCustomTo] = useState('');
+
+  const dateWindow = useMemo(
+    () => buildPeriodWindow(periodPreset, periodOffset, periodCustomFrom, periodCustomTo),
+    [periodPreset, periodOffset, periodCustomFrom, periodCustomTo],
+  );
+
+  const selectPeriodPreset = (next: ReportPeriodPreset) => {
+    setPeriodPreset(next);
+    setPeriodOffset(0);
+  };
+
+  const shiftPeriod = (dir: -1 | 1) => {
+    if (periodPreset === 'all') {
+      setPeriodPreset('month');
+      setPeriodOffset(dir);
+      return;
+    }
+    if (periodPreset === 'custom') {
+      setPeriodPreset('month');
+      setPeriodOffset(dir);
+      return;
+    }
+    setPeriodOffset((prev) => prev + dir);
+  };
+
+  // Rich Per-Tab Filters (Sales, Purchases, Expenses, Quotations, Vouchers)
+  const [salesSearch, setSalesSearch] = useState('');
+  const [salesItemFilter, setSalesItemFilter] = useState('');
+  const [salesStaffFilter, setSalesStaffFilter] = useState('all');
+  const [salesAccountFilter, setSalesAccountFilter] = useState<'all' | TreasuryAccount>('all');
+  const [salesStatusFilter, setSalesStatusFilter] = useState<'all' | 'paid' | 'issued' | 'draft'>('all');
+
+  const [purSearch, setPurSearch] = useState('');
+  const [purItemFilter, setPurItemFilter] = useState('');
+  const [purStaffFilter, setPurStaffFilter] = useState('all');
+  const [purAccountFilter, setPurAccountFilter] = useState<'all' | TreasuryAccount>('all');
+  const [purPayStatusFilter, setPurPayStatusFilter] = useState<'all' | 'paid' | 'partial' | 'unpaid'>('all');
+
+  const [expSearch, setExpSearch] = useState('');
+  const [expCatFilter, setExpCatFilter] = useState('all');
+  const [expStaffFilter, setExpStaffFilter] = useState('all');
+  const [expAccountFilter, setExpAccountFilter] = useState<'all' | TreasuryAccount>('all');
+  const [expKindFilter, setExpKindFilter] = useState<'all' | 'operating' | 'supplier'>('all');
+
+  const [quoSearch, setQuoSearch] = useState('');
+  const [quoItemFilter, setQuoItemFilter] = useState('');
+  const [quoStaffFilter, setQuoStaffFilter] = useState('all');
+  const [quoStatusFilter, setQuoStatusFilter] = useState<'all' | Quotation['status']>('all');
+
   // Vouchers report filters (Payment Vouchers + Receipt Vouchers)
   const [voucherTypeFilter, setVoucherTypeFilter] = useState<
     'all' | 'receipt' | 'expense' | 'supplier_payment'
   >('all');
   const [voucherAccountFilter, setVoucherAccountFilter] = useState<'all' | TreasuryAccount>('all');
+  const [voucherStaffFilter, setVoucherStaffFilter] = useState('all');
   const [voucherSearch, setVoucherSearch] = useState('');
   const [voucherFromDate, setVoucherFromDate] = useState('');
   const [voucherToDate, setVoucherToDate] = useState('');
@@ -317,6 +393,413 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     const profit = netSale - cost;
     return { cost, netSale, profit };
   };
+
+  // Distinct staff & expense categories across records for dropdown filters
+  const allStaffNames = useMemo(() => {
+    const set = new Set<string>();
+    invoices.forEach((i) => {
+      const n = (i.staffSignedName || i.createdByName || '').trim();
+      if (n) set.add(n);
+    });
+    purchases.forEach((p) => {
+      const n = (p.createdByName || '').trim();
+      if (n) set.add(n);
+    });
+    expenses.forEach((e) => {
+      const n = (e.createdByName || '').trim();
+      if (n) set.add(n);
+    });
+    receipts.forEach((r) => {
+      const n = (r.createdByName || '').trim();
+      if (n) set.add(n);
+    });
+    quotations.forEach((q) => {
+      const n = (q.createdByName || '').trim();
+      if (n) set.add(n);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'ar'));
+  }, [invoices, purchases, expenses, receipts, quotations]);
+
+  const allExpenseCategories = useMemo(() => {
+    const set = new Set<string>();
+    expenses.forEach((e) => {
+      if (!e.isSupplierPayment && e.category?.trim()) set.add(e.category.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'ar'));
+  }, [expenses]);
+
+  // Period-aware P&L calculator (used for BOTH current selected period AND previous comparison period!)
+  const computeWindowPnL = (fromStr: string, toStr: string) => {
+    const winOrders = orders.filter(
+      (o) => o.status !== 'cancelled' && isTimestampInWindow(o.createdAt, fromStr, toStr),
+    );
+    const winInvoices = invoices.filter((inv) => isTimestampInWindow(inv.createdAt, fromStr, toStr));
+    const winTickets = tickets.filter(
+      (t) => t.status !== 'cancelled' && isTimestampInWindow(t.createdAt, fromStr, toStr),
+    );
+    const winPurchases = purchases.filter((p) => isTimestampInWindow(p.createdAt, fromStr, toStr));
+    const winExpenses = expenses.filter((e) => isTimestampInWindow(e.createdAt, fromStr, toStr));
+    const winReceipts = receipts.filter((r) => isTimestampInWindow(r.createdAt, fromStr, toStr));
+    const winReturns = returnsLedger.filter((r) => isTimestampInWindow(r.createdAt, fromStr, toStr));
+
+    const ordersRev = winOrders.reduce((s, o) => s + (o.totalAmount || 0), 0);
+    const ordersCogs = winOrders.reduce((s, o) => {
+      return (
+        s +
+        o.items.reduce((is, it) => {
+          const uc =
+            productCostLookup.get(it.productId) ??
+            productCostLookup.get(it.name.trim().toLowerCase()) ??
+            0;
+          return is + uc * (it.qty || 0);
+        }, 0)
+      );
+    }, 0);
+
+    const directInv = winInvoices.filter((inv) => inv.linkedType !== 'order');
+    const directInvRev = directInv.reduce(
+      (s, inv) => s + Math.max(0, (Number(inv.totalAmount) || 0) - (Number(inv.taxAmount) || 0)),
+      0,
+    );
+    const invCogs = winInvoices.reduce((s, inv) => s + getInvoiceCostAndProfit(inv).cost, 0);
+
+    const invoicedTicketIds = new Set(
+      invoices.filter((i) => i.linkedType === 'maintenance').map((i) => i.linkedId),
+    );
+    const uninvoicedMaintRev = winTickets
+      .filter((t) => t.status === 'delivered' && !invoicedTicketIds.has(t.id))
+      .reduce((s, t) => s + (t.quoteAmount || 0), 0);
+    const maintPartsCost = winTickets.reduce(
+      (s, t) =>
+        s + (t.partsUsed || []).reduce((ps, p) => ps + (p.unitCost || 0) * (p.qty || 0), 0),
+      0,
+    );
+
+    const totalRevenue = ordersRev + directInvRev + uninvoicedMaintRev;
+    const salesReturns = winReturns
+      .filter((r) => r.returnType === 'sales')
+      .reduce((s, r) => s + (r.totalAmount || 0), 0);
+    const purchaseReturns = winReturns
+      .filter((r) => r.returnType === 'purchase')
+      .reduce((s, r) => s + (r.totalAmount || 0), 0);
+    const netRevenue = Math.max(0, totalRevenue - salesReturns);
+    const totalCogs = ordersCogs + invCogs + maintPartsCost;
+    const grossProfit = netRevenue - totalCogs;
+    const operatingExpenses = winExpenses
+      .filter((e) => !e.isSupplierPayment)
+      .reduce((s, e) => s + (e.amount || 0), 0);
+    const supplierPayments = winExpenses
+      .filter((e) => Boolean(e.isSupplierPayment))
+      .reduce((s, e) => s + (e.amount || 0), 0);
+    const netProfit = grossProfit - operatingExpenses;
+    const totalPurchases = winPurchases.reduce((s, p) => s + (p.totalAmount || 0), 0);
+    const totalReceipts = winReceipts.reduce((s, r) => s + (r.amount || 0), 0);
+    const marginPct = netRevenue > 0 ? (netProfit / netRevenue) * 100 : 0;
+    const avgInvoice = winInvoices.length > 0 ? directInvRev / winInvoices.length : 0;
+
+    return {
+      invoicesCount: winInvoices.length,
+      purchasesCount: winPurchases.length,
+      expensesCount: winExpenses.length,
+      receiptsCount: winReceipts.length,
+      totalRevenue,
+      salesReturns,
+      purchaseReturns,
+      netRevenue,
+      totalCogs,
+      grossProfit,
+      operatingExpenses,
+      supplierPayments,
+      netProfit,
+      marginPct,
+      totalPurchases,
+      totalReceipts,
+      avgInvoice,
+    };
+  };
+
+  const periodAnalytics = useMemo(() => {
+    const current = computeWindowPnL(dateWindow.fromStr, dateWindow.toStr);
+    const previous =
+      dateWindow.prevFromStr && dateWindow.prevToStr
+        ? computeWindowPnL(dateWindow.prevFromStr, dateWindow.prevToStr)
+        : null;
+
+    const pctChange = (cur: number, prev: number | undefined): number | null => {
+      if (prev === undefined || Math.abs(prev) < 0.001) return null;
+      return ((cur - prev) / Math.abs(prev)) * 100;
+    };
+
+    // Build Daily or Monthly trend breakdown for the selected period!
+    const bucketMap = new Map<
+      string,
+      {
+        key: string;
+        label: string;
+        invoicesCount: number;
+        revenue: number;
+        cost: number;
+        expenses: number;
+        purchases: number;
+      }
+    >();
+
+    const keyForTs = (ts?: Timestamp | null) => {
+      const ymd = tsToLocalYmd(ts);
+      if (!ymd) return '';
+      return dateWindow.granularity === 'day' ? ymd : ymd.slice(0, 7);
+    };
+
+    const ensureBucket = (key: string) => {
+      let b = bucketMap.get(key);
+      if (!b) {
+        b = {
+          key,
+          label: dateWindow.granularity === 'day' ? key : formatMonthLabel(key),
+          invoicesCount: 0,
+          revenue: 0,
+          cost: 0,
+          expenses: 0,
+          purchases: 0,
+        };
+        bucketMap.set(key, b);
+      }
+      return b;
+    };
+
+    const staffMap = new Map<string, { name: string; count: number; sales: number; profit: number }>();
+    const custMap = new Map<string, { name: string; count: number; sales: number; profit: number }>();
+
+    invoices
+      .filter((inv) => isTimestampInWindow(inv.createdAt, dateWindow.fromStr, dateWindow.toStr))
+      .forEach((inv) => {
+        const k = keyForTs(inv.createdAt);
+        const { cost, netSale, profit } = getInvoiceCostAndProfit(inv);
+        if (k) {
+          const b = ensureBucket(k);
+          b.invoicesCount += 1;
+          b.revenue += netSale;
+          b.cost += cost;
+        }
+        const sName = (inv.staffSignedName || inv.createdByName || 'الإدارة').trim();
+        const st = staffMap.get(sName) || { name: sName, count: 0, sales: 0, profit: 0 };
+        st.count += 1;
+        st.sales += netSale;
+        st.profit += profit;
+        staffMap.set(sName, st);
+
+        const cName = (inv.customerName || 'عميل نقدي').trim();
+        const ct = custMap.get(cName) || { name: cName, count: 0, sales: 0, profit: 0 };
+        ct.count += 1;
+        ct.sales += netSale;
+        ct.profit += profit;
+        custMap.set(cName, ct);
+      });
+
+    expenses
+      .filter(
+        (e) =>
+          !e.isSupplierPayment &&
+          isTimestampInWindow(e.createdAt, dateWindow.fromStr, dateWindow.toStr),
+      )
+      .forEach((e) => {
+        const k = keyForTs(e.createdAt);
+        if (k) ensureBucket(k).expenses += Number(e.amount) || 0;
+      });
+
+    purchases
+      .filter((p) => isTimestampInWindow(p.createdAt, dateWindow.fromStr, dateWindow.toStr))
+      .forEach((p) => {
+        const k = keyForTs(p.createdAt);
+        if (k) ensureBucket(k).purchases += Number(p.totalAmount) || 0;
+      });
+
+    const trendRows = Array.from(bucketMap.values())
+      .map((b) => {
+        const netProfit = b.revenue - b.cost - b.expenses;
+        const marginPct = b.revenue > 0 ? (netProfit / b.revenue) * 100 : 0;
+        return { ...b, netProfit, marginPct };
+      })
+      .sort((a, b) => b.key.localeCompare(a.key));
+
+    const maxTrendRev = Math.max(1, ...trendRows.map((r) => r.revenue));
+    const topStaff = Array.from(staffMap.values()).sort((a, b) => b.profit - a.profit).slice(0, 6);
+    const topCustomers = Array.from(custMap.values()).sort((a, b) => b.sales - a.sales).slice(0, 6);
+
+    return {
+      current,
+      previous,
+      revenueDeltaPct: pctChange(current.netRevenue, previous?.netRevenue),
+      profitDeltaPct: pctChange(current.netProfit, previous?.netProfit),
+      expenseDeltaPct: pctChange(current.operatingExpenses, previous?.operatingExpenses),
+      trendRows,
+      maxTrendRev,
+      topStaff,
+      topCustomers,
+    };
+  }, [
+    orders,
+    invoices,
+    tickets,
+    purchases,
+    expenses,
+    receipts,
+    returnsLedger,
+    productCostLookup,
+    dateWindow,
+  ]);
+
+  // Filtered Sales Invoices (Global Date Period + Search + Item + Staff + Account + Status)
+  const filteredSalesInvoices = useMemo(() => {
+    return invoices.filter((inv) => {
+      if (!isTimestampInWindow(inv.createdAt, dateWindow.fromStr, dateWindow.toStr)) return false;
+      if (salesStatusFilter !== 'all' && inv.status !== salesStatusFilter) return false;
+      if (salesAccountFilter !== 'all' && (inv.paymentAccount || 'cash') !== salesAccountFilter) {
+        return false;
+      }
+      if (salesStaffFilter !== 'all') {
+        const staff = (inv.staffSignedName || inv.createdByName || '').trim();
+        if (staff !== salesStaffFilter) return false;
+      }
+      if (salesItemFilter.trim()) {
+        const hasItem = (inv.items || []).some((it) => smartMatch(salesItemFilter, it.description));
+        if (!hasItem) return false;
+      }
+      if (
+        salesSearch.trim() &&
+        !smartMatch(
+          salesSearch,
+          inv.invoiceCode,
+          inv.customerName,
+          inv.customerPhone,
+          inv.staffSignedName,
+          inv.createdByName,
+          inv.notes,
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    invoices,
+    dateWindow,
+    salesStatusFilter,
+    salesAccountFilter,
+    salesStaffFilter,
+    salesItemFilter,
+    salesSearch,
+  ]);
+
+  // Filtered Purchases (Global Date Period + Search + Item + Staff + Account + Payment Status)
+  const filteredPurchases = useMemo(() => {
+    return purchases.filter((p) => {
+      if (!isTimestampInWindow(p.createdAt, dateWindow.fromStr, dateWindow.toStr)) return false;
+      if (purAccountFilter !== 'all' && (p.paymentAccount || 'cash') !== purAccountFilter) {
+        return false;
+      }
+      if (purStaffFilter !== 'all' && (p.createdByName || '').trim() !== purStaffFilter) {
+        return false;
+      }
+      const rem = Math.max(0, (Number(p.totalAmount) || 0) - (Number(p.paidAmount) || 0));
+      if (purPayStatusFilter === 'paid' && rem > 0.001) return false;
+      if (purPayStatusFilter === 'unpaid' && (Number(p.paidAmount) || 0) > 0.001) return false;
+      if (
+        purPayStatusFilter === 'partial' &&
+        (rem <= 0.001 || (Number(p.paidAmount) || 0) <= 0.001)
+      ) {
+        return false;
+      }
+      if (purItemFilter.trim()) {
+        const hasItem = (p.items || []).some((it) => smartMatch(purItemFilter, it.name, it.sku));
+        if (!hasItem) return false;
+      }
+      if (
+        purSearch.trim() &&
+        !smartMatch(purSearch, p.purchaseCode, p.supplierName, p.supplierPhone, p.createdByName, p.notes)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    purchases,
+    dateWindow,
+    purAccountFilter,
+    purStaffFilter,
+    purPayStatusFilter,
+    purItemFilter,
+    purSearch,
+  ]);
+
+  // Filtered Expenses (Global Date Period + Search + Category + Staff + Account + Kind)
+  const filteredExpenses = useMemo(() => {
+    return expenses.filter((ex) => {
+      if (!isTimestampInWindow(ex.createdAt, dateWindow.fromStr, dateWindow.toStr)) return false;
+      if (expKindFilter === 'operating' && ex.isSupplierPayment) return false;
+      if (expKindFilter === 'supplier' && !ex.isSupplierPayment) return false;
+      if (expCatFilter !== 'all' && (ex.category || '').trim() !== expCatFilter) return false;
+      if (expAccountFilter !== 'all' && (ex.paymentAccount || 'cash') !== expAccountFilter) {
+        return false;
+      }
+      if (expStaffFilter !== 'all' && (ex.createdByName || '').trim() !== expStaffFilter) {
+        return false;
+      }
+      if (
+        expSearch.trim() &&
+        !smartMatch(
+          expSearch,
+          ex.voucherCode,
+          ex.title,
+          ex.category,
+          ex.supplierName,
+          ex.createdByName,
+          ex.notes,
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    expenses,
+    dateWindow,
+    expKindFilter,
+    expCatFilter,
+    expAccountFilter,
+    expStaffFilter,
+    expSearch,
+  ]);
+
+  // Filtered Quotations (Global Date Period + Search + Item + Staff + Status)
+  const filteredQuotations = useMemo(() => {
+    return quotations.filter((q) => {
+      if (!isTimestampInWindow(q.createdAt, dateWindow.fromStr, dateWindow.toStr)) return false;
+      if (quoStatusFilter !== 'all' && q.status !== quoStatusFilter) return false;
+      if (quoStaffFilter !== 'all' && (q.createdByName || '').trim() !== quoStaffFilter) {
+        return false;
+      }
+      if (quoItemFilter.trim()) {
+        const hasItem = (q.items || []).some((it) => smartMatch(quoItemFilter, it.description));
+        if (!hasItem) return false;
+      }
+      if (
+        quoSearch.trim() &&
+        !smartMatch(
+          quoSearch,
+          q.quotationCode,
+          q.customerName,
+          q.customerPhone,
+          q.customerCompany,
+          q.createdByName,
+          q.notes,
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [quotations, dateWindow, quoStatusFilter, quoStaffFilter, quoItemFilter, quoSearch]);
 
   // Dedicated Services Revenue Analytics (explicit isService OR legacy items containing "service" / "install" / Arabic service terms)
   const serviceReport = useMemo(() => {
@@ -1037,8 +1520,11 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
       .filter((row) => {
         if (voucherTypeFilter !== 'all' && row.kind !== voucherTypeFilter) return false;
         if (voucherAccountFilter !== 'all' && row.account !== voucherAccountFilter) return false;
-        if (voucherFromDate && row.dateStr && row.dateStr < voucherFromDate) return false;
-        if (voucherToDate && row.dateStr && row.dateStr > voucherToDate) return false;
+        if (voucherStaffFilter !== 'all' && row.staff.trim() !== voucherStaffFilter) return false;
+        const effectiveFrom = voucherFromDate || dateWindow.fromStr;
+        const effectiveTo = voucherToDate || dateWindow.toStr;
+        if (effectiveFrom && row.dateStr && row.dateStr < effectiveFrom) return false;
+        if (effectiveTo && row.dateStr && row.dateStr > effectiveTo) return false;
         if (!voucherSearch.trim()) return true;
         return smartMatch(
           voucherSearch,
@@ -1057,9 +1543,11 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     expenses,
     voucherTypeFilter,
     voucherAccountFilter,
+    voucherStaffFilter,
     voucherFromDate,
     voucherToDate,
     voucherSearch,
+    dateWindow,
   ]);
 
   // Per-account treasury breakdown + unified chronological account statement
@@ -1495,7 +1983,11 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   };
 
   const handleExportSalesReportExcel = () => {
-    const { rows: target, isPartial } = pickSelectedOrAll('sales', invoices, (inv) => inv.id);
+    const { rows: target, isPartial } = pickSelectedOrAll(
+      'sales',
+      filteredSalesInvoices,
+      (inv) => inv.id,
+    );
     if (target.length === 0) {
       onNotify('لا توجد فواتير مبيعات لتصديرها', 'warning');
       return;
@@ -1555,7 +2047,11 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   };
 
   const handleExportPurchasesReportExcel = () => {
-    const { rows: target, isPartial } = pickSelectedOrAll('purchases', purchases, (p) => p.id);
+    const { rows: target, isPartial } = pickSelectedOrAll(
+      'purchases',
+      filteredPurchases,
+      (p) => p.id,
+    );
     if (target.length === 0) {
       onNotify('لا توجد فواتير شراء لتصديرها', 'warning');
       return;
@@ -1601,7 +2097,11 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   };
 
   const handleExportExpensesReportExcel = () => {
-    const { rows: target, isPartial } = pickSelectedOrAll('expenses', expenses, (ex) => ex.id);
+    const { rows: target, isPartial } = pickSelectedOrAll(
+      'expenses',
+      filteredExpenses,
+      (ex) => ex.id,
+    );
     if (target.length === 0) {
       onNotify('لا توجد مصروفات لتصديرها', 'warning');
       return;
@@ -1725,7 +2225,11 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   };
 
   const handleExportQuotationsExcel = () => {
-    const { rows: target, isPartial } = pickSelectedOrAll('quotations', quotations, (q) => q.id);
+    const { rows: target, isPartial } = pickSelectedOrAll(
+      'quotations',
+      filteredQuotations,
+      (q) => q.id,
+    );
     if (target.length === 0) {
       onNotify('لا توجد عروض أسعار لتصديرها', 'warning');
       return;
@@ -1793,27 +2297,29 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
 
   const tabs: { id: ReportTab; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: 'الأرباح والخسائر', icon: <BarChart3 className="h-3.5 w-3.5" /> },
-    {
-      id: 'services',
-      label: `مدخولات الخدمات (${serviceReport.allServiceRows.length})`,
-      icon: <Wrench className="h-3.5 w-3.5" />,
-    },
+    { id: 'categories', label: 'أرباح التصنيفات', icon: <Layers className="h-3.5 w-3.5" /> },
+    { id: 'item_movement', label: 'حركة الأصناف', icon: <Package className="h-3.5 w-3.5" /> },
+    { id: 'sales', label: `المبيعات (${filteredSalesInvoices.length})`, icon: <ShoppingBag className="h-3.5 w-3.5" /> },
+    { id: 'purchases', label: `المشتريات (${filteredPurchases.length})`, icon: <Truck className="h-3.5 w-3.5" /> },
+    { id: 'expenses', label: `المصروفات (${filteredExpenses.length})`, icon: <Receipt className="h-3.5 w-3.5" /> },
     {
       id: 'vouchers',
-      label: `سندات الصرف والقبض (${expenses.length + receipts.length})`,
+      label: `السندات والمقبوضات (${voucherRows.length})`,
       icon: <Coins className="h-3.5 w-3.5" />,
+    },
+    { id: 'quotations', label: `عروض الأسعار (${filteredQuotations.length})`, icon: <FileSpreadsheet className="h-3.5 w-3.5" /> },
+    {
+      id: 'services',
+      label: `الخدمات (${serviceReport.catalogServiceCount})`,
+      icon: <Wrench className="h-3.5 w-3.5" />,
     },
     {
       id: 'accounts',
       label: 'الحسابات والخزينة',
       icon: <Landmark className="h-3.5 w-3.5" />,
     },
-    { id: 'sales', label: `المبيعات (${invoices.length})`, icon: <ShoppingBag className="h-3.5 w-3.5" /> },
-    { id: 'purchases', label: `المشتريات (${purchases.length})`, icon: <Truck className="h-3.5 w-3.5" /> },
-    { id: 'expenses', label: `المصروفات (${expenses.length})`, icon: <Receipt className="h-3.5 w-3.5" /> },
     { id: 'debts', label: 'المديونيات والديون', icon: <Wallet className="h-3.5 w-3.5" /> },
     { id: 'maintenance', label: `الصيانة (${tickets.length})`, icon: <Wrench className="h-3.5 w-3.5" /> },
-    { id: 'quotations', label: `عروض الأسعار (${quotations.length})`, icon: <FileSpreadsheet className="h-3.5 w-3.5" /> },
     { id: 'custom', label: 'تقرير مخصص', icon: <Filter className="h-3.5 w-3.5" /> },
     { id: 'marketing', label: `العملاء (${financial.customers.length})`, icon: <Users className="h-3.5 w-3.5" /> },
   ];
@@ -1825,10 +2331,10 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
         <div>
           <h2 className="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2 leading-snug">
             <BarChart3 className="h-5 w-5 text-sky-600 shrink-0" />
-            مركز التقارير المالية والأرباح والخسائر (الإجمالي العام)
+            مركز التقارير الذكية والأرباح والخسائر
           </h2>
           <p className="mt-0.5 text-[12.5px] font-medium text-slate-600 leading-relaxed">
-            حساب تلقائي للأرباح والخسائر بخصم التكلفة والمصروفات والمرتجعات، مع تقارير منفصلة لكل قسم وتقرير مخصص بالصنف والتاريخ والكمية والبائع/الفني.
+            تقارير ذكية لحظية حسب اليوم والأسبوع والشهر والسنة وتاريخ محدد، مع أرباح التصنيفات وحركة الأصناف ومقارنة الأداء.
           </p>
         </div>
 
@@ -1849,36 +2355,177 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
             </button>
           ))}
         </div>
+
+        {/* GLOBAL SMART DATE-PERIOD & COMPARISON BAR (Applies across Profits, Categories, Item Movement, Sales, Purchases, Expenses, Vouchers, Quotations) */}
+        <div className="rounded-xl border border-sky-200 bg-gradient-to-l from-sky-50/90 via-white to-indigo-50/60 p-2.5 space-y-2 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-sky-950 ml-1">
+                <Calendar className="h-3.5 w-3.5 text-sky-600" />
+                الفترة:
+              </span>
+              {(
+                [
+                  { id: 'today', label: 'اليوم' },
+                  { id: 'yesterday', label: 'أمس' },
+                  { id: 'week', label: 'أسبوع' },
+                  { id: 'month', label: 'هذا الشهر' },
+                  { id: 'prev_month', label: 'الشهر السابق' },
+                  { id: 'year', label: 'السنة الحالية' },
+                  { id: 'all', label: 'كل الفترات' },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => selectPeriodPreset(p.id)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors ${
+                    periodPreset === p.id && periodOffset === 0
+                      ? 'bg-sky-700 text-white shadow-2xs'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-sky-100/70'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Prev / Current Label / Next Period Stepper */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                title="الفترة السابقة (يوم / أسبوع / شهر / سنة سابقة)"
+                onClick={() => shiftPeriod(-1)}
+                className="inline-flex items-center gap-0.5 rounded-lg border border-sky-300 bg-white px-2 py-1 text-[11px] font-extrabold text-sky-900 hover:bg-sky-100"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+                السابق
+              </button>
+              <span className="rounded-lg bg-sky-900 text-white px-3 py-1 text-[11.5px] font-extrabold tabular-nums whitespace-nowrap">
+                {dateWindow.label}
+              </span>
+              <button
+                type="button"
+                title="الفترة التالية (يوم / أسبوع / شهر / سنة لاحقة)"
+                onClick={() => shiftPeriod(1)}
+                className="inline-flex items-center gap-0.5 rounded-lg border border-sky-300 bg-white px-2 py-1 text-[11px] font-extrabold text-sky-900 hover:bg-sky-100"
+              >
+                التالي
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Exact Custom Date Range Picker */}
+          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-sky-100 text-[11px]">
+            <span className="font-bold text-slate-600">تاريخ محدد / مدة مخصصة:</span>
+            <label className="inline-flex items-center gap-1 font-bold text-slate-700">
+              من
+              <input
+                type="date"
+                value={periodPreset === 'custom' ? periodCustomFrom : dateWindow.fromStr}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setPeriodCustomFrom(val);
+                  if (!periodCustomTo) setPeriodCustomTo(dateWindow.toStr || val);
+                  setPeriodPreset('custom');
+                  setPeriodOffset(0);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-mono"
+              />
+            </label>
+            <label className="inline-flex items-center gap-1 font-bold text-slate-700">
+              إلى
+              <input
+                type="date"
+                value={periodPreset === 'custom' ? periodCustomTo : dateWindow.toStr}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setPeriodCustomTo(val);
+                  if (!periodCustomFrom) setPeriodCustomFrom(dateWindow.fromStr || val);
+                  setPeriodPreset('custom');
+                  setPeriodOffset(0);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-mono"
+              />
+            </label>
+            {dateWindow.prevLabel && (
+              <span className="text-slate-500 mr-auto">
+                المقارنة التلقائية مع: <strong className="text-sky-900">{dateWindow.prevLabel}</strong>
+              </span>
+            )}
+          </div>
+        </div>
       </div>
 
-      {/* 1. OVERVIEW / PROFIT & LOSS */}
-      {subTab === 'overview' && (
+      {/* NEW: SMART CATEGORY PROFITS TAB */}
+      {subTab === 'categories' && (
+        <CategoryProfitsReport
+          invoices={invoices}
+          products={products}
+          customCategories={customCategories}
+          dateWindow={dateWindow}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* NEW: SMART ITEM MOVEMENT TAB */}
+      {subTab === 'item_movement' && (
+        <ItemMovementReport
+          invoices={invoices}
+          purchases={purchases}
+          returnsLedger={returnsLedger}
+          tickets={tickets}
+          products={products}
+          customCategories={customCategories}
+          dateWindow={dateWindow}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* 1. OVERVIEW / PROFIT & LOSS (Period-Aware Smart BI Dashboard!) */}
+      {subTab === 'overview' && (() => {
+        const cur = periodAnalytics.current;
+        const fmtDelta = (d: number | null) => {
+          if (d === null) return null;
+          const sign = d >= 0 ? '+' : '';
+          return `${sign}${d.toFixed(1)}%`;
+        };
+        const profitDeltaStr = fmtDelta(periodAnalytics.profitDeltaPct);
+        const revDeltaStr = fmtDelta(periodAnalytics.revenueDeltaPct);
+        const expDeltaStr = fmtDelta(periodAnalytics.expenseDeltaPct);
+        return (
         <div className="space-y-4">
-          {/* Primary Profit & Loss KPI Strip (~10% more compact boxes + crisp readable text) */}
+          {/* Primary Profit & Loss KPI Strip (Live for Selected Period + Comparison vs Previous Period!) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div
               className={`rounded-xl px-4 py-3.5 text-white shadow-sm flex flex-col justify-between ${
-                financial.netProfit >= 0
+                cur.netProfit >= 0
                   ? 'bg-gradient-to-br from-emerald-700 via-emerald-600 to-teal-700'
                   : 'bg-gradient-to-br from-rose-700 via-rose-600 to-red-700'
               }`}
             >
               <div className="flex items-center justify-between gap-2 text-white">
                 <span className="text-[13px] font-bold leading-snug">
-                  {financial.netProfit >= 0 ? 'صافي الربح' : 'صافي الخسارة'}
+                  {cur.netProfit >= 0 ? 'صافي الربح' : 'صافي الخسارة'} · {dateWindow.label}
                 </span>
-                {financial.netProfit >= 0 ? (
+                {cur.netProfit >= 0 ? (
                   <TrendingUp className="h-4 w-4 shrink-0 text-white/95" />
                 ) : (
                   <TrendingDown className="h-4 w-4 shrink-0 text-white/95" />
                 )}
               </div>
               <p className="mt-1.5 text-[19px] sm:text-[21px] font-extrabold tabular-nums tracking-tight whitespace-nowrap">
-                {formatOMR(financial.netProfit)}
+                {formatOMR(cur.netProfit)}
               </p>
-              <p className="mt-1 text-[11.5px] font-medium text-white/95 leading-snug">
-                المبيعات الصافية − التكلفة − المصروفات
-              </p>
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-white/95">
+                <span>هامش {cur.marginPct.toFixed(1)}%</span>
+                {profitDeltaStr && (
+                  <span className="rounded bg-white/20 px-1.5 py-0.5 tabular-nums">
+                    {profitDeltaStr} عن السابق
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="rounded-xl bg-gradient-to-br from-slate-900 via-sky-950 to-sky-900 px-4 py-3.5 text-white shadow-sm flex flex-col justify-between">
@@ -1887,11 +2534,14 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                 <ShoppingBag className="h-4 w-4 shrink-0 text-sky-200" />
               </div>
               <p className="mt-1.5 text-[19px] sm:text-[21px] font-extrabold tabular-nums tracking-tight whitespace-nowrap">
-                {formatOMR(financial.netSalesRevenue)}
+                {formatOMR(cur.netRevenue)}
               </p>
-              <p className="mt-1 text-[11.5px] font-medium text-sky-100/95 tabular-nums leading-snug">
-                بعد خصم مرتجعات المبيعات ({formatOMR(financial.salesReturnsTotal)})
-              </p>
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] font-medium text-sky-100/95 tabular-nums">
+                <span>{cur.invoicesCount} فاتورة · متوسط {formatOMR(cur.avgInvoice)}</span>
+                {revDeltaStr && (
+                  <span className="rounded bg-white/15 px-1.5 py-0.5">{revDeltaStr}</span>
+                )}
+              </div>
             </div>
 
             <div className="rounded-xl bg-gradient-to-br from-amber-50/90 to-white border border-amber-200/90 px-4 py-3.5 flex flex-col justify-between">
@@ -1900,10 +2550,10 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                 <Truck className="h-4 w-4 shrink-0 text-amber-700" />
               </div>
               <p className="mt-1.5 text-[19px] sm:text-[21px] font-extrabold text-slate-900 tabular-nums tracking-tight whitespace-nowrap">
-                {formatOMR(financial.totalCogs)}
+                {formatOMR(cur.totalCogs)}
               </p>
               <p className="mt-1 text-[11.5px] font-semibold text-slate-700 tabular-nums leading-snug">
-                مجمل الربح: <span className="text-amber-900 font-bold">{formatOMR(financial.grossProfit)}</span>
+                مجمل الربح: <span className="text-amber-900 font-bold">{formatOMR(cur.grossProfit)}</span>
               </p>
             </div>
 
@@ -1913,15 +2563,184 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                 <Receipt className="h-4 w-4 shrink-0 text-rose-700" />
               </div>
               <p className="mt-1.5 text-[19px] sm:text-[21px] font-extrabold text-slate-900 tabular-nums tracking-tight whitespace-nowrap">
-                {formatOMR(financial.operatingExpensesTotal)}
+                {formatOMR(cur.operatingExpenses)}
               </p>
-              <p className="mt-1 text-[11.5px] font-semibold text-slate-700 tabular-nums leading-snug">
-                {financial.supplierPaymentsTotal > 0
-                  ? `+ سداد موردين: ${formatOMR(financial.supplierPaymentsTotal)}`
-                  : `${expenses.length} سند صرف مسجّل`}
-              </p>
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-slate-700 tabular-nums">
+                <span>{cur.expensesCount} سند صرف</span>
+                {expDeltaStr && (
+                  <span className="rounded bg-rose-100 text-rose-800 px-1.5 py-0.5">{expDeltaStr}</span>
+                )}
+              </div>
             </div>
           </div>
+
+          {/* Monthly / Daily Interactive Sales & Profit Trend Breakdown */}
+          <div className="rounded-xl bg-white border border-slate-200 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  {dateWindow.granularity === 'day'
+                    ? `التحليل اليومي للمبيعات والأرباح (${dateWindow.label})`
+                    : `التحليل الشهري للمبيعات والأرباح (${dateWindow.label})`}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  اضغط على أي {dateWindow.granularity === 'day' ? 'يوم' : 'شهر'} للانتقال مباشرة إلى تفاصيل فواتيره.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setSubTab('categories')}
+                  className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-sky-900 hover:bg-sky-100"
+                >
+                  أرباح التصنيفات ←
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('item_movement')}
+                  className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-900 hover:bg-emerald-100"
+                >
+                  حركة الأصناف ←
+                </button>
+              </div>
+            </div>
+
+            {periodAnalytics.trendRows.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">
+                لا توجد مبيعات أو حركات مسجّلة خلال {dateWindow.label}.
+              </p>
+            ) : (
+              <div className="overflow-x-auto max-h-[340px]">
+                <table className="w-full text-start text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="py-2 px-2.5 text-start">
+                        {dateWindow.granularity === 'day' ? 'اليوم' : 'الشهر'}
+                      </th>
+                      <th className="py-2 px-2 text-center">الفواتير</th>
+                      <th className="py-2 px-2 text-end">المبيعات</th>
+                      <th className="py-2 px-2 text-end">التكلفة</th>
+                      <th className="py-2 px-2 text-end">المصروفات</th>
+                      <th className="py-2 px-2 text-end">المشتريات</th>
+                      <th className="py-2 px-2 text-end">صافي الربح</th>
+                      <th className="py-2 px-2 text-center">الهامش</th>
+                      <th className="py-2 px-2.5 text-start">المؤشر</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {periodAnalytics.trendRows.map((row) => {
+                      const pct = Math.min(100, Math.round((row.revenue / periodAnalytics.maxTrendRev) * 100));
+                      return (
+                        <tr
+                          key={row.key}
+                          onClick={() => {
+                            if (dateWindow.granularity === 'month') {
+                              const [y, m] = row.key.split('-').map((n) => parseInt(n, 10));
+                              const lastDay = new Date(y, m, 0).getDate();
+                              setPeriodCustomFrom(`${row.key}-01`);
+                              setPeriodCustomTo(`${row.key}-${String(lastDay).padStart(2, '0')}`);
+                              setPeriodPreset('custom');
+                              setPeriodOffset(0);
+                            } else {
+                              setPeriodCustomFrom(row.key);
+                              setPeriodCustomTo(row.key);
+                              setPeriodPreset('custom');
+                              setPeriodOffset(0);
+                            }
+                          }}
+                          title="اضغط لعرض تفصيل هذه الفترة"
+                          className="cursor-pointer hover:bg-sky-50/50 transition-colors"
+                        >
+                          <td className="py-2 px-2.5 font-extrabold text-sky-900 whitespace-nowrap">
+                            {row.label}
+                          </td>
+                          <td className="py-2 px-2 text-center font-bold text-slate-700">
+                            {row.invoicesCount}
+                          </td>
+                          <td className="py-2 px-2 text-end font-bold text-slate-900 whitespace-nowrap">
+                            {formatOMR(row.revenue)}
+                          </td>
+                          <td className="py-2 px-2 text-end text-amber-800 whitespace-nowrap">
+                            {formatOMR(row.cost)}
+                          </td>
+                          <td className="py-2 px-2 text-end text-rose-700 whitespace-nowrap">
+                            {row.expenses > 0 ? formatOMR(row.expenses) : '—'}
+                          </td>
+                          <td className="py-2 px-2 text-end text-slate-600 whitespace-nowrap">
+                            {row.purchases > 0 ? formatOMR(row.purchases) : '—'}
+                          </td>
+                          <td
+                            className={`py-2 px-2 text-end font-black whitespace-nowrap ${
+                              row.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {formatOMR(row.netProfit)}
+                          </td>
+                          <td className="py-2 px-2 text-center font-bold text-slate-700">
+                            {row.marginPct.toFixed(1)}%
+                          </td>
+                          <td className="py-2 px-2.5 min-w-[110px]">
+                            <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  row.netProfit >= 0 ? 'bg-sky-600' : 'bg-rose-500'
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Top Staff/Sellers & Top Customers for Selected Period */}
+          {(periodAnalytics.topStaff.length > 0 || periodAnalytics.topCustomers.length > 0) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div className="rounded-xl bg-white border border-slate-200 p-4 space-y-2">
+                <h4 className="text-xs font-extrabold text-slate-900">
+                  أداء الموظفين والبائعين خلال {dateWindow.label}
+                </h4>
+                <div className="divide-y divide-slate-100 text-xs tabular-nums">
+                  {periodAnalytics.topStaff.map((st) => (
+                    <div key={st.name} className="py-1.5 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-slate-900">{st.name}</span>
+                        <span className="text-[11px] text-slate-500 mr-1.5">({st.count} فاتورة)</span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-semibold text-slate-700">بيع: {formatOMR(st.sales)}</span>
+                        <span className="font-extrabold text-emerald-700">ربح: {formatOMR(st.profit)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="rounded-xl bg-white border border-slate-200 p-4 space-y-2">
+                <h4 className="text-xs font-extrabold text-slate-900">
+                  أعلى العملاء مبيعاً خلال {dateWindow.label}
+                </h4>
+                <div className="divide-y divide-slate-100 text-xs tabular-nums">
+                  {periodAnalytics.topCustomers.map((cu) => (
+                    <div key={cu.name} className="py-1.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="font-bold text-slate-900 truncate">{cu.name}</span>
+                        <span className="text-[11px] text-slate-500 mr-1.5">({cu.count} فاتورة)</span>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="font-semibold text-slate-700">{formatOMR(cu.sales)}</span>
+                        <span className="font-extrabold text-emerald-700">ربح: {formatOMR(cu.profit)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Services vs Goods Revenue Highlight Strip */}
           <div className="rounded-xl border border-indigo-200 bg-gradient-to-l from-indigo-50/90 via-white to-sky-50/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -2009,86 +2828,94 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
             </div>
           </div>
 
-          {/* Income Statement Table */}
+          {/* Income Statement Table (Scoped to Selected Period) */}
           <div className="rounded-xl bg-white border border-slate-200 p-4">
             <h3 className="text-sm font-extrabold text-slate-900 mb-2.5">
-              قائمة الدخل المختصرة (الأرباح والخسائر)
+              قائمة الدخل المختصرة — {dateWindow.label}
             </h3>
             <div className="divide-y divide-slate-100 text-[13px]">
               <div className="py-2 flex items-center justify-between gap-3">
                 <span className="font-medium text-slate-700">إجمالي إيرادات المبيعات والفواتير والصيانة المسلّمة</span>
-                <span className="font-bold text-slate-900 tabular-nums whitespace-nowrap">{formatOMR(financial.totalRevenue)}</span>
+                <span className="font-bold text-slate-900 tabular-nums whitespace-nowrap">{formatOMR(cur.totalRevenue)}</span>
               </div>
               <div className="py-2 flex items-center justify-between gap-3">
                 <span className="font-medium text-slate-700">(-) مرتجعات المبيعات</span>
-                <span className="font-bold text-rose-700 tabular-nums whitespace-nowrap">-{formatOMR(financial.salesReturnsTotal)}</span>
+                <span className="font-bold text-rose-700 tabular-nums whitespace-nowrap">-{formatOMR(cur.salesReturns)}</span>
               </div>
               <div className="py-2 flex items-center justify-between gap-3">
                 <span className="font-medium text-slate-700">(-) تكلفة البضاعة المباعة وقطع الغيار</span>
-                <span className="font-bold text-amber-800 tabular-nums whitespace-nowrap">-{formatOMR(financial.totalCogs)}</span>
+                <span className="font-bold text-amber-800 tabular-nums whitespace-nowrap">-{formatOMR(cur.totalCogs)}</span>
               </div>
               <div className="py-2 flex items-center justify-between gap-3 bg-slate-50 px-2.5 rounded-lg font-bold">
                 <span className="text-slate-900">مجمل الربح (Gross Profit)</span>
-                <span className="text-slate-950 tabular-nums whitespace-nowrap">{formatOMR(financial.grossProfit)}</span>
+                <span className="text-slate-950 tabular-nums whitespace-nowrap">{formatOMR(cur.grossProfit)}</span>
               </div>
               <div className="py-2 flex items-center justify-between gap-3">
                 <span className="font-medium text-slate-700">(-) المصروفات التشغيلية والإدارية</span>
-                <span className="font-bold text-rose-700 tabular-nums whitespace-nowrap">-{formatOMR(financial.totalExpenses)}</span>
+                <span className="font-bold text-rose-700 tabular-nums whitespace-nowrap">-{formatOMR(cur.operatingExpenses)}</span>
               </div>
               <div className="py-2.5 flex items-center justify-between gap-3 text-sm font-extrabold">
-                <span className={financial.netProfit >= 0 ? 'text-emerald-900' : 'text-rose-900'}>
-                  {financial.netProfit >= 0 ? 'صافي الربح النهائي' : 'صافي الخسارة'}
+                <span className={cur.netProfit >= 0 ? 'text-emerald-900' : 'text-rose-900'}>
+                  {cur.netProfit >= 0 ? 'صافي الربح النهائي' : 'صافي الخسارة'}
                 </span>
                 <span
                   className={`tabular-nums whitespace-nowrap ${
-                    financial.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                    cur.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
                   }`}
                 >
-                  {formatOMR(financial.netProfit)}
+                  {formatOMR(cur.netProfit)}
                 </span>
               </div>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* 1B. PAYMENT & RECEIPT VOUCHERS REPORT (سندات الصرف والقبض) */}
-      {subTab === 'vouchers' && (
+      {subTab === 'vouchers' && (() => {
+        const vRecRows = voucherRows.filter((v) => v.kind === 'receipt');
+        const vExpRows = voucherRows.filter((v) => v.kind === 'expense');
+        const vSupRows = voucherRows.filter((v) => v.kind === 'supplier_payment');
+        const vRecSum = vRecRows.reduce((s, v) => s + v.amount, 0);
+        const vExpSum = vExpRows.reduce((s, v) => s + v.amount, 0);
+        const vSupSum = vSupRows.reduce((s, v) => s + v.amount, 0);
+        const vPayTotal = vExpSum + vSupSum;
+        const vNet = vRecSum - vPayTotal;
+        return (
         <div className="space-y-4">
-          {/* Summary KPI Strip */}
+          {/* Summary KPI Strip (Live for Selected Period & Filters!) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
-              <p className="text-xs font-bold text-emerald-900">إجمالي سندات القبض ({receipts.length})</p>
+              <p className="text-xs font-bold text-emerald-900">إجمالي سندات القبض ({vRecRows.length})</p>
               <p className="mt-1 text-lg font-extrabold text-emerald-700 tabular-nums">
-                +{formatOMR(financial.totalReceipts)}
+                +{formatOMR(vRecSum)}
               </p>
             </div>
             <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-3">
-              <p className="text-xs font-bold text-rose-900">إجمالي سندات الصرف ({expenses.length})</p>
+              <p className="text-xs font-bold text-rose-900">إجمالي سندات الصرف ({vExpRows.length + vSupRows.length})</p>
               <p className="mt-1 text-lg font-extrabold text-rose-700 tabular-nums">
-                -{formatOMR(financial.totalPaymentVouchers)}
+                -{formatOMR(vPayTotal)}
               </p>
               <p className="mt-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
-                مصروفات: {formatOMR(financial.operatingExpensesTotal)} · موردون: {formatOMR(financial.supplierPaymentsTotal)}
+                مصروفات: {formatOMR(vExpSum)} · موردون: {formatOMR(vSupSum)}
               </p>
             </div>
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3">
-              <p className="text-xs font-bold text-amber-900">سداد ديون الموردين</p>
+              <p className="text-xs font-bold text-amber-900">سداد ديون الموردين ({vSupRows.length})</p>
               <p className="mt-1 text-lg font-extrabold text-amber-800 tabular-nums">
-                {formatOMR(financial.supplierPaymentsTotal)}
+                {formatOMR(vSupSum)}
               </p>
             </div>
             <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3">
               <p className="text-xs font-bold text-sky-900">صافي حركة السندات (قبض − صرف)</p>
               <p
                 className={`mt-1 text-lg font-extrabold tabular-nums ${
-                  financial.totalReceipts - financial.totalPaymentVouchers >= 0
-                    ? 'text-emerald-700'
-                    : 'text-rose-700'
+                  vNet >= 0 ? 'text-emerald-700' : 'text-rose-700'
                 }`}
               >
-                {financial.totalReceipts - financial.totalPaymentVouchers >= 0 ? '+' : '-'}
-                {formatOMR(Math.abs(financial.totalReceipts - financial.totalPaymentVouchers))}
+                {vNet >= 0 ? '+' : '-'}
+                {formatOMR(Math.abs(vNet))}
               </p>
             </div>
           </div>
@@ -2116,7 +2943,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
                     <div className="relative">
                       <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                       <input
@@ -2140,6 +2967,18 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                       <option value="receipt">سندات القبض فقط</option>
                       <option value="expense">مصروفات تشغيلية فقط</option>
                       <option value="supplier_payment">سداد ديون الموردين فقط</option>
+                    </select>
+                    <select
+                      value={voucherStaffFilter}
+                      onChange={(e) => setVoucherStaffFilter(e.target.value)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                    >
+                      <option value="all">كل المستخدمين</option>
+                      {allStaffNames.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
                     </select>
                     <select
                       value={voucherAccountFilter}
@@ -2284,7 +3123,8 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
             })()}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* 1C. ACCOUNTS & TREASURY LEDGER REPORT (تقرير الحسابات والخزينة) */}
       {subTab === 'accounts' && (
@@ -2503,39 +3343,52 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
         </div>
       )}
 
-      {/* 2. SALES REPORT */}
+      {/* 2. SALES REPORT (Smart Period + Item + Staff + Account + Status + Profit Column) */}
       {subTab === 'sales' && (
         <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
           {(() => {
-            const selCount = countSelected('sales', invoices, (inv) => inv.id);
-            const selTotal = invoices
+            const selCount = countSelected('sales', filteredSalesInvoices, (inv) => inv.id);
+            const selTotal = filteredSalesInvoices
               .filter((inv) => isRowSelected('sales', inv.id))
               .reduce((s, inv) => s + (Number(inv.totalAmount) || 0), 0);
-            const selProfit = invoices
+            const selProfit = filteredSalesInvoices
               .filter((inv) => isRowSelected('sales', inv.id))
               .reduce((s, inv) => s + getInvoiceCostAndProfit(inv).profit, 0);
-            const allInvoicesProfit = invoices.reduce(
+            const filteredSalesSum = filteredSalesInvoices.reduce(
+              (s, inv) => s + (Number(inv.totalAmount) || 0),
+              0,
+            );
+            const filteredCostSum = filteredSalesInvoices.reduce(
+              (s, inv) => s + getInvoiceCostAndProfit(inv).cost,
+              0,
+            );
+            const filteredProfitSum = filteredSalesInvoices.reduce(
               (s, inv) => s + getInvoiceCostAndProfit(inv).profit,
               0,
             );
+            const marginPct =
+              filteredSalesSum > 0 ? (filteredProfitSum / filteredSalesSum) * 100 : 0;
             return (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <h3 className="text-sm font-bold text-slate-900">
-                      تقرير فواتير المبيعات ({invoices.length})
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      تقرير فواتير المبيعات ({filteredSalesInvoices.length})
                     </h3>
-                    <span className="text-xs font-bold text-emerald-700 tabular-nums">
-                      إجمالي الفواتير: {formatOMR(financial.allInvoicesTotal)}
+                    <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-800 tabular-nums">
+                      المبيعات: {formatOMR(filteredSalesSum)}
+                    </span>
+                    <span className="rounded-lg bg-amber-50 border border-amber-200 px-2 py-0.5 text-xs font-bold text-amber-900 tabular-nums">
+                      التكلفة: {formatOMR(filteredCostSum)}
                     </span>
                     <span
                       className={`rounded-lg px-2 py-0.5 text-xs font-extrabold tabular-nums ${
-                        allInvoicesProfit >= 0
+                        filteredProfitSum >= 0
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                           : 'bg-rose-50 text-rose-700 border border-rose-200'
                       }`}
                     >
-                      إجمالي الربح: {formatOMR(allInvoicesProfit)}
+                      الربح: {formatOMR(filteredProfitSum)} ({marginPct.toFixed(1)}%)
                     </span>
                   </div>
                   <button
@@ -2547,13 +3400,78 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                     {selCount > 0 ? `تصدير المحدد (${selCount}) Excel` : 'تصدير Excel'}
                   </button>
                 </div>
+
+                {/* Smart Sales Filter Toolbar */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="search"
+                      value={salesSearch}
+                      onChange={(e) => setSalesSearch(e.target.value)}
+                      placeholder="رقم فاتورة / عميل / هاتف..."
+                      className="w-full rounded-lg border border-slate-200 bg-white pr-8 pl-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <SearchableEntitySelect
+                    value={salesItemFilter}
+                    onChange={setSalesItemFilter}
+                    options={productOptions}
+                    placeholder="فلترة بصنف معين..."
+                    emptyLabel="لا توجد أصناف"
+                    inputClassName="text-xs py-1.5"
+                  />
+                  <select
+                    value={salesStaffFilter}
+                    onChange={(e) => setSalesStaffFilter(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل المستخدمين / البائعين</option>
+                    {allStaffNames.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={salesAccountFilter}
+                    onChange={(e) =>
+                      setSalesAccountFilter(e.target.value as 'all' | TreasuryAccount)
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل الحسابات</option>
+                    {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
+                      <option key={acc} value={acc}>
+                        {TREASURY_ACCOUNT_LABELS[acc].ar}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={salesStatusFilter}
+                    onChange={(e) =>
+                      setSalesStatusFilter(
+                        e.target.value as 'all' | 'paid' | 'issued' | 'draft',
+                      )
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل الحالات (نقدي وآجل)</option>
+                    <option value="paid">مدفوعة (نقدي/بنك)</option>
+                    <option value="issued">آجل (صادرة غير مسددة)</option>
+                    <option value="draft">مسودة</option>
+                  </select>
+                </div>
+
                 {renderSelectionBar(
                   'sales',
                   selCount,
                   `الإجمالي: ${formatOMR(selTotal)} · الربح: ${formatOMR(selProfit)}`,
                 )}
-                {invoices.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-slate-500">لا توجد فواتير مسجّلة بعد.</p>
+                {filteredSalesInvoices.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500">
+                    لا توجد فواتير مبيعات مطابقة للفترة أو الفلاتر المحددة.
+                  </p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-start text-xs">
@@ -2562,11 +3480,14 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                           <th className="py-2.5 px-2 w-8 text-center">
                             <input
                               type="checkbox"
-                              checked={invoices.length > 0 && selCount === invoices.length}
+                              checked={
+                                filteredSalesInvoices.length > 0 &&
+                                selCount === filteredSalesInvoices.length
+                              }
                               onChange={(e) =>
                                 toggleAllSelect(
                                   'sales',
-                                  invoices.map((inv) => inv.id),
+                                  filteredSalesInvoices.map((inv) => inv.id),
                                   e.target.checked,
                                 )
                               }
@@ -2587,7 +3508,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {invoices.map((inv) => {
+                        {filteredSalesInvoices.map((inv) => {
                           const checked = isRowSelected('sales', inv.id);
                           const { cost, profit } = getInvoiceCostAndProfit(inv);
                           return (
@@ -2651,24 +3572,35 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
         </div>
       )}
 
-      {/* 3. PURCHASES REPORT — Single-Line without Item Details */}
+      {/* 3. PURCHASES REPORT — Smart Period + Supplier + Item + Staff + Account + Status */}
       {subTab === 'purchases' && (
         <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
           {(() => {
-            const selCount = countSelected('purchases', purchases, (p) => p.id);
-            const selTotal = purchases
+            const selCount = countSelected('purchases', filteredPurchases, (p) => p.id);
+            const selTotal = filteredPurchases
               .filter((p) => isRowSelected('purchases', p.id))
               .reduce((s, p) => s + (Number(p.totalAmount) || 0), 0);
+            const purSum = filteredPurchases.reduce((s, p) => s + (Number(p.totalAmount) || 0), 0);
+            const purPaid = filteredPurchases.reduce((s, p) => s + (Number(p.paidAmount) || 0), 0);
+            const purRem = Math.max(0, purSum - purPaid);
             return (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <h3 className="text-sm font-bold text-slate-900">
-                      تقرير فواتير المشتريات ({purchases.length})
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      تقرير فواتير المشتريات ({filteredPurchases.length})
                     </h3>
-                    <span className="text-xs font-bold text-rose-700 tabular-nums">
-                      إجمالي المشتريات: {formatOMR(financial.totalPurchases)}
+                    <span className="rounded-lg bg-rose-50 border border-rose-200 px-2 py-0.5 text-xs font-bold text-rose-800 tabular-nums">
+                      الإجمالي: {formatOMR(purSum)}
                     </span>
+                    <span className="rounded-lg bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-xs font-bold text-emerald-800 tabular-nums">
+                      المدفوع: {formatOMR(purPaid)}
+                    </span>
+                    {purRem > 0.001 && (
+                      <span className="rounded-lg bg-amber-50 border border-amber-200 px-2 py-0.5 text-xs font-bold text-amber-900 tabular-nums">
+                        المتبقي: {formatOMR(purRem)}
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -2679,9 +3611,74 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                     {selCount > 0 ? `تصدير المحدد (${selCount}) Excel` : 'تصدير Excel'}
                   </button>
                 </div>
+
+                {/* Smart Purchases Filter Toolbar */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="search"
+                      value={purSearch}
+                      onChange={(e) => setPurSearch(e.target.value)}
+                      placeholder="رقم فاتورة / مورد / ملاحظة..."
+                      className="w-full rounded-lg border border-slate-200 bg-white pr-8 pl-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <SearchableEntitySelect
+                    value={purItemFilter}
+                    onChange={setPurItemFilter}
+                    options={productOptions}
+                    placeholder="فلترة بصنف مشترى..."
+                    emptyLabel="لا توجد أصناف"
+                    inputClassName="text-xs py-1.5"
+                  />
+                  <select
+                    value={purStaffFilter}
+                    onChange={(e) => setPurStaffFilter(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل المستخدمين</option>
+                    {allStaffNames.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={purAccountFilter}
+                    onChange={(e) =>
+                      setPurAccountFilter(e.target.value as 'all' | TreasuryAccount)
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل الحسابات</option>
+                    {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
+                      <option key={acc} value={acc}>
+                        {TREASURY_ACCOUNT_LABELS[acc].ar}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={purPayStatusFilter}
+                    onChange={(e) =>
+                      setPurPayStatusFilter(
+                        e.target.value as 'all' | 'paid' | 'partial' | 'unpaid',
+                      )
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل حالات السداد</option>
+                    <option value="paid">مسددة بالكامل</option>
+                    <option value="partial">مسددة جزئياً</option>
+                    <option value="unpaid">آجل (غير مسددة)</option>
+                  </select>
+                </div>
+
                 {renderSelectionBar('purchases', selCount, `الإجمالي المحدد: ${formatOMR(selTotal)}`)}
-                {purchases.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-slate-500">لا توجد فواتير شراء مسجّلة بعد.</p>
+                {filteredPurchases.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500">
+                    لا توجد فواتير شراء مطابقة للفترة أو الفلاتر المحددة.
+                  </p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-start text-xs">
@@ -2690,11 +3687,14 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                           <th className="py-2.5 px-2 w-8 text-center">
                             <input
                               type="checkbox"
-                              checked={purchases.length > 0 && selCount === purchases.length}
+                              checked={
+                                filteredPurchases.length > 0 &&
+                                selCount === filteredPurchases.length
+                              }
                               onChange={(e) =>
                                 toggleAllSelect(
                                   'purchases',
-                                  purchases.map((p) => p.id),
+                                  filteredPurchases.map((p) => p.id),
                                   e.target.checked,
                                 )
                               }
@@ -2712,7 +3712,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {purchases.map((p) => {
+                        {filteredPurchases.map((p) => {
                           const checked = isRowSelected('purchases', p.id);
                           const rem = Math.max(0, (Number(p.totalAmount) || 0) - (Number(p.paidAmount) || 0));
                           return (
@@ -2767,23 +3767,30 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
         </div>
       )}
 
-      {/* 4. EXPENSES REPORT */}
+      {/* 4. EXPENSES REPORT (Smart Period + Category + Staff + Account + Type Filters) */}
       {subTab === 'expenses' && (
         <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
           {(() => {
-            const selCount = countSelected('expenses', expenses, (ex) => ex.id);
-            const selTotal = expenses
+            const selCount = countSelected('expenses', filteredExpenses, (ex) => ex.id);
+            const selTotal = filteredExpenses
               .filter((ex) => isRowSelected('expenses', ex.id))
+              .reduce((s, ex) => s + (Number(ex.amount) || 0), 0);
+            const expTotalAll = filteredExpenses.reduce((s, ex) => s + (Number(ex.amount) || 0), 0);
+            const expOperating = filteredExpenses
+              .filter((ex) => !ex.isSupplierPayment)
+              .reduce((s, ex) => s + (Number(ex.amount) || 0), 0);
+            const expSuppliers = filteredExpenses
+              .filter((ex) => Boolean(ex.isSupplierPayment))
               .reduce((s, ex) => s + (Number(ex.amount) || 0), 0);
             return (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      تقرير سندات الصرف والمصروفات ({expenses.length})
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      تقرير سندات الصرف والمصروفات ({filteredExpenses.length})
                     </h3>
                     <p className="text-xs font-bold text-rose-700 tabular-nums mt-0.5">
-                      الإجمالي: {formatOMR(financial.totalPaymentVouchers)} (تشغيلية: {formatOMR(financial.operatingExpensesTotal)} · سداد موردين: {formatOMR(financial.supplierPaymentsTotal)})
+                      الإجمالي: {formatOMR(expTotalAll)} (تشغيلية: {formatOMR(expOperating)} · سداد موردين: {formatOMR(expSuppliers)})
                     </p>
                   </div>
                   <button
@@ -2795,9 +3802,75 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                     {selCount > 0 ? `تصدير المحدد (${selCount}) Excel` : 'تصدير Excel'}
                   </button>
                 </div>
+
+                {/* Smart Expenses Filter Toolbar */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="search"
+                      value={expSearch}
+                      onChange={(e) => setExpSearch(e.target.value)}
+                      placeholder="رقم السند / البيان / المورد..."
+                      className="w-full rounded-lg border border-slate-200 bg-white pr-8 pl-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <select
+                    value={expCatFilter}
+                    onChange={(e) => setExpCatFilter(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل بنود المصروفات</option>
+                    {allExpenseCategories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={expStaffFilter}
+                    onChange={(e) => setExpStaffFilter(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل المستخدمين</option>
+                    {allStaffNames.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={expAccountFilter}
+                    onChange={(e) =>
+                      setExpAccountFilter(e.target.value as 'all' | TreasuryAccount)
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل الحسابات</option>
+                    {(Object.keys(TREASURY_ACCOUNT_LABELS) as TreasuryAccount[]).map((acc) => (
+                      <option key={acc} value={acc}>
+                        {TREASURY_ACCOUNT_LABELS[acc].ar}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={expKindFilter}
+                    onChange={(e) =>
+                      setExpKindFilter(e.target.value as 'all' | 'operating' | 'supplier')
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">الكل (مصروفات + سداد موردين)</option>
+                    <option value="operating">مصروفات تشغيلية فقط</option>
+                    <option value="supplier">سداد ديون موردين فقط</option>
+                  </select>
+                </div>
+
                 {renderSelectionBar('expenses', selCount, `الإجمالي المحدد: ${formatOMR(selTotal)}`)}
-                {expenses.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-slate-500">لا توجد سندات صرف مسجّلة بعد.</p>
+                {filteredExpenses.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500">
+                    لا توجد سندات صرف مطابقة للفترة أو الفلاتر المحددة.
+                  </p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-start text-xs">
@@ -2806,11 +3879,14 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                           <th className="py-2.5 px-2 w-8 text-center">
                             <input
                               type="checkbox"
-                              checked={expenses.length > 0 && selCount === expenses.length}
+                              checked={
+                                filteredExpenses.length > 0 &&
+                                selCount === filteredExpenses.length
+                              }
                               onChange={(e) =>
                                 toggleAllSelect(
                                   'expenses',
-                                  expenses.map((ex) => ex.id),
+                                  filteredExpenses.map((ex) => ex.id),
                                   e.target.checked,
                                 )
                               }
@@ -2828,7 +3904,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {expenses.map((ex) => {
+                        {filteredExpenses.map((ex) => {
                           const checked = isRowSelected('expenses', ex.id);
                           return (
                             <tr
@@ -3420,24 +4496,28 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
         </div>
       )}
 
-      {/* 7. QUOTATIONS REPORT */}
+      {/* 7. QUOTATIONS REPORT (Smart Period + Item + Staff + Status + Conversion Rate) */}
       {subTab === 'quotations' && (
         <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
           {(() => {
-            const selCount = countSelected('quotations', quotations, (q) => q.id);
-            const selTotal = quotations
+            const selCount = countSelected('quotations', filteredQuotations, (q) => q.id);
+            const selTotal = filteredQuotations
               .filter((q) => isRowSelected('quotations', q.id))
               .reduce((s, q) => s + (Number(q.totalAmount) || 0), 0);
+            const quoTotal = filteredQuotations.reduce((s, q) => s + (Number(q.totalAmount) || 0), 0);
+            const quoConverted = filteredQuotations.filter((q) => q.status === 'converted').length;
+            const convPct =
+              filteredQuotations.length > 0 ? (quoConverted / filteredQuotations.length) * 100 : 0;
             return (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                       <FileText className="h-4 w-4 text-emerald-600" />
-                      تقرير عروض الأسعار ({quotations.length})
+                      تقرير عروض الأسعار ({filteredQuotations.length})
                     </h3>
                     <p className="text-xs font-bold text-emerald-700 tabular-nums mt-0.5">
-                      إجمالي القيمة: {formatOMR(financial.quotationsTotal)} · المحوّلة لفواتير: {financial.convertedQuotationsCount}
+                      إجمالي القيمة: {formatOMR(quoTotal)} · المحوّلة لفواتير: {quoConverted} ({convPct.toFixed(0)}%)
                     </p>
                   </div>
                   <button
@@ -3449,9 +4529,60 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                     {selCount > 0 ? `تصدير المحدد (${selCount}) Excel` : 'تصدير Excel'}
                   </button>
                 </div>
+
+                {/* Smart Quotations Filter Toolbar */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="search"
+                      value={quoSearch}
+                      onChange={(e) => setQuoSearch(e.target.value)}
+                      placeholder="رقم العرض / العميل / الهاتف..."
+                      className="w-full rounded-lg border border-slate-200 bg-white pr-8 pl-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <SearchableEntitySelect
+                    value={quoItemFilter}
+                    onChange={setQuoItemFilter}
+                    options={productOptions}
+                    placeholder="فلترة بصنف داخل العرض..."
+                    emptyLabel="لا توجد أصناف"
+                    inputClassName="text-xs py-1.5"
+                  />
+                  <select
+                    value={quoStaffFilter}
+                    onChange={(e) => setQuoStaffFilter(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل المستخدمين</option>
+                    {allStaffNames.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={quoStatusFilter}
+                    onChange={(e) =>
+                      setQuoStatusFilter(e.target.value as 'all' | Quotation['status'])
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <option value="all">كل حالات العروض</option>
+                    {(Object.keys(QUOTATION_STATUS_LABELS) as Quotation['status'][]).map((st) => (
+                      <option key={st} value={st}>
+                        {QUOTATION_STATUS_LABELS[st]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 {renderSelectionBar('quotations', selCount, `الإجمالي المحدد: ${formatOMR(selTotal)}`)}
-                {quotations.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-slate-500">لا توجد عروض أسعار بعد.</p>
+                {filteredQuotations.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500">
+                    لا توجد عروض أسعار مطابقة للفترة أو الفلاتر المحددة.
+                  </p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-start text-xs">
@@ -3460,11 +4591,14 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                           <th className="py-2.5 px-2 w-8 text-center">
                             <input
                               type="checkbox"
-                              checked={quotations.length > 0 && selCount === quotations.length}
+                              checked={
+                                filteredQuotations.length > 0 &&
+                                selCount === filteredQuotations.length
+                              }
                               onChange={(e) =>
                                 toggleAllSelect(
                                   'quotations',
-                                  quotations.map((q) => q.id),
+                                  filteredQuotations.map((q) => q.id),
                                   e.target.checked,
                                 )
                               }
@@ -3482,7 +4616,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {quotations.map((q) => {
+                        {filteredQuotations.map((q) => {
                           const checked = isRowSelected('quotations', q.id);
                           return (
                             <tr
@@ -3874,9 +5008,16 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
           })()}
         </div>
       )}
-      {/* DEDICATED SERVICES REVENUE REPORT TAB (تقرير مدخولات الخدمات) */}
+      {/* DEDICATED SERVICES REVENUE REPORT TAB (تقرير مدخولات الخدمات + عرض الأصناف المسجّلة كخدمة) */}
       {subTab === 'services' && (
         <div className="space-y-4">
+          {/* Show EVERY product currently flagged as a Service with 1-click "Convert to Goods"! */}
+          <ServiceItemsCatalogBox
+            products={products}
+            customCategories={customCategories}
+            onConvertServiceToGoods={onConvertServiceToGoods}
+          />
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-xl bg-gradient-to-br from-indigo-700 to-indigo-900 px-4 py-3.5 text-white shadow-sm">
               <p className="text-xs font-bold text-indigo-100">إجمالي مدخولات الخدمات (المفلترة)</p>

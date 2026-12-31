@@ -7,6 +7,7 @@ import {
   Layers,
   Loader2,
   Plus,
+  RefreshCw,
   ScanLine,
   Sparkles,
   Trash2,
@@ -37,6 +38,11 @@ interface ScannedPageItem {
   previewUrl: string;
 }
 
+interface CameraDeviceInfo {
+  deviceId: string;
+  label: string;
+}
+
 export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   mode,
   compact = false,
@@ -55,17 +61,25 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   const [pages, setPages] = useState<ScannedPageItem[]>([]);
   const [enhanceDocument, setEnhanceDocument] = useState(true);
   const [batchMode, setBatchMode] = useState<'merge' | 'separate'>('merge');
-  const [liveCameraActive, setLiveCameraActive] = useState(false);
+
+  // Live Camera state (with device enumeration + readiness detection to prevent black frames!)
+  const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
+  const [videoReady, setVideoReady] = useState(false);
+  const [blackFrameHint, setBlackFrameHint] = useState(false);
+  const [cameraDevices, setCameraDevices] = useState<CameraDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [liveCameraError, setLiveCameraError] = useState<string | null>(null);
   const [flashEffect, setFlashEffect] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState('');
 
-  // Queue for "separate" multi-invoice scanning (lets user apply Invoice 1 -> Save -> click Next Invoice 2/N!)
+  // Queue for "separate" multi-invoice scanning (apply Invoice 1 -> Save -> Next Invoice 2/N)
   const [queuedResults, setQueuedResults] = useState<
     Array<ScannedPurchaseResult | ScannedExpenseResult>
   >([]);
   const [queuedIdx, setQueuedIdx] = useState(0);
+
+  const liveCameraActive = Boolean(activeStream);
 
   const stopLiveCamera = useCallback(() => {
     if (streamRef.current) {
@@ -75,7 +89,9 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-    setLiveCameraActive(false);
+    setActiveStream(null);
+    setVideoReady(false);
+    setBlackFrameHint(false);
   }, []);
 
   useEffect(() => {
@@ -84,50 +100,184 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
     };
   }, [stopLiveCamera]);
 
-  const startLiveCamera = useCallback(async () => {
-    setLiveCameraError(null);
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-      setLiveCameraError(
-        'الكاميرا المباشرة داخل المتصفح غير متاحة على هذا الرابط (HTTP) — استخدم زر «كاميرا الهاتف» أو «اختيار صور» أدناه.',
-      );
-      return;
+  // Attach MediaStream cleanly AFTER React mounts <video>, and verify real frames are flowing
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!activeStream || !video) return;
+
+    let cancelled = false;
+    setVideoReady(false);
+    setBlackFrameHint(false);
+
+    video.srcObject = activeStream;
+    video.muted = true;
+    video.playsInline = true;
+
+    const markReadyIfHasFrames = () => {
+      if (cancelled) return;
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        setVideoReady(true);
+        setBlackFrameHint(false);
+      }
+    };
+
+    const tryPlay = () => {
+      void video
+        .play()
+        .then(() => markReadyIfHasFrames())
+        .catch(() => {});
+    };
+
+    video.addEventListener('loadedmetadata', tryPlay);
+    video.addEventListener('loadeddata', markReadyIfHasFrames);
+    video.addEventListener('playing', markReadyIfHasFrames);
+    video.addEventListener('canplay', markReadyIfHasFrames);
+    tryPlay();
+
+    // Also sample a small canvas frame after 2.2s to detect hardware shutter / IR black camera!
+    const blackCheckTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      if (!video.videoWidth || !video.videoHeight) {
+        setBlackFrameHint(true);
+        return;
+      }
+      setVideoReady(true);
+      try {
+        const c = document.createElement('canvas');
+        c.width = 32;
+        c.height = 24;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, 32, 24);
+          const pixels = ctx.getImageData(0, 0, 32, 24).data;
+          let sumLuma = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            sumLuma += pixels[i] + pixels[i + 1] + pixels[i + 2];
+          }
+          const avgBrightness = sumLuma / (32 * 24 * 3);
+          if (avgBrightness < 4) {
+            setBlackFrameHint(true);
+          }
+        }
+      } catch {
+        // ignore canvas read error
+      }
+    }, 2200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(blackCheckTimer);
+      video.removeEventListener('loadedmetadata', tryPlay);
+      video.removeEventListener('loadeddata', markReadyIfHasFrames);
+      video.removeEventListener('playing', markReadyIfHasFrames);
+      video.removeEventListener('canplay', markReadyIfHasFrames);
+    };
+  }, [activeStream]);
+
+  const refreshCameraList = useCallback(async () => {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      return [] as CameraDeviceInfo[];
     }
     try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const vids = all
+        .filter((d) => d.kind === 'videoinput')
+        .map((d, idx) => ({
+          deviceId: d.deviceId,
+          label: d.label || `كاميرا ${idx + 1}`,
+        }));
+      setCameraDevices(vids);
+      return vids;
+    } catch {
+      return [] as CameraDeviceInfo[];
+    }
+  }, []);
+
+  const startLiveCamera = useCallback(
+    async (explicitDeviceId?: string) => {
+      setLiveCameraError(null);
+      setBlackFrameHint(false);
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        setLiveCameraError(
+          'الكاميرا المباشرة داخل المتصفح غير متاحة على هذا الرابط (HTTP) — استخدم زر «تصوير بكاميرا الهاتف» أو «اختيار صور متعددة» أدناه.',
+        );
+        return;
+      }
+
       stopLiveCamera();
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-          },
+
+      // If no explicit device chosen yet, try to skip IR / virtual cameras on Windows laptops
+      let targetDeviceId = explicitDeviceId ?? selectedDeviceId;
+      if (!targetDeviceId) {
+        const list = await refreshCameraList();
+        const nonIr = list.find(
+          (d) =>
+            d.label &&
+            !/\b(ir|infrared|virtual|obs|snap|manycam)\b/i.test(d.label) &&
+            /back|rear|environment/i.test(d.label),
+        ) || list.find(
+          (d) =>
+            d.label && !/\b(ir|infrared|virtual|obs|snap|manycam)\b/i.test(d.label),
+        );
+        if (nonIr?.deviceId) {
+          targetDeviceId = nonIr.deviceId;
+        }
+      }
+
+      const attempts: MediaStreamConstraints[] = [];
+      if (targetDeviceId) {
+        attempts.push({
+          video: { deviceId: { exact: targetDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false,
         });
-      } catch {
-        // Fallback for PC webcams that reject facingMode: environment
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
+        attempts.push({
+          video: { deviceId: { exact: targetDeviceId } },
           audio: false,
         });
       }
-      streamRef.current = stream;
-      setLiveCameraActive(true);
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          void videoRef.current.play().catch(() => {});
+      attempts.push({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      attempts.push({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      attempts.push({ video: true, audio: false });
+
+      let stream: MediaStream | null = null;
+      let lastErr: unknown = null;
+      for (const constraints of attempts) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          if (stream && stream.getVideoTracks().length > 0) break;
+        } catch (err) {
+          lastErr = err;
         }
-      }, 60);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      setLiveCameraError(
-        msg.toLowerCase().includes('notfound') || msg.toLowerCase().includes('device')
-          ? 'لا توجد كاميرا متصلة بهذا الجهاز — يمكنك اختيار صور الفواتير من الجهاز مباشرة.'
-          : 'تعذّر فتح الكاميرا المباشرة (تأكد من السماح بإذن الكاميرا) — يمكنك استخدام زر «كاميرا الهاتف» أو «اختيار صور».',
-      );
-    }
-  }, [stopLiveCamera]);
+      }
+
+      if (!stream) {
+        const msg = lastErr instanceof Error ? lastErr.message : '';
+        setLiveCameraError(
+          msg.toLowerCase().includes('notfound') || msg.toLowerCase().includes('device')
+            ? 'لا توجد كاميرا متصلة بهذا الجهاز — يمكنك اختيار صور الفواتير من الجهاز مباشرة.'
+            : msg.toLowerCase().includes('notreadable') || msg.toLowerCase().includes('in use')
+              ? 'الكاميرا مستخدمة حالياً في برنامج آخر — أغلقه أو اختر كاميرا أخرى أو استخدم صور الجهاز.'
+              : 'تعذّر فتح الكاميرا المباشرة (تأكد من السماح بإذن الكاميرا) — يمكنك استخدام «تصوير بكاميرا الهاتف» أو «اختيار صور متعددة».',
+        );
+        return;
+      }
+
+      streamRef.current = stream;
+      const trackSettings = stream.getVideoTracks()[0]?.getSettings?.();
+      if (trackSettings?.deviceId) {
+        setSelectedDeviceId(trackSettings.deviceId);
+      }
+      setActiveStream(stream);
+      void refreshCameraList();
+    },
+    [selectedDeviceId, stopLiveCamera, refreshCameraList],
+  );
 
   const appendFilesToQueue = useCallback((files: FileList | File[]) => {
     const arr = Array.from(files).filter((f) => f.type.startsWith('image/'));
@@ -142,7 +292,10 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
 
   const handleSnapFromLiveVideo = useCallback(() => {
     const video = videoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) return;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      onNotify?.('الكاميرا لا تعرض صورة بعد — انتظر ثانية أو بدّل الكاميرا من القائمة.', 'warning');
+      return;
+    }
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
@@ -162,7 +315,7 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
         if (!blob) return;
         const file = new File([blob], `scan-page-${Date.now()}.jpg`, { type: 'image/jpeg' });
         appendFilesToQueue([file]);
-        onNotify?.('تم التقاط الصفحة بنجاح — يمكنك التقاط فاتورة/صفحة أخرى أو الضغط على «تحليل وإدراج».', 'info');
+        onNotify?.('تم التقاط الصفحة بنجاح — يمكنك التقاط فاتورة/صفحة أخرى أو الضغط على «قراءة الفاتورة».', 'info');
       },
       'image/jpeg',
       0.9,
@@ -228,7 +381,6 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
         clearAllPages();
         setScannerOpen(false);
       } else {
-        // Multi-invoice separate scanner mode: scan each invoice photo and queue them cleanly
         const results: Array<ScannedPurchaseResult | ScannedExpenseResult> = [];
         for (let i = 0; i < pages.length; i++) {
           setScanProgress(`جارٍ مسح الفاتورة ${i + 1} من ${pages.length}...`);
@@ -295,7 +447,6 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
 
   return (
     <div className="relative inline-flex items-center gap-1.5 flex-wrap">
-      {/* Native mobile rear camera input (works reliably even over HTTP LAN!) */}
       <input
         ref={nativeCameraRef}
         type="file"
@@ -307,7 +458,6 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
         }}
         className="hidden"
       />
-      {/* Multi-file gallery/scanner image picker (PC & Mobile) */}
       <input
         ref={galleryMultiRef}
         type="file"
@@ -342,7 +492,6 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
         <span>{scanning ? 'جارٍ المسح...' : buttonText}</span>
       </button>
 
-      {/* Queued Multi-Invoice Next Banner */}
       {queuedResults.length > 1 && queuedIdx < queuedResults.length - 1 && (
         <div className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-violet-50 px-2 py-1 text-[11px] font-extrabold text-violet-900">
           <span>
@@ -370,7 +519,6 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
         </div>
       )}
 
-      {/* Full Document Scanner Modal (Works on PC Webcam + Phone Camera + Multi-Page Batch!) */}
       {scannerOpen && (
         <div
           dir="rtl"
@@ -381,7 +529,6 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
             className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-2xl border border-indigo-200 bg-white shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Header */}
             <div className="flex items-center justify-between gap-2 border-b border-indigo-100 bg-gradient-to-l from-indigo-50 to-violet-50 px-4 py-3 shrink-0">
               <div className="flex items-center gap-2">
                 <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-l from-violet-600 to-indigo-600 text-white">
@@ -406,9 +553,7 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
               </button>
             </div>
 
-            {/* Body */}
             <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3">
-              {/* Capture Actions Row (PC Live Webcam + Phone Native Camera + Multi-File Picker) */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button
                   type="button"
@@ -460,35 +605,106 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
                 </div>
               )}
 
-              {/* Live Scanner Viewfinder (with Document Guide Frame + Continuous Shutter Button) */}
+              {/* Live Scanner Viewfinder + Camera Device Switcher */}
               {liveCameraActive && (
-                <div className="relative rounded-2xl overflow-hidden bg-slate-950 border-2 border-violet-500">
-                  <video
-                    ref={videoRef}
-                    playsInline
-                    autoPlay
-                    muted
-                    className="w-full max-h-[320px] object-cover"
-                  />
-                  {/* Scanner document alignment frame */}
-                  <div className="pointer-events-none absolute inset-4 rounded-xl border-2 border-dashed border-emerald-400/80" />
-                  {flashEffect && (
-                    <div className="pointer-events-none absolute inset-0 bg-white/80" />
+                <div className="space-y-2">
+                  {cameraDevices.length > 1 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-1.5 text-xs">
+                      <span className="font-extrabold text-violet-950">تبديل الكاميرا:</span>
+                      <div className="flex items-center gap-1.5 flex-1 max-w-sm">
+                        <select
+                          value={selectedDeviceId}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            setSelectedDeviceId(nextId);
+                            void startLiveCamera(nextId);
+                          }}
+                          className="flex-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+                        >
+                          {cameraDevices.map((d) => (
+                            <option key={d.deviceId} value={d.deviceId}>
+                              {d.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          title="إعادة تشغيل الكاميرا"
+                          onClick={() => void startLiveCamera(selectedDeviceId)}
+                          className="rounded-lg border border-violet-300 bg-white p-1.5 text-violet-800 hover:bg-violet-100"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   )}
-                  <div className="absolute bottom-3 inset-x-0 flex items-center justify-center gap-2 px-3">
-                    <button
-                      type="button"
-                      onClick={handleSnapFromLiveVideo}
-                      className="inline-flex items-center gap-2 rounded-full bg-emerald-500 px-5 py-2.5 text-xs sm:text-sm font-black text-white shadow-lg hover:bg-emerald-600 active:scale-95"
-                    >
-                      <Camera className="h-4 w-4" />
-                      التقاط صفحة ({pages.length + 1})
-                    </button>
+
+                  <div className="relative rounded-2xl overflow-hidden bg-slate-950 border-2 border-violet-500 min-h-[240px] flex items-center justify-center">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      autoPlay
+                      muted
+                      className="w-full max-h-[340px] object-contain bg-black"
+                    />
+                    {!videoReady && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/70 text-white text-xs font-bold">
+                        <Loader2 className="h-6 w-6 animate-spin text-violet-400" />
+                        <span>جارٍ تشغيل عدسة الكاميرا...</span>
+                      </div>
+                    )}
+                    <div className="pointer-events-none absolute inset-4 rounded-xl border-2 border-dashed border-emerald-400/75" />
+                    {flashEffect && (
+                      <div className="pointer-events-none absolute inset-0 bg-white/80" />
+                    )}
+                    <div className="absolute bottom-3 inset-x-0 flex items-center justify-center gap-2 px-3">
+                      <button
+                        type="button"
+                        disabled={!videoReady}
+                        onClick={handleSnapFromLiveVideo}
+                        className="inline-flex items-center gap-2 rounded-full bg-emerald-500 px-5 py-2.5 text-xs sm:text-sm font-black text-white shadow-lg hover:bg-emerald-600 active:scale-95 disabled:opacity-50"
+                      >
+                        <Camera className="h-4 w-4" />
+                        التقاط صفحة ({pages.length + 1})
+                      </button>
+                    </div>
                   </div>
+
+                  {blackFrameHint && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11.5px] font-bold text-amber-950 space-y-1">
+                      <p>
+                        تنبيه: الكاميرا المختارة تعرض صورة سوداء — قد يكون غطاء كاميرا اللابتوب مغلقاً، أو تم اختيار كاميرا IR/وهمية.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        {cameraDevices.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const idx = cameraDevices.findIndex((d) => d.deviceId === selectedDeviceId);
+                              const next = cameraDevices[(idx + 1) % cameraDevices.length];
+                              if (next) {
+                                setSelectedDeviceId(next.deviceId);
+                                void startLiveCamera(next.deviceId);
+                              }
+                            }}
+                            className="rounded-lg bg-amber-600 px-2.5 py-1 text-white hover:bg-amber-700"
+                          >
+                            جرّب الكاميرا الأخرى
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => galleryMultiRef.current?.click()}
+                          className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-amber-900 hover:bg-amber-100"
+                        >
+                          اختيار صورة من الجهاز بدلاً من ذلك
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* Scanner Options Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
                 <label className="inline-flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer">
                   <input
@@ -528,7 +744,6 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
                 )}
               </div>
 
-              {/* Scanned Pages Strip (Multi-Page Scanner Preview) */}
               <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
@@ -602,7 +817,6 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
               </div>
             </div>
 
-            {/* Footer */}
             <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 flex items-center justify-between gap-2 shrink-0">
               <button
                 type="button"

@@ -3086,6 +3086,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             invoices={invoices}
             quotations={quotations}
             products={products}
+            customCategories={customCategories}
             suppliers={suppliers}
             customersLedger={customersLedger}
             purchases={purchases}
@@ -3094,6 +3095,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             returnsLedger={returnsLedger}
             transfers={transfers}
             approvedStaffSignature={currentUserProfile?.approvedSignature || ''}
+            onConvertServiceToGoods={async (prod) => {
+              const { id, createdAt: _c, updatedAt: _u, ...rest } = prod;
+              await onSaveProduct({ ...rest, isService: false }, id);
+              onNotify(`تم تحويل «${prod.name}» من خدمة إلى بضاعة عادية بنجاح.`, 'success');
+            }}
             onNotify={onNotify}
           />
         </div>

@@ -427,22 +427,16 @@ export const ProductQuickModal: React.FC<ProductQuickModalProps> = ({
                   onChange={(e) => setCategory(e.target.value as ProductCategory)}
                   className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-900 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/15 focus:outline-none"
                 >
-                  <optgroup label="التصنيفات الأساسية">
-                    {BUILT_IN_CATEGORY_KEYS.map((c) => (
-                      <option key={c} value={c}>
-                        {CATEGORY_LABELS[c]}
-                      </option>
-                    ))}
-                  </optgroup>
-                  {customCategories.length > 0 && (
-                    <optgroup label="تصنيفات مخصصة">
-                      {customCategories.map((c) => (
-                        <option key={c.id} value={c.slug}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
+                  {BUILT_IN_CATEGORY_KEYS.map((c) => (
+                    <option key={c} value={c}>
+                      {CATEGORY_LABELS[c]}
+                    </option>
+                  ))}
+                  {customCategories.map((c) => (
+                    <option key={c.id} value={c.slug}>
+                      {c.label}
+                    </option>
+                  ))}
                 </select>
                 {onAddStoreCategory && (
                   <button

@@ -2715,6 +2715,105 @@ export default function App() {
     };
   }, [isOwner, catalogLoaded, user]);
 
+  // Automatic staged Customer & Product deduplication merge (Owner session on local server -> Firestore + SQLite)
+  const pendingDedupStartedRef = useRef(false);
+  useEffect(() => {
+    if (pendingDedupStartedRef.current) return;
+    if (!isLocalLanOrigin() || !isOwner || !auth.currentUser || !catalogLoaded) return;
+    pendingDedupStartedRef.current = true;
+
+    void (async () => {
+      try {
+        const res = await fetch(`${window.location.origin}/api/local/pending-dedup`, {
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          ok?: boolean;
+          pending?: {
+            customerMerges?: Array<{
+              keepId: string;
+              removeIds: string[];
+              needsUpdate?: boolean;
+              patch?: {
+                phone?: string;
+                company?: string;
+                address?: string;
+                notes?: string;
+                openingBalance?: number;
+              };
+            }>;
+            productMerges?: Array<{
+              keepId: string;
+              removeIds: string[];
+              patch?: {
+                name?: string;
+                stockQty?: number;
+                status?: Product['status'];
+                price?: number;
+                costPrice?: number;
+              };
+            }>;
+          } | null;
+        };
+        const cMerges = json?.pending?.customerMerges || [];
+        const pMerges = json?.pending?.productMerges || [];
+        if (cMerges.length === 0 && pMerges.length === 0) return;
+
+        const batch = writeBatch(db);
+        let removedCustomers = 0;
+        let removedProducts = 0;
+
+        for (const m of cMerges) {
+          if (m.needsUpdate && m.patch) {
+            batch.update(doc(db, 'customers_ledger', m.keepId), {
+              phone: String(m.patch.phone || '').slice(0, 24),
+              company: String(m.patch.company || '').slice(0, 120),
+              address: String(m.patch.address || '').slice(0, 240),
+              notes: String(m.patch.notes || '').slice(0, 300),
+              openingBalance: Number(m.patch.openingBalance || 0),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          for (const rid of m.removeIds) {
+            batch.delete(doc(db, 'customers_ledger', rid));
+            removedCustomers += 1;
+          }
+        }
+
+        for (const m of pMerges) {
+          if (m.patch) {
+            batch.update(doc(db, 'products', m.keepId), {
+              name: String(m.patch.name || '').slice(0, 120),
+              stockQty: Math.round(Number(m.patch.stockQty || 0)),
+              status: m.patch.status || 'out_of_stock',
+              price: Number(m.patch.price || 0),
+              costPrice: Number(m.patch.costPrice || 0),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          for (const rid of m.removeIds) {
+            batch.delete(doc(db, 'products', rid));
+            removedProducts += 1;
+          }
+        }
+
+        await batch.commit();
+        await fetch(`${window.location.origin}/api/local/pending-dedup/done`, {
+          method: 'POST',
+        }).catch(() => {});
+        await loadProducts();
+        showToast(
+          `تم دمج التكرارات بنجاح: حذف ${removedCustomers} عميل مكرر و${removedProducts} صنف مكرر مع حفظ جميع الأرصدة`,
+          'success',
+        );
+      } catch (err) {
+        pendingDedupStartedRef.current = false;
+        console.warn('Pending dedup merge error:', err);
+      }
+    })();
+  }, [isOwner, catalogLoaded, user]);
+
   const handleSaveProduct = async (
     data: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
     editId?: string,

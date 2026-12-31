@@ -22,6 +22,7 @@ import {
   formatOMR,
   getTodayDayKey,
   INVOICE_STATUS_LABELS,
+  isTreasuryOpeningRecord,
   QUOTATION_STATUS_LABELS,
   TICKET_STATUS_LABELS,
   TREASURY_ACCOUNT_LABELS,
@@ -303,6 +304,7 @@ export const DailyJournalReportPanel: React.FC<DailyJournalReportPanelProps> = (
     });
 
     transfers.forEach((tr) => {
+      if (isTreasuryOpeningRecord(tr)) return;
       const dt = tsToDate(tr.createdAt);
       const dayKey = dt ? dateToDayKey(dt) : todayKey;
       const amt = Number(tr.amount) || 0;

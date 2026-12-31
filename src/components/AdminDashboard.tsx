@@ -3076,14 +3076,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {/* MAIN FULL-WIDTH MULTI-TAB WORKSPACE AREA (Extra top row removed for wider, steadier workspace) */}
         <div className={`min-w-0 ${isMobileDocFocus ? 'space-y-0 lg:space-y-1.5' : 'space-y-1.5'}`}>
-          {/* STICKY FULL-WIDTH OPEN TABS BAR + DAILY REPORT + TECHNICIANS + DELETE RECORDS */}
+          {/* STICKY SINGLE-ROW OPEN TABS BAR + DAILY REPORT + TECHNICIANS + DELETE RECORDS + CLOSE */}
           <div
             className={`no-print ${
               isMobileDocFocus ? 'hidden lg:flex' : 'flex'
-            } sticky top-[46px] z-30 flex-wrap items-center justify-between gap-1.5 rounded-xl bg-white/95 backdrop-blur-xs border border-slate-200/90 px-2 py-1 shadow-xs`}
+            } sticky top-[44px] z-30 flex-nowrap items-center justify-between gap-1 rounded-xl bg-white/95 backdrop-blur-xs border border-slate-200/90 px-1.5 py-0.5 shadow-xs overflow-hidden`}
           >
-            {/* Open Tabs Strip (Side-by-side without closing previous tabs) */}
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar flex-1 min-w-0">
+            {/* Open Tabs Strip (Side-by-side without wrapping onto a second line) */}
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5">
               {effectiveOpenTabs.map((tId) => {
                 const navMeta = allNavItems.find((i) => i.id === tId);
                 if (!navMeta) return null;
@@ -3103,12 +3103,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 return (
                   <div
                     key={tId}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 min-h-[32px] text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${tabToneClass}`}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 min-h-[26px] text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${tabToneClass}`}
                   >
                     <button
                       type="button"
                       onClick={() => handleSelectTab(tId)}
-                      className="inline-flex items-center gap-1.5 focus:outline-none"
+                      className="inline-flex items-center gap-1 focus:outline-none"
                     >
                       <span className={isActive ? 'text-white' : 'opacity-80'}>{navMeta.icon}</span>
                       <span>{navMeta.label}</span>
@@ -3128,7 +3128,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             : 'text-slate-400 hover:bg-black/10 hover:text-slate-900'
                         }`}
                       >
-                        <X className="h-3.5 w-3.5" />
+                        <X className="h-3 w-3" />
                       </button>
                     )}
                   </div>
@@ -3136,42 +3136,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               })}
             </div>
 
-            {/* Per-Screen Controls: Prev/Next Open Tab, Refresh, Close Active Screen */}
-            <div className="flex items-center gap-1.5 shrink-0">
+            {/* Compact Single-Row Controls: Prev/Next Open Tab, Daily Report, Techs, Delete Records, Close */}
+            <div className="flex items-center gap-1 shrink-0 border-r border-slate-200/80 pr-1.5">
               {effectiveOpenTabs.length > 1 && (
                 <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
                   <button
                     type="button"
                     onClick={() => handleStepOpenTab(-1)}
                     title="التبويب المفتوح السابق"
-                    className="flex h-7 w-7 items-center justify-center rounded-md text-slate-700 hover:bg-white hover:text-slate-950"
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-slate-700 hover:bg-white hover:text-slate-950"
                   >
-                    <ChevronRight className="h-4 w-4" />
+                    <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => handleStepOpenTab(1)}
                     title="التبويب المفتوح التالي"
-                    className="flex h-7 w-7 items-center justify-center rounded-md text-slate-700 hover:bg-white hover:text-slate-950"
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-slate-700 hover:bg-white hover:text-slate-950"
                   >
-                    <ChevronLeft className="h-4 w-4" />
+                    <ChevronLeft className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
 
-              {/* Daily Report & Technicians right next to Delete Records (Refresh removed to save space) */}
               {allowedTabIds.includes('daily_report') && (
                 <button
                   type="button"
                   onClick={() => handleSelectTab('daily_report')}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 min-h-[30px] text-xs font-bold whitespace-nowrap transition-colors ${
+                  className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 min-h-[26px] text-[11px] font-bold whitespace-nowrap transition-colors ${
                     activeTab === 'daily_report'
                       ? 'bg-sky-600 text-white border-sky-700'
                       : 'border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-100'
                   }`}
                 >
-                  <BookOpenCheck className="h-3.5 w-3.5 shrink-0" />
-                  <span>{t('تقرير اليومية', 'Daily')}</span>
+                  <BookOpenCheck className="h-3 w-3 shrink-0" />
+                  <span>{t('اليومية', 'Daily')}</span>
                 </button>
               )}
 
@@ -3179,16 +3178,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectTab('technicians')}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 min-h-[30px] text-xs font-bold whitespace-nowrap transition-colors ${
+                  className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 min-h-[26px] text-[11px] font-bold whitespace-nowrap transition-colors ${
                     activeTab === 'technicians'
                       ? 'bg-sky-600 text-white border-sky-700'
                       : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
                   }`}
                 >
-                  <Navigation className="h-3.5 w-3.5 shrink-0" />
+                  <Navigation className="h-3 w-3 shrink-0" />
                   <span>{t('الفنيين', 'Techs')}</span>
                   {technicians.length > 0 && (
-                    <span className="rounded bg-sky-600 px-1 text-[10px] text-white tabular-nums">
+                    <span className="rounded bg-sky-600 px-1 text-[9px] text-white tabular-nums">
                       {technicians.length}
                     </span>
                   )}
@@ -3206,9 +3205,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     type="button"
                     onClick={() => setClearModalOpen(true)}
                     title="حذف السجلات والطلبات"
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 min-h-[30px] text-xs font-bold text-rose-700 hover:bg-rose-50 whitespace-nowrap"
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-1.5 py-0.5 min-h-[26px] text-[11px] font-bold text-rose-700 hover:bg-rose-50 whitespace-nowrap"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-3 w-3" />
                     <span>حذف السجلات</span>
                   </button>
                 )}
@@ -3218,9 +3217,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   type="button"
                   onClick={() => handleCloseTab(activeTab)}
                   title={t('إغلاق الشاشة الحالية', 'Close current screen')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 min-h-[30px] text-xs font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap transition-colors"
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-rose-200 bg-rose-50 px-1.5 py-0.5 min-h-[26px] text-[11px] font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap transition-colors"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3 w-3" />
                   <span>{t('إغلاق', 'Close')}</span>
                 </button>
               )}
@@ -5510,22 +5509,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     className="rounded-lg border border-teal-200 bg-white px-2 py-1 text-[11px] font-semibold text-teal-900 max-w-[155px]"
                   >
                     <option value="all">كل التصنيفات</option>
-                    <optgroup label="التصنيفات الأساسية">
-                      {BUILT_IN_CATEGORY_KEYS.map((ck) => (
-                        <option key={ck} value={ck}>
-                          {CATEGORY_LABELS[ck]}
-                        </option>
-                      ))}
-                    </optgroup>
-                    {customCategories.length > 0 && (
-                      <optgroup label="تصنيفات مخصصة">
-                        {customCategories.map((c) => (
-                          <option key={c.id} value={c.slug}>
-                            {c.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
+                    {BUILT_IN_CATEGORY_KEYS.map((ck) => (
+                      <option key={ck} value={ck}>
+                        {CATEGORY_LABELS[ck]}
+                      </option>
+                    ))}
+                    {customCategories.map((c) => (
+                      <option key={c.id} value={c.slug}>
+                        {c.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -5770,22 +5763,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                         {getCategoryLabel(effectiveCat, customCategories)}
                                       </option>
                                     )}
-                                  <optgroup label="التصنيفات الأساسية">
-                                    {BUILT_IN_CATEGORY_KEYS.map((catKey) => (
-                                      <option key={catKey} value={catKey}>
-                                        {CATEGORY_LABELS[catKey]}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                  {customCategories.length > 0 && (
-                                    <optgroup label="تصنيفات مخصصة">
-                                      {customCategories.map((cat) => (
-                                        <option key={cat.id} value={cat.slug}>
-                                          {cat.label}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                  )}
+                                  {BUILT_IN_CATEGORY_KEYS.map((catKey) => (
+                                    <option key={catKey} value={catKey}>
+                                      {CATEGORY_LABELS[catKey]}
+                                    </option>
+                                  ))}
+                                  {customCategories.map((cat) => (
+                                    <option key={cat.id} value={cat.slug}>
+                                      {cat.label}
+                                    </option>
+                                  ))}
                                 </select>
                               ) : (
                                 <span className="text-slate-500">

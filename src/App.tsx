@@ -870,22 +870,75 @@ export default function App() {
     };
   }, [user]);
 
-  // Automatically mirror live online Firebase collections into Local SQLite whenever on the shop Local Server
+  // Track which Firestore collections have received an authoritative server-confirmed snapshot
+  // and the last React array reference mirrored to Local SQLite (incremental, zero-lag mirroring).
+  const loadedCloudColsRef = useRef<Set<string>>(new Set());
+  const lastMirroredRefsRef = useRef<Record<string, unknown[]>>({});
+
+  const markCloudColLoaded = (col: string, fromCache = false) => {
+    if (!fromCache) {
+      loadedCloudColsRef.current.add(col);
+    }
+  };
+
+  useEffect(() => {
+    if (!user) {
+      loadedCloudColsRef.current.clear();
+      lastMirroredRefsRef.current = {};
+    }
+  }, [user]);
+
+  // Automatically mirror ONLY changed server-confirmed Firebase collections into Local SQLite
+  // (includes emptied [] collections so deletions & clearing sync immediately without re-sending unchanged tables!)
   useEffect(() => {
     if (!isLocalLanOrigin() || !user || !canAccessAdmin) return;
-    const totalLoaded =
-      remoteProducts.length +
-      invoices.length +
-      quotations.length +
-      tickets.length +
-      customersLedger.length +
-      suppliers.length +
-      purchases.length +
-      expenses.length +
-      receipts.length;
-    if (totalLoaded === 0) return;
+    if (loadedCloudColsRef.current.size === 0) return;
 
-    const timer = window.setTimeout(() => {
+    const allCollections: Record<string, unknown[]> = {
+      products: remoteProducts,
+      store_categories: storeCategories,
+      invoices,
+      quotations,
+      maintenance: tickets,
+      orders,
+      customers_ledger: customersLedger,
+      suppliers,
+      purchases,
+      expenses,
+      customer_receipts: receipts,
+      returns_ledger: returnsLedger,
+      treasury_transfers: transfers,
+      technicians,
+      shortages,
+      feedback: feedbackList,
+    };
+
+    const queryLimits: Record<string, number> = {
+      invoices: 300,
+      quotations: 120,
+      maintenance: 100,
+      orders: 100,
+      customers_ledger: 1500,
+      suppliers: 1000,
+      purchases: 200,
+      expenses: 250,
+      customer_receipts: 250,
+      returns_ledger: 120,
+      treasury_transfers: 80,
+      shortages: 200,
+      feedback: 80,
+    };
+
+    const dirtyEntries: [string, unknown[]][] = [];
+    for (const [col, arr] of Object.entries(allCollections)) {
+      if (!loadedCloudColsRef.current.has(col)) continue;
+      if (lastMirroredRefsRef.current[col] === arr) continue;
+      dirtyEntries.push([col, arr]);
+    }
+    if (dirtyEntries.length === 0) return;
+
+    let idleHandle: number | null = null;
+    const runMirror = () => {
       const cleanVal = (v: unknown): unknown => {
         if (v === null || v === undefined) return v;
         if (typeof v === 'object') {
@@ -902,34 +955,46 @@ export default function App() {
         }
         return v;
       };
-      const payload = {
-        collections: {
-          products: cleanVal(remoteProducts),
-          store_categories: cleanVal(storeCategories),
-          invoices: cleanVal(invoices),
-          quotations: cleanVal(quotations),
-          maintenance: cleanVal(tickets),
-          orders: cleanVal(orders),
-          customers_ledger: cleanVal(customersLedger),
-          suppliers: cleanVal(suppliers),
-          purchases: cleanVal(purchases),
-          expenses: cleanVal(expenses),
-          customer_receipts: cleanVal(receipts),
-          returns_ledger: cleanVal(returnsLedger),
-          treasury_transfers: cleanVal(transfers),
-          technicians: cleanVal(technicians),
-          shortages: cleanVal(shortages),
-          feedback: cleanVal(feedbackList),
-        },
-      };
+      const collectionsPayload: Record<string, unknown> = {};
+      const partialCollections: string[] = [];
+      for (const [col, arr] of dirtyEntries) {
+        collectionsPayload[col] = cleanVal(arr);
+        if (queryLimits[col] && arr.length >= queryLimits[col]) {
+          partialCollections.push(col);
+        }
+      }
       void fetch(`${window.location.origin}/api/local/mirror-from-app`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch(() => {});
-    }, 1800);
+        body: JSON.stringify({ collections: collectionsPayload, partialCollections }),
+      })
+        .then((r) => {
+          if (r.ok) {
+            for (const [col, arr] of dirtyEntries) {
+              lastMirroredRefsRef.current[col] = arr;
+            }
+          }
+        })
+        .catch(() => {});
+    };
 
-    return () => window.clearTimeout(timer);
+    const timer = window.setTimeout(() => {
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+        .requestIdleCallback;
+      if (typeof ric === 'function') {
+        idleHandle = ric(runMirror, { timeout: 2500 });
+      } else {
+        runMirror();
+      }
+    }, 1500);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (idleHandle !== null) {
+        const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+        cic?.(idleHandle);
+      }
+    };
   }, [
     user,
     canAccessAdmin,
@@ -960,19 +1025,22 @@ export default function App() {
       .then((json: { ok?: boolean; collections?: Record<string, unknown[]> } | null) => {
         if (!active || !json?.ok || !json.collections) return;
         const c = json.collections;
-        if (Array.isArray(c.products) && c.products.length > 0) setRemoteProducts(c.products as Product[]);
-        if (Array.isArray(c.store_categories) && c.store_categories.length > 0) setStoreCategories(c.store_categories as StoreCategory[]);
-        if (Array.isArray(c.invoices) && c.invoices.length > 0) setInvoices(c.invoices as Invoice[]);
-        if (Array.isArray(c.quotations) && c.quotations.length > 0) setQuotations(c.quotations as Quotation[]);
-        if (Array.isArray(c.maintenance) && c.maintenance.length > 0) setTickets(c.maintenance as MaintenanceTicket[]);
-        if (Array.isArray(c.orders) && c.orders.length > 0) setOrders(c.orders as OrderRecord[]);
-        if (Array.isArray(c.customers_ledger) && c.customers_ledger.length > 0) setCustomersLedger(c.customers_ledger as CustomerLedger[]);
-        if (Array.isArray(c.suppliers) && c.suppliers.length > 0) setSuppliers(c.suppliers as Supplier[]);
-        if (Array.isArray(c.purchases) && c.purchases.length > 0) setPurchases(c.purchases as PurchaseRecord[]);
-        if (Array.isArray(c.expenses) && c.expenses.length > 0) setExpenses(c.expenses as ExpenseRecord[]);
-        if (Array.isArray(c.customer_receipts) && c.customer_receipts.length > 0) setReceipts(c.customer_receipts as CustomerReceiptRecord[]);
-        if (Array.isArray(c.technicians) && c.technicians.length > 0) setTechnicians(c.technicians as Technician[]);
-        if (Array.isArray(c.shortages) && c.shortages.length > 0) setShortages(c.shortages as ShortageItem[]);
+        if (Array.isArray(c.products)) setRemoteProducts(c.products as Product[]);
+        if (Array.isArray(c.store_categories)) setStoreCategories(c.store_categories as StoreCategory[]);
+        if (Array.isArray(c.invoices)) setInvoices(c.invoices as Invoice[]);
+        if (Array.isArray(c.quotations)) setQuotations(c.quotations as Quotation[]);
+        if (Array.isArray(c.maintenance)) setTickets(c.maintenance as MaintenanceTicket[]);
+        if (Array.isArray(c.orders)) setOrders(c.orders as OrderRecord[]);
+        if (Array.isArray(c.customers_ledger)) setCustomersLedger(c.customers_ledger as CustomerLedger[]);
+        if (Array.isArray(c.suppliers)) setSuppliers(c.suppliers as Supplier[]);
+        if (Array.isArray(c.purchases)) setPurchases(c.purchases as PurchaseRecord[]);
+        if (Array.isArray(c.expenses)) setExpenses(c.expenses as ExpenseRecord[]);
+        if (Array.isArray(c.customer_receipts)) setReceipts(c.customer_receipts as CustomerReceiptRecord[]);
+        if (Array.isArray(c.returns_ledger)) setReturnsLedger(c.returns_ledger as ReturnRecord[]);
+        if (Array.isArray(c.treasury_transfers)) setTransfers(c.treasury_transfers as TreasuryTransfer[]);
+        if (Array.isArray(c.technicians)) setTechnicians(c.technicians as Technician[]);
+        if (Array.isArray(c.shortages)) setShortages(c.shortages as ShortageItem[]);
+        if (Array.isArray(c.feedback)) setFeedbackList(c.feedback as FeedbackItem[]);
       })
       .catch(() => {
         // ignore if server unavailable
@@ -1256,6 +1324,9 @@ export default function App() {
           specs: stripNegStockTag(raw.specs),
         };
       });
+      if (!snap.metadata.fromCache || navigator.onLine) {
+        markCloudColLoaded('products', snap.metadata.fromCache);
+      }
       setRemoteProducts(list);
     } catch (error) {
       console.warn('Products load error (falling back to starter catalog):', error);
@@ -1274,6 +1345,7 @@ export default function App() {
     const unsub = onSnapshot(
       q,
       (snap) => {
+        markCloudColLoaded('store_categories', snap.metadata.fromCache);
         setStoreCategories(
           snap.docs.map((d) => ({
             id: d.id,
@@ -1356,6 +1428,9 @@ export default function App() {
           }
         }
         ordersInitialized = true;
+        if (permissions.manageOrders || permissions.viewDailyReport || permissions.viewFinancialTotals) {
+          markCloudColLoaded('orders', snap.metadata.fromCache);
+        }
         setOrders(
           snap.docs.map((d) => ({
             id: d.id,
@@ -1416,6 +1491,9 @@ export default function App() {
           });
         });
         ticketsInitialized = true;
+        if (permissions.manageMaintenance || permissions.viewDailyReport || permissions.viewFinancialTotals) {
+          markCloudColLoaded('maintenance', snap.metadata.fromCache);
+        }
         setTickets(
           snap.docs.map((d) => ({
             id: d.id,
@@ -1451,6 +1529,7 @@ export default function App() {
     return onSnapshot(
       q,
       (snap) => {
+        markCloudColLoaded('technicians', snap.metadata.fromCache);
         setTechnicians(
           snap.docs.map((d) => ({
             id: d.id,
@@ -1495,6 +1574,7 @@ export default function App() {
           }
         }
         initialized = true;
+        markCloudColLoaded('invoices', snap.metadata.fromCache);
         setInvoices(
           snap.docs.map((d) => ({
             id: d.id,
@@ -1550,6 +1630,7 @@ export default function App() {
           }
         }
         initialized = true;
+        markCloudColLoaded('quotations', snap.metadata.fromCache);
         setQuotations(
           snap.docs.map((d) => ({
             id: d.id,
@@ -1622,10 +1703,12 @@ export default function App() {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'suppliers'), limit(1000)),
-          (snap) =>
+          (snap) => {
+            markCloudColLoaded('suppliers', snap.metadata.fromCache);
             setSuppliers(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Supplier, 'id'>) })),
-            ),
+            );
+          },
           (err) => {
             if (auth.currentUser?.uid === uid) console.error('Suppliers listener error:', err);
           },
@@ -1639,10 +1722,12 @@ export default function App() {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'purchases'), orderBy('createdAt', 'desc'), limit(200)),
-          (snap) =>
+          (snap) => {
+            markCloudColLoaded('purchases', snap.metadata.fromCache);
             setPurchases(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseRecord, 'id'>) })),
-            ),
+            );
+          },
           (err) => {
             if (auth.currentUser?.uid === uid) console.error('Purchases listener error:', err);
           },
@@ -1656,10 +1741,12 @@ export default function App() {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'customers_ledger'), limit(1500)),
-          (snap) =>
+          (snap) => {
+            markCloudColLoaded('customers_ledger', snap.metadata.fromCache);
             setCustomersLedger(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CustomerLedger, 'id'>) })),
-            ),
+            );
+          },
           (err) => {
             if (auth.currentUser?.uid === uid) console.error('Customers ledger listener error:', err);
           },
@@ -1673,10 +1760,12 @@ export default function App() {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'expenses'), orderBy('createdAt', 'desc'), limit(250)),
-          (snap) =>
+          (snap) => {
+            markCloudColLoaded('expenses', snap.metadata.fromCache);
             setExpenses(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExpenseRecord, 'id'>) })),
-            ),
+            );
+          },
           (err) => {
             if (auth.currentUser?.uid === uid) console.error('Expenses listener error:', err);
           },
@@ -1685,13 +1774,15 @@ export default function App() {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'customer_receipts'), orderBy('createdAt', 'desc'), limit(250)),
-          (snap) =>
+          (snap) => {
+            markCloudColLoaded('customer_receipts', snap.metadata.fromCache);
             setReceipts(
               snap.docs.map((d) => ({
                 id: d.id,
                 ...(d.data() as Omit<CustomerReceiptRecord, 'id'>),
               })),
-            ),
+            );
+          },
           (err) => {
             if (auth.currentUser?.uid === uid) console.error('Receipts listener error:', err);
           },
@@ -1700,10 +1791,12 @@ export default function App() {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'returns_ledger'), orderBy('createdAt', 'desc'), limit(120)),
-          (snap) =>
+          (snap) => {
+            markCloudColLoaded('returns_ledger', snap.metadata.fromCache);
             setReturnsLedger(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReturnRecord, 'id'>) })),
-            ),
+            );
+          },
           (err) => {
             if (auth.currentUser?.uid === uid) console.error('Returns listener error:', err);
           },
@@ -1712,10 +1805,12 @@ export default function App() {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'treasury_transfers'), orderBy('createdAt', 'desc'), limit(80)),
-          (snap) =>
+          (snap) => {
+            markCloudColLoaded('treasury_transfers', snap.metadata.fromCache);
             setTransfers(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TreasuryTransfer, 'id'>) })),
-            ),
+            );
+          },
           (err) => {
             if (auth.currentUser?.uid === uid) console.error('Transfers listener error:', err);
           },
@@ -1773,6 +1868,7 @@ export default function App() {
           }
         }
         feedbackInit = true;
+        markCloudColLoaded('feedback', snap.metadata.fromCache);
         setFeedbackList(
           snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FeedbackItem, 'id'>) })),
         );
@@ -1901,6 +1997,7 @@ export default function App() {
     const unsubShortages = onSnapshot(
       qShortages,
       (snap) => {
+        markCloudColLoaded('shortages', snap.metadata.fromCache);
         setShortages(
           snap.docs.map((d) => ({
             id: d.id,
@@ -2419,6 +2516,10 @@ export default function App() {
       'customers_ledger',
       'maintenance',
       'customer_receipts',
+      'expenses',
+      'purchases',
+      'returns_ledger',
+      'treasury_transfers',
       'orders',
       'quotations',
     ]);
@@ -2444,6 +2545,17 @@ export default function App() {
         handleFirestoreError(error, OperationType.DELETE, colName);
         throw error;
       }
+    }
+
+    // Immediately mirror the cleared collections to Local SQLite if running on the Local LAN server
+    if (isLocalLanOrigin()) {
+      const emptyPayload: Record<string, unknown[]> = {};
+      for (const colName of cols) emptyPayload[colName] = [];
+      void fetch(`${window.location.origin}/api/local/mirror-from-app`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ collections: emptyPayload }),
+      }).catch(() => {});
     }
 
     if (cols.includes('products')) {

@@ -141,6 +141,7 @@ export function createCloudSync({ storage, firebaseConfig, onBroadcast }) {
     syncing = true;
     let pushed = 0;
     let pulled = 0;
+    let deleted = 0;
     let conflicts = 0;
 
     try {
@@ -193,7 +194,7 @@ export function createCloudSync({ storage, firebaseConfig, onBroadcast }) {
         storage.markOutboxSynced(syncedSeqs);
       }
 
-      // 2) PULL DELTA: Fetch cloud updates newer than last_cloud_pull_at (with full pagination)
+      // 2) PULL DELTA: Fetch cloud updates newer than last_cloud_pull_at (with full pagination & deletion pruning)
       const lastPullMs = Number(storage.getMeta('last_cloud_pull_at', '0')) || 0;
       const pullStartMs = Date.now();
       let tokenExpired401 = false;
@@ -201,6 +202,10 @@ export function createCloudSync({ storage, firebaseConfig, onBroadcast }) {
 
       for (const col of SYNCED_COLLECTIONS) {
         let pageToken = '';
+        let completedCleanly = false;
+        const liveIds = new Set();
+        const changedDocs = [];
+
         for (let page = 0; page < 15; page++) {
           const qs = [
             'pageSize=300',
@@ -216,7 +221,6 @@ export function createCloudSync({ storage, firebaseConfig, onBroadcast }) {
               tokenExpired401 = true;
             } else if (resp.status === 403) {
               skipped403.push(col);
-              console.warn(`[MTC Sync] Skipped 403 on collection: ${col}`);
             }
             break;
           }
@@ -225,31 +229,47 @@ export function createCloudSync({ storage, firebaseConfig, onBroadcast }) {
           for (const rawDoc of docs) {
             const parsed = fromFirestoreDoc(rawDoc);
             if (!parsed.id) continue;
+            liveIds.add(parsed.id);
             if (lastPullMs > 0 && parsed.updateTimeMs <= lastPullMs) continue;
-
-            const existing = storage.getDocument(col, parsed.id);
-            const result = storage.upsertDocument({
-              collection: col,
-              id: parsed.id,
-              data: parsed.data,
-              actor: 'firebase_cloud',
-              baseVersion: existing ? existing.version : null,
-              timestamp: parsed.updateTimeMs,
-              queueForCloud: false,
-            });
-            pulled += 1;
-            conflicts += result.conflictsCount;
+            changedDocs.push(parsed);
           }
           pageToken = json.nextPageToken || '';
-          if (!pageToken) break;
+          if (!pageToken) {
+            completedCleanly = true;
+            break;
+          }
         }
         if (tokenExpired401) break;
+
+        if (changedDocs.length > 0) {
+          storage.runInTransaction(() => {
+            for (const parsed of changedDocs) {
+              const existing = storage.getDocument(col, parsed.id);
+              const result = storage.upsertDocument({
+                collection: col,
+                id: parsed.id,
+                data: parsed.data,
+                actor: 'firebase_cloud',
+                baseVersion: existing ? existing.version : null,
+                timestamp: parsed.updateTimeMs,
+                queueForCloud: false,
+              });
+              pulled += 1;
+              conflicts += result.conflictsCount;
+            }
+          });
+        }
+
+        // Prune any local documents that were deleted/cleared online in Firestore!
+        if (completedCleanly && typeof storage.pruneMissingFromCloud === 'function') {
+          deleted += storage.pruneMissingFromCloud(col, liveIds, pullStartMs);
+        }
       }
 
       if (tokenExpired401) {
         storage.setMeta(
           'last_sync_error',
-          'انتهت صلاحية جلسة السحابة (401) — اضغط ربط السحابة للمزامنة',
+          'انتهت صلاحية جلسة السحابة (401) — افتح التطبيق أثناء اتصال الإنترنت لتجديد الجلسة تلقائياً',
         );
         return {
           ok: false,
@@ -258,8 +278,9 @@ export function createCloudSync({ storage, firebaseConfig, onBroadcast }) {
           error: 'جلسة السحابة منتهية — اضغط «ربط حساب السحابة للمزامنة» لتجديدها.',
         };
       }
-      if (skipped403.length > 0) {
-        console.warn(`[MTC Sync] Completed with 403 skipped on: ${skipped403.join(', ')}`);
+      if (skipped403.length === SYNCED_COLLECTIONS.length) {
+        // Live browser mirror (/api/local/mirror-from-app) handles syncing when REST token lacks list permission
+        return { ok: true, pushed, pulled: 0, deleted: 0, conflicts: 0, skipped403Count: skipped403.length };
       }
 
       storage.setMeta('last_cloud_pull_at', String(pullStartMs));
@@ -270,11 +291,12 @@ export function createCloudSync({ storage, firebaseConfig, onBroadcast }) {
         type: 'sync_complete',
         pushed,
         pulled,
+        deleted,
         conflicts,
         syncedAt: Date.now(),
       });
 
-      return { ok: true, pushed, pulled, conflicts };
+      return { ok: true, pushed, pulled, deleted, conflicts };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       storage.setMeta('last_sync_error', msg.slice(0, 200));

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createLocalStorage } from './storage.mjs';
 import { createCloudSync } from './cloudSync.mjs';
@@ -14,7 +15,7 @@ const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const DATA_DIR = path.join(__dirname, 'data');
 
 const PORT = Number(process.env.MTC_LOCAL_PORT || 3000);
-const SYNC_INTERVAL_MS = Number(process.env.MTC_SYNC_INTERVAL_MS || 30000);
+const SYNC_INTERVAL_MS = Number(process.env.MTC_SYNC_INTERVAL_MS || 120000);
 
 // Load optional local-server/.env (e.g. GEMINI_API_KEY)
 function loadLocalEnv() {
@@ -67,16 +68,29 @@ function getLanUrls(port) {
   return urls;
 }
 
-function sendJson(res, status, data) {
-  res.writeHead(status, {
+function sendJson(res, status, data, req = null) {
+  const rawBuf = Buffer.from(JSON.stringify(data), 'utf8');
+  const acceptEnc = String(req?.headers?.['accept-encoding'] || '');
+  const baseHeaders = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-  });
-  res.end(JSON.stringify(data));
+  };
+  if (rawBuf.length > 2048 && acceptEnc.includes('gzip')) {
+    const gz = zlib.gzipSync(rawBuf, { level: 1 });
+    res.writeHead(status, { ...baseHeaders, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+    res.end(gz);
+    return;
+  }
+  res.writeHead(status, baseHeaders);
+  res.end(rawBuf);
 }
+
+// Fast in-memory cache for static dist assets (pre-gzipped once for instant LAN/localhost loads)
+const staticAssetCache = new Map();
+const COMPRESSIBLE_EXTS = new Set(['.js', '.mjs', '.css', '.html', '.json', '.svg', '.webmanifest']);
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -120,10 +134,15 @@ const cloudSync = createCloudSync({
   onBroadcast: broadcastLanEvent,
 });
 
-// Background Delta Sync timer (runs automatically whenever internet is back)
+// Background Delta Sync timer (runs automatically every 2 min, or faster when local outbox has pending edits)
+let lastAutoSyncTriggerAt = 0;
 setInterval(() => {
-  void cloudSync.runDeltaSync();
-}, SYNC_INTERVAL_MS);
+  const stats = storage.getStats();
+  if (stats.pendingSync > 0 || Date.now() - lastAutoSyncTriggerAt >= SYNC_INTERVAL_MS) {
+    lastAutoSyncTriggerAt = Date.now();
+    void cloudSync.runDeltaSync();
+  }
+}, 30000);
 
 // Initial internet connectivity probe
 void cloudSync.checkInternetOnline();
@@ -381,7 +400,7 @@ const server = http.createServer(async (req, res) => {
       for (const c of cols) {
         collections[c] = storage.listCollection(c);
       }
-      return sendJson(res, 200, { ok: true, collections, stats: storage.getStats() });
+      return sendJson(res, 200, { ok: true, collections, stats: storage.getStats() }, req);
     }
 
     // 3. Receive fresh Firebase Auth ID token from Owner/Admin browser to power background Delta Sync
@@ -389,51 +408,70 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       if (body.token) {
         cloudSync.setAuthToken(String(body.token));
-        // Trigger immediate background delta sync when token arrives
-        void cloudSync.runDeltaSync();
+        const stats = storage.getStats();
+        // Avoid redundant sync storms on every health check if already synced recently and outbox is empty
+        if (stats.pendingSync > 0 || Date.now() - lastAutoSyncTriggerAt > 60000) {
+          lastAutoSyncTriggerAt = Date.now();
+          void cloudSync.runDeltaSync();
+        }
       }
       return sendJson(res, 200, { ok: true, hasCloudAuthToken: cloudSync.hasAuthToken() });
     }
 
-    // 4. Trigger immediate Delta Sync (only new/changed records!)
+    // 4. Trigger immediate Delta Sync (only new/changed/deleted records!)
     if (pathname === '/api/local/sync-now' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const authHeader = String(req.headers.authorization || '');
       const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      lastAutoSyncTriggerAt = Date.now();
       const result = await cloudSync.runDeltaSync(String(body.token || bearer || ''));
       return sendJson(res, 200, { ...result, stats: storage.getStats() });
     }
 
-    // 4b. Direct Live Mirror from Authenticated Browser -> Local SQLite (fast 0.2s sync with zero 403s)
+    // 4b. Direct Live Mirror from Authenticated Browser -> Local SQLite (single-transaction, skips unchanged, prunes deleted/cleared!)
     if (pathname === '/api/local/mirror-from-app' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const collections = body.collections && typeof body.collections === 'object' ? body.collections : {};
-      let mirroredCount = 0;
+      const partialSet = new Set(Array.isArray(body.partialCollections) ? body.partialCollections : []);
+      let upsertedTotal = 0;
+      let deletedTotal = 0;
+      let unchangedTotal = 0;
+      let collectionsProcessed = 0;
       const now = Date.now();
       for (const [col, items] of Object.entries(collections)) {
         if (!Array.isArray(items)) continue;
-        for (const rawItem of items) {
-          if (!rawItem || typeof rawItem !== 'object') continue;
-          const id = String(rawItem.id || '').trim();
-          if (!id) continue;
-          const { id: _ignoreId, ...rest } = rawItem;
-          storage.upsertDocument({
-            collection: col,
-            id,
-            data: rest,
-            actor: 'firebase_live_mirror',
-            timestamp: now,
-            queueForCloud: false,
-          });
-          mirroredCount += 1;
-        }
+        collectionsProcessed += 1;
+        const r = storage.mirrorCollection(
+          col,
+          items,
+          now,
+          'firebase_live_mirror',
+          !partialSet.has(col),
+        );
+        upsertedTotal += r.upserted;
+        deletedTotal += r.deleted;
+        unchangedTotal += r.unchanged;
       }
-      if (mirroredCount > 0) {
+      if (collectionsProcessed > 0) {
         storage.setMeta('last_cloud_sync_at', String(now));
         storage.setMeta('last_sync_error', '');
-        broadcastLanEvent({ type: 'mirror_complete', mirroredCount, syncedAt: now });
       }
-      return sendJson(res, 200, { ok: true, mirroredCount, stats: storage.getStats() });
+      if (upsertedTotal > 0 || deletedTotal > 0) {
+        broadcastLanEvent({
+          type: 'mirror_complete',
+          mirroredCount: upsertedTotal,
+          deletedCount: deletedTotal,
+          syncedAt: now,
+        });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        mirroredCount: upsertedTotal + unchangedTotal,
+        upserted: upsertedTotal,
+        deleted: deletedTotal,
+        unchanged: unchangedTotal,
+        stats: storage.getStats(),
+      });
     }
 
     // 5. Real-time LAN SSE stream (instant multi-device updates inside the shop even offline!)
@@ -651,18 +689,44 @@ const server = http.createServer(async (req, res) => {
       filePath = path.join(DIST_DIR, 'index.html');
     }
     const ext = path.extname(filePath).toLowerCase();
+    const stat = fs.statSync(filePath);
+    const cacheKey = `${filePath}:${stat.mtimeMs}`;
+    let entry = staticAssetCache.get(cacheKey);
+    if (!entry) {
+      // Prevent unbounded memory growth across rebuilds
+      if (staticAssetCache.size > 120) staticAssetCache.clear();
+      const raw = fs.readFileSync(filePath);
+      const gz =
+        COMPRESSIBLE_EXTS.has(ext) && raw.length > 1024 ? zlib.gzipSync(raw, { level: 6 }) : null;
+      entry = { raw, gz };
+      staticAssetCache.set(cacheKey, entry);
+    }
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    const cacheControl = ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable';
+    if (entry.gz && acceptEnc.includes('gzip')) {
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Content-Encoding': 'gzip',
+        'Content-Length': entry.gz.length,
+        'Cache-Control': cacheControl,
+        Vary: 'Accept-Encoding',
+      });
+      res.end(entry.gz);
+      return;
+    }
     res.writeHead(200, {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+      'Content-Length': entry.raw.length,
+      'Cache-Control': cacheControl,
     });
-    fs.createReadStream(filePath).pipe(res);
+    res.end(entry.raw);
   } catch (err) {
     console.error('[MTC Local Server Error]', err);
     sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Server error' });
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+server.listen(PORT, () => {
   const lanUrls = getLanUrls(PORT);
   console.log('');
   console.log('===============================================================');

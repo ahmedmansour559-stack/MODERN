@@ -91,6 +91,8 @@ const CLEARABLE_TARGETS: { key: string; label: string; defaultChecked: boolean }
   { key: 'maintenance', label: 'جميع كروت الصيانة', defaultChecked: true },
   { key: 'orders', label: 'جميع طلبات المتجر', defaultChecked: true },
   { key: 'customer_receipts', label: 'سندات قبض العملاء (اختياري)', defaultChecked: false },
+  { key: 'expenses', label: 'سندات الصرف والمصروفات (اختياري)', defaultChecked: false },
+  { key: 'purchases', label: 'فواتير المشتريات (اختياري)', defaultChecked: false },
   { key: 'quotations', label: 'عروض الأسعار (اختياري)', defaultChecked: false },
 ];
 
@@ -148,25 +150,51 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
     setSyncingLocal(true);
     try {
       const target = localServerUrl.trim().replace(/\/+$/, '');
-      let mirrored = 0;
-      // 1) Instantly mirror all currently loaded online collections into local SQLite
-      if (target && Object.keys(collectionsData).length > 0) {
+      let mirroredUpserted = 0;
+      let mirroredDeleted = 0;
+      let mirrorDone = false;
+      // 1) Instantly mirror ALL currently loaded online collections (including emptied [] collections so deletions sync!)
+      if (target && Object.keys(collectionsData).length > 0 && navigator.onLine) {
         try {
           const serialized: Record<string, unknown[]> = {};
+          const partialCollections: string[] = [];
+          const queryLimits: Record<string, number> = {
+            invoices: 300,
+            quotations: 120,
+            maintenance: 100,
+            orders: 100,
+            customers_ledger: 1500,
+            suppliers: 1000,
+            purchases: 200,
+            expenses: 250,
+            customer_receipts: 250,
+            returns_ledger: 120,
+            treasury_transfers: 80,
+            shortages: 200,
+            feedback: 80,
+          };
           for (const [k, arr] of Object.entries(collectionsData)) {
-            if (Array.isArray(arr) && arr.length > 0) {
-              serialized[k] = arr.map((item) => serializeValue(item));
+            if (!Array.isArray(arr)) continue;
+            serialized[k] = arr.map((item) => serializeValue(item));
+            if (queryLimits[k] && arr.length >= queryLimits[k]) {
+              partialCollections.push(k);
             }
           }
           if (Object.keys(serialized).length > 0) {
             const mResp = await fetch(`${target}/api/local/mirror-from-app`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ collections: serialized }),
+              body: JSON.stringify({ collections: serialized, partialCollections }),
             });
             if (mResp.ok) {
-              const mJson = (await mResp.json()) as { mirroredCount?: number };
-              mirrored = mJson.mirroredCount || 0;
+              const mJson = (await mResp.json()) as {
+                upserted?: number;
+                deleted?: number;
+                mirroredCount?: number;
+              };
+              mirroredUpserted = mJson.upserted || 0;
+              mirroredDeleted = mJson.deleted || 0;
+              mirrorDone = true;
             }
           }
         } catch {
@@ -174,12 +202,18 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
         }
       }
 
-      // 2) Run cloud delta sync (pushes any local outbox changes + pulls cloud updates)
+      // 2) Run cloud delta sync (pushes any local outbox changes + pulls cloud updates & deletions)
       const res = await triggerLocalDeltaSync(localServerUrl);
-      if (res.ok || mirrored > 0) {
-        const totalSynced = Math.max(mirrored, (res.pulled || 0) + (res.pushed || 0));
+      if (res.ok || mirrorDone) {
+        const totalUpdated = mirroredUpserted + (res.pulled || 0) + (res.pushed || 0);
+        const totalDeleted = mirroredDeleted + (res.deleted || 0);
+        const summaryParts: string[] = [];
+        if (totalUpdated > 0) summaryParts.push(`تحديث ${totalUpdated} سجل`);
+        if (totalDeleted > 0) summaryParts.push(`حذف/تصفير ${totalDeleted} سجل`);
         onToast(
-          `تمت المزامنة بنجاح — تم حفظ ومزامنة ${totalSynced} سجل داخل قاعدة البيانات المحلية!`,
+          summaryParts.length > 0
+            ? `تمت المزامنة بنجاح — ${summaryParts.join(' و')} في قاعدة البيانات المحلية!`
+            : 'قاعدة البيانات المحلية متطابقة بالكامل مع السحابة الآن!',
           'success',
         );
       } else if (res.reason === 'no_internet') {
@@ -635,7 +669,7 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
                 السيرفر المحلي للمحل + المزامنة التلقائية للجديد فقط (LAN Offline + Delta Sync)
               </h4>
               <p className="text-xs text-indigo-800/90 mt-0.5 leading-relaxed">
-                يعمل تلقائياً في الخلفية كل 30 ثانية عند توفر الإنترنت (وبالضغط على زر المزامنة عند الرغبة). شغّل <code className="font-mono bg-white px-1.5 py-0.5 rounded">local-server\start-local-server.bat</code> على كمبيوتر المحل، أو <code className="font-mono bg-white px-1.5 py-0.5 rounded">install-autostart.bat</code> للتشغيل التلقائي مع ويندوز.
+                يعمل تلقائياً وفورياً مع التغييرات والحذف عند توفر الإنترنت (وبالضغط على زر المزامنة عند الرغبة). شغّل <code className="font-mono bg-white px-1.5 py-0.5 rounded">local-server\start-local-server.bat</code> على كمبيوتر المحل، أو <code className="font-mono bg-white px-1.5 py-0.5 rounded">install-autostart.bat</code> للتشغيل التلقائي مع ويندوز.
               </p>
             </div>
           </div>

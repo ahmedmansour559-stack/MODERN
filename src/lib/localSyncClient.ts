@@ -76,6 +76,8 @@ async function getFreshFirebaseToken(): Promise<string> {
   }
 }
 
+let lastTokenPushAt = 0;
+
 export async function fetchLocalServerHealth(baseUrl?: string): Promise<LocalServerHealth | null> {
   const target = (baseUrl ?? getConfiguredLocalServerUrl()).replace(/\/+$/, '');
   if (!target) return null;
@@ -84,14 +86,17 @@ export async function fetchLocalServerHealth(baseUrl?: string): Promise<LocalSer
     if (!resp.ok) return null;
     const json = (await resp.json()) as LocalServerHealth;
     if (!json.localServer) return null;
-    // Automatically refresh auth token on local server when owner/staff is logged in
-    const token = await getFreshFirebaseToken();
-    if (token) {
-      void fetch(`${target}/api/local/auth-token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
-      }).catch(() => {});
+    // Automatically refresh auth token on local server when owner/staff is logged in (throttled to 5 min)
+    if (!json.hasCloudAuthToken || Date.now() - lastTokenPushAt > 5 * 60 * 1000) {
+      const token = await getFreshFirebaseToken();
+      if (token) {
+        lastTokenPushAt = Date.now();
+        void fetch(`${target}/api/local/auth-token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        }).catch(() => {});
+      }
     }
     return json;
   } catch {
@@ -101,7 +106,15 @@ export async function fetchLocalServerHealth(baseUrl?: string): Promise<LocalSer
 
 export async function triggerLocalDeltaSync(
   baseUrl?: string,
-): Promise<{ ok: boolean; pushed?: number; pulled?: number; conflicts?: number; reason?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  pushed?: number;
+  pulled?: number;
+  deleted?: number;
+  conflicts?: number;
+  reason?: string;
+  error?: string;
+}> {
   const target = (baseUrl ?? getConfiguredLocalServerUrl()).replace(/\/+$/, '');
   if (!target) return { ok: false, reason: 'no_local_server' };
   try {
@@ -118,6 +131,7 @@ export async function triggerLocalDeltaSync(
       ok: boolean;
       pushed?: number;
       pulled?: number;
+      deleted?: number;
       conflicts?: number;
       reason?: string;
       error?: string;

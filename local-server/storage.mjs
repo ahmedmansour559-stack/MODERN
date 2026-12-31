@@ -34,6 +34,9 @@ function createSqliteEngine(DatabaseSync, dataDir, backupsDir) {
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
+    PRAGMA temp_store = MEMORY;
+    PRAGMA cache_size = -16000;
+    PRAGMA busy_timeout = 5000;
 
     CREATE TABLE IF NOT EXISTS documents (
       collection TEXT NOT NULL,
@@ -91,6 +94,13 @@ function createSqliteEngine(DatabaseSync, dataDir, backupsDir) {
     );
   `);
 
+  // Compact any bloated WAL file on startup so reads stay fast
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // ignore if busy
+  }
+
   const getMetaStmt = db.prepare('SELECT value FROM meta WHERE key = ?');
   const setMetaStmt = db.prepare(
     'INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
@@ -107,6 +117,28 @@ function createSqliteEngine(DatabaseSync, dataDir, backupsDir) {
   }
 
   const getDocStmt = db.prepare('SELECT * FROM documents WHERE collection = ? AND id = ?');
+  const listColStmt = db.prepare(
+    'SELECT id, data_json, version, updated_at FROM documents WHERE collection = ? AND deleted = 0 ORDER BY updated_at DESC',
+  );
+  const listColRawStmt = db.prepare(
+    'SELECT id, data_json, version, deleted FROM documents WHERE collection = ?',
+  );
+  const pendingOutboxIdsStmt = db.prepare(
+    "SELECT DISTINCT doc_id FROM sync_outbox WHERE collection = ? AND synced_at IS NULL AND op_type = 'upsert'",
+  );
+  const markDeletedStmt = db.prepare(
+    'UPDATE documents SET deleted = 1, updated_at = ?, updated_by = ? WHERE collection = ? AND id = ? AND deleted = 0',
+  );
+  const mirrorUpsertStmt = db.prepare(`
+    INSERT INTO documents(collection, id, data_json, version, updated_at, updated_by, field_timestamps_json, deleted)
+    VALUES(?, ?, ?, ?, ?, ?, '{}', 0)
+    ON CONFLICT(collection, id) DO UPDATE SET
+      data_json = excluded.data_json,
+      version = documents.version + 1,
+      updated_at = excluded.updated_at,
+      updated_by = excluded.updated_by,
+      deleted = 0
+  `);
   const upsertDocStmt = db.prepare(`
     INSERT INTO documents(collection, id, data_json, version, updated_at, updated_by, field_timestamps_json, deleted)
     VALUES(?, ?, ?, ?, ?, ?, ?, ?)
@@ -141,22 +173,138 @@ function createSqliteEngine(DatabaseSync, dataDir, backupsDir) {
         }
       : null;
 
+  let txDepth = 0;
+  const runInTransaction = (fn) => {
+    if (txDepth > 0) return fn();
+    txDepth += 1;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const res = fn();
+      db.exec('COMMIT');
+      return res;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    } finally {
+      txDepth -= 1;
+    }
+  };
+
   return {
     engineName: 'SQLite (Built-in WAL)',
     dbPath,
     getMeta,
     setMeta,
+    runInTransaction,
 
     listCollection(collection) {
-      const rows = db
-        .prepare('SELECT * FROM documents WHERE collection = ? AND deleted = 0 ORDER BY updated_at DESC')
-        .all(collection);
+      const rows = listColStmt.all(collection);
       return rows.map((r) => ({
         id: r.id,
         ...JSON.parse(r.data_json),
         _version: Number(r.version),
         _updatedAt: Number(r.updated_at),
       }));
+    },
+
+    /**
+     * Fast single-transaction mirror of an authoritative cloud collection snapshot.
+     * - Skips unchanged documents completely (zero disk write).
+     * - Soft-deletes local documents that were deleted/cleared online (preserving any unsynced local offline creates).
+     */
+    mirrorCollection(
+      collection,
+      items,
+      timestamp = Date.now(),
+      actor = 'firebase_live_mirror',
+      pruneMissing = true,
+    ) {
+      return runInTransaction(() => {
+        const existingRows = listColRawStmt.all(collection);
+        const existingMap = new Map();
+        for (const r of existingRows) {
+          existingMap.set(r.id, r);
+        }
+
+        const pendingLocalIds = new Set(
+          pendingOutboxIdsStmt.all(collection).map((r) => String(r.doc_id)),
+        );
+
+        const incomingIds = new Set();
+        let upserted = 0;
+        let unchanged = 0;
+        let deleted = 0;
+
+        for (const rawItem of items) {
+          if (!rawItem || typeof rawItem !== 'object') continue;
+          const id = String(rawItem.id || '').trim();
+          if (!id) continue;
+          incomingIds.add(id);
+
+          // Do not overwrite an unsynced offline edit with stale mirror data
+          if (pendingLocalIds.has(id)) {
+            unchanged += 1;
+            continue;
+          }
+
+          const { id: _ignoreId, _version: _v, _updatedAt: _u, ...rest } = rawItem;
+          const nextJson = JSON.stringify(rest);
+          const prev = existingMap.get(id);
+
+          if (prev && Number(prev.deleted) === 0 && prev.data_json === nextJson) {
+            unchanged += 1;
+            continue;
+          }
+
+          mirrorUpsertStmt.run(
+            collection,
+            id,
+            nextJson,
+            prev ? Number(prev.version) + 1 : 1,
+            timestamp,
+            actor,
+          );
+          upserted += 1;
+        }
+
+        // Prune any local record that no longer exists in the authoritative cloud collection
+        if (pruneMissing) {
+          for (const [id, prev] of existingMap.entries()) {
+            if (Number(prev.deleted) !== 0) continue;
+            if (incomingIds.has(id)) continue;
+            if (pendingLocalIds.has(id)) continue;
+            markDeletedStmt.run(timestamp, actor, collection, id);
+            deleted += 1;
+          }
+        }
+
+        return { upserted, deleted, unchanged };
+      });
+    },
+
+    /**
+     * Prune local documents in a collection that are missing from a complete Cloud Firestore scan.
+     */
+    pruneMissingFromCloud(collection, liveIdsSet, timestamp = Date.now(), actor = 'firebase_cloud_prune') {
+      return runInTransaction(() => {
+        const existingRows = listColRawStmt.all(collection);
+        const pendingLocalIds = new Set(
+          pendingOutboxIdsStmt.all(collection).map((r) => String(r.doc_id)),
+        );
+        let deleted = 0;
+        for (const r of existingRows) {
+          if (Number(r.deleted) !== 0) continue;
+          if (liveIdsSet.has(r.id)) continue;
+          if (pendingLocalIds.has(r.id)) continue;
+          markDeletedStmt.run(timestamp, actor, collection, r.id);
+          deleted += 1;
+        }
+        return deleted;
+      });
     },
 
     getDocument(collection, id) {
@@ -407,6 +555,87 @@ function createJsonWalEngine(dataDir, backupsDir) {
     dbPath,
     getMeta,
     setMeta,
+
+    runInTransaction(fn) {
+      return fn();
+    },
+
+    mirrorCollection(
+      collection,
+      items,
+      timestamp = Date.now(),
+      actor = 'firebase_live_mirror',
+      pruneMissing = true,
+    ) {
+      const pendingLocalIds = new Set(
+        state.outbox
+          .filter((o) => !o.syncedAt && o.collection === collection && o.opType === 'upsert')
+          .map((o) => String(o.docId)),
+      );
+      const incomingIds = new Set();
+      let upserted = 0;
+      let unchanged = 0;
+      let deleted = 0;
+
+      for (const rawItem of items) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const id = String(rawItem.id || '').trim();
+        if (!id) continue;
+        incomingIds.add(id);
+        if (pendingLocalIds.has(id)) {
+          unchanged += 1;
+          continue;
+        }
+        const { id: _ignoreId, _version: _v, _updatedAt: _u, ...rest } = rawItem;
+        const key = `${collection}::${id}`;
+        const prev = state.documents[key];
+        const nextJson = JSON.stringify(rest);
+        if (prev && !prev.deleted && JSON.stringify(prev.data) === nextJson) {
+          unchanged += 1;
+          continue;
+        }
+        state.documents[key] = {
+          collection,
+          id,
+          data: rest,
+          version: prev ? prev.version + 1 : 1,
+          updatedAt: timestamp,
+          updatedBy: actor,
+          fieldTimestamps: {},
+          deleted: false,
+        };
+        upserted += 1;
+      }
+
+      if (pruneMissing) {
+        for (const [key, docObj] of Object.entries(state.documents)) {
+          if (docObj.collection !== collection || docObj.deleted) continue;
+          if (incomingIds.has(docObj.id) || pendingLocalIds.has(docObj.id)) continue;
+          state.documents[key] = { ...docObj, deleted: true, updatedAt: timestamp, updatedBy: actor };
+          deleted += 1;
+        }
+      }
+
+      if (upserted > 0 || deleted > 0) persist();
+      return { upserted, deleted, unchanged };
+    },
+
+    pruneMissingFromCloud(collection, liveIdsSet, timestamp = Date.now(), actor = 'firebase_cloud_prune') {
+      const pendingLocalIds = new Set(
+        state.outbox
+          .filter((o) => !o.syncedAt && o.collection === collection && o.opType === 'upsert')
+          .map((o) => String(o.docId)),
+      );
+      let deleted = 0;
+      for (const [key, docObj] of Object.entries(state.documents)) {
+        if (docObj.collection !== collection || docObj.deleted) continue;
+        if (liveIdsSet.has(docObj.id) || pendingLocalIds.has(docObj.id)) continue;
+        state.documents[key] = { ...docObj, deleted: true, updatedAt: timestamp, updatedBy: actor };
+        deleted += 1;
+      }
+      if (deleted > 0) persist();
+      return deleted;
+    },
 
     listCollection(collection) {
       return Object.values(state.documents)

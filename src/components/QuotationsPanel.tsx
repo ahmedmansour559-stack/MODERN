@@ -468,6 +468,27 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     [quickQty, vatEnabled, vatPercent],
   );
 
+  const handlePickQuickProduct = useCallback((prod: Product) => {
+    setQuickSelectedProduct(prod);
+    setQuickQuery(prod.name);
+    setQuickQty('1');
+    setQuickPrice(String(Number(prod.price) || 0));
+    setQuickDropdownOpen(false);
+    requestAnimationFrame(() => {
+      quickQtyRef.current?.focus();
+      quickQtyRef.current?.select();
+    });
+  }, []);
+
+  const handleCloseQuotationDraft = useCallback(() => {
+    if (rows.length > 0 && !activeQuoteId) {
+      const ok = window.confirm('هل تريد إغلاق عرض السعر الحالي وتجاهل الأصناف غير المحفوظة؟');
+      if (!ok) return;
+    }
+    handleNewQuotation();
+    setViewMode('list');
+  }, [rows.length, activeQuoteId, handleNewQuotation]);
+
   const handleCommitQuickAdd = useCallback(() => {
     const qtyVal = Math.max(0.1, Number(quickQty) || 1);
     const prod =
@@ -1161,6 +1182,15 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
               >
                 <Search className="h-4 w-4" />
               </button>
+              <button
+                type="button"
+                title="إغلاق والخروج من عرض السعر"
+                onClick={handleCloseQuotationDraft}
+                className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 text-[11px] font-extrabold text-rose-700 hover:bg-rose-100"
+              >
+                <X className="h-3.5 w-3.5" />
+                إغلاق
+              </button>
             </div>
           </div>
 
@@ -1197,6 +1227,15 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                 >
                   <Printer className="h-3.5 w-3.5 text-sky-700" />
                   معاينة وطباعة
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCloseQuotationDraft}
+                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1 text-[11.5px] font-extrabold text-rose-700 hover:bg-rose-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  إغلاق / خروج
                 </button>
 
                 {activeQuoteId && (
@@ -1345,7 +1384,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                             } else if (e.key === 'Enter') {
                               e.preventDefault();
                               if (quickDropdownOpen && filteredQuickProducts[quickHighlightIdx]) {
-                                addProductRowDirectly(filteredQuickProducts[quickHighlightIdx]);
+                                handlePickQuickProduct(filteredQuickProducts[quickHighlightIdx]);
                               } else {
                                 handleCommitQuickAdd();
                               }
@@ -1381,7 +1420,8 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            handleCommitQuickAdd();
+                            quickPriceRef.current?.focus();
+                            quickPriceRef.current?.select();
                           }
                         }}
                         className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2 text-center text-sm font-bold tabular-nums focus:border-sky-600 focus:outline-none"
@@ -1400,7 +1440,8 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            handleCommitQuickAdd();
+                            quickPriceRef.current?.focus();
+                            quickPriceRef.current?.select();
                           }
                         }}
                         placeholder="0.000"
@@ -1575,7 +1616,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                     mode="sales"
                     canViewCost={canViewCost}
                     onHighlight={setQuickHighlightIdx}
-                    onSelect={(prod) => addProductRowDirectly(prod)}
+                    onSelect={(prod) => handlePickQuickProduct(prod)}
                   />
                 )}
               </section>

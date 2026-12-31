@@ -159,6 +159,57 @@ function isInternalStaffEmail(email?: string | null): boolean {
 const SESSION_LAST_VIEW_KEY = 'mtc_last_view_v1';
 const SESSION_DASHBOARD_UID_KEY = 'mtc_dashboard_uid_v1';
 const SESSION_CACHED_PROFILE_KEY = 'mtc_cached_profile_v1';
+const LOCAL_OFFLINE_SESSION_KEY = 'mtc_local_offline_session_v2';
+
+interface LocalOfflineSession {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  emailVerified: true;
+  isOwner?: boolean;
+  permissions?: UserPermissions | null;
+  granularPermissions?: Record<string, boolean> | null;
+}
+
+function isLocalLanOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  const h = window.location.hostname;
+  return (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h.endsWith('.local') ||
+    /^192\.168\./.test(h) ||
+    /^10\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+  );
+}
+
+const LOCAL_UNLOCKED_SESSION_KEY = 'mtc_local_unlocked_session_v1';
+
+function readLocalOfflineSession(): LocalOfflineSession | null {
+  if (!isLocalLanOrigin()) return null;
+  try {
+    // Clean up any legacy persistent passwordless local sessions
+    localStorage.removeItem('mtc_local_offline_session_v1');
+    localStorage.removeItem('mtc_local_offline_session_v2');
+    const raw = sessionStorage.getItem(LOCAL_OFFLINE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LocalOfflineSession;
+    return parsed?.uid ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isLocalSessionUnlocked(): boolean {
+  if (!isLocalLanOrigin()) return true;
+  try {
+    return sessionStorage.getItem(LOCAL_UNLOCKED_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 interface CachedSessionProfile {
   uid: string;
@@ -214,6 +265,10 @@ export default function App() {
   const [ownerDevicePinned, setOwnerDevicePinned] = useState<boolean>(() => isOwnerDevicePinned());
   const [view, setView] = useState<AppView>(() => {
     try {
+      // On Local LAN version, require password unlock per fresh window session (never bypass silently!)
+      if (isLocalLanOrigin() && !isLocalSessionUnlocked()) {
+        return 'home';
+      }
       if (isOwnerDevicePinned()) return 'admin';
       const saved = localStorage.getItem(SESSION_LAST_VIEW_KEY) as AppView | null;
       if (saved === 'home' || saved === 'store' || saved === 'maintenance' || saved === 'tracking' || saved === 'admin') {
@@ -225,11 +280,15 @@ export default function App() {
     return 'home';
   });
   const [user, setUser] = useState<User | null>(null);
+  const [localOfflineSession, setLocalOfflineSession] = useState<LocalOfflineSession | null>(() =>
+    readLocalOfflineSession(),
+  );
   const [authReady, setAuthReady] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalPurpose, setAuthModalPurpose] = useState<AuthPortalPurpose>('customer');
   const [dashboardUnlocked, setDashboardUnlocked] = useState<boolean>(() => {
     try {
+      if (isLocalLanOrigin()) return isLocalSessionUnlocked();
       return isOwnerDevicePinned() || Boolean(localStorage.getItem(SESSION_DASHBOARD_UID_KEY));
     } catch {
       return false;
@@ -387,6 +446,17 @@ export default function App() {
       unsub = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
       if (!currentUser) {
+        const offlineSaved = readLocalOfflineSession();
+        if (offlineSaved) {
+          setLocalOfflineSession(offlineSaved);
+          setPermissions(ROLE_PRESET_PERMISSIONS.admin);
+          setAccountActive(true);
+          setDashboardUnlocked(true);
+          setProfileSyncedUid(offlineSaved.uid);
+          if (isOwnerDevicePinned()) setView('admin');
+          setAuthReady(true);
+          return;
+        }
         setPermissions(EMPTY_PERMISSIONS);
         setCurrentUserProfile(null);
         setAccountActive(true);
@@ -417,20 +487,22 @@ export default function App() {
         if (cachedSession?.profile) {
           setCurrentUserProfile(cachedSession.profile);
         }
-        // Always keep the verified Owner unlocked on their device, and auto-open Admin if pinned
-        setDashboardUnlocked(true);
-        try {
-          localStorage.setItem(SESSION_DASHBOARD_UID_KEY, currentUser.uid);
-        } catch {
-          // ignore
-        }
-        if (pinnedOwner) {
-          setOwnerDevicePinned(true);
-          setView('admin');
+        // On Local LAN server, require explicit password login once per fresh session instead of silent bypass
+        if (!isLocalLanOrigin() || isLocalSessionUnlocked()) {
+          setDashboardUnlocked(true);
           try {
-            localStorage.setItem(SESSION_LAST_VIEW_KEY, 'admin');
+            localStorage.setItem(SESSION_DASHBOARD_UID_KEY, currentUser.uid);
           } catch {
             // ignore
+          }
+          if (pinnedOwner && !isLocalLanOrigin()) {
+            setOwnerDevicePinned(true);
+            setView('admin');
+            try {
+              localStorage.setItem(SESSION_LAST_VIEW_KEY, 'admin');
+            } catch {
+              // ignore
+            }
           }
         }
         setProfileSyncedUid(currentUser.uid);
@@ -713,8 +785,242 @@ export default function App() {
     };
   }, []);
 
-  const canAccessAdmin = accountActive && hasAnyStaffPermission(permissions);
-  const isOwner = Boolean(user?.emailVerified && isOwnerEmail(user?.email));
+  const effectiveUser: User | null =
+    user ||
+    (localOfflineSession
+      ? ({
+          uid: localOfflineSession.uid,
+          email: localOfflineSession.email,
+          displayName: localOfflineSession.displayName,
+          emailVerified: true,
+        } as User)
+      : null);
+  const isLocalOfflineOwner = Boolean(localOfflineSession && localOfflineSession.isOwner !== false);
+  const canAccessAdmin =
+    isLocalOfflineOwner ||
+    Boolean(localOfflineSession?.permissions && hasAnyStaffPermission(localOfflineSession.permissions)) ||
+    (accountActive && hasAnyStaffPermission(permissions));
+  const isOwner =
+    isLocalOfflineOwner || Boolean(user?.emailVerified && isOwnerEmail(user?.email));
+
+  // Sync verified online staff permissions into local server credentials so offline login matches online permissions
+  useEffect(() => {
+    if (!isLocalLanOrigin() || !user || !currentUserProfile) return;
+    let pendingPass = '';
+    try {
+      pendingPass = sessionStorage.getItem('mtc_pending_local_pass') || '';
+    } catch {
+      pendingPass = '';
+    }
+    if (!pendingPass) return;
+    try {
+      sessionStorage.removeItem('mtc_pending_local_pass');
+    } catch {
+      // ignore
+    }
+    void fetch(`${window.location.origin}/api/local/save-local-credential`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uid: user.uid,
+        email: user.email || currentUserProfile.email,
+        username: currentUserProfile.username || (user.email || '').split('@')[0],
+        displayName: currentUserProfile.displayName || user.displayName || '',
+        role: currentUserProfile.role,
+        permissions: currentUserProfile.permissions,
+        granularPermissions: currentUserProfile.granularPermissions || null,
+        password: pendingPass,
+      }),
+    }).catch(() => {});
+  }, [user, currentUserProfile]);
+
+  // Automatically push fresh Firebase Auth ID token to the Local LAN Server so background Delta Sync runs continuously
+  useEffect(() => {
+    if (!isLocalLanOrigin() || !user) return;
+    let active = true;
+    const pushToken = async () => {
+      try {
+        const token = await user.getIdToken();
+        if (!active || !token) return;
+        await fetch(`${window.location.origin}/api/local/auth-token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        });
+      } catch {
+        // ignore if offline
+      }
+    };
+    void pushToken();
+    const timer = window.setInterval(() => void pushToken(), 40 * 60 * 1000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [user]);
+
+  // Automatically mirror live online Firebase collections into Local SQLite whenever on the shop Local Server
+  useEffect(() => {
+    if (!isLocalLanOrigin() || !user || !canAccessAdmin) return;
+    const totalLoaded =
+      remoteProducts.length +
+      invoices.length +
+      quotations.length +
+      tickets.length +
+      customersLedger.length +
+      suppliers.length +
+      purchases.length +
+      expenses.length +
+      receipts.length;
+    if (totalLoaded === 0) return;
+
+    const timer = window.setTimeout(() => {
+      const cleanVal = (v: unknown): unknown => {
+        if (v === null || v === undefined) return v;
+        if (typeof v === 'object') {
+          const obj = v as Record<string, unknown>;
+          if (typeof obj.toDate === 'function') {
+            return (obj.toDate as () => Date)().toISOString();
+          }
+          if (Array.isArray(v)) return v.map(cleanVal);
+          const out: Record<string, unknown> = {};
+          for (const [k, val] of Object.entries(obj)) {
+            if (val !== undefined) out[k] = cleanVal(val);
+          }
+          return out;
+        }
+        return v;
+      };
+      const payload = {
+        collections: {
+          products: cleanVal(remoteProducts),
+          store_categories: cleanVal(storeCategories),
+          invoices: cleanVal(invoices),
+          quotations: cleanVal(quotations),
+          maintenance: cleanVal(tickets),
+          orders: cleanVal(orders),
+          customers_ledger: cleanVal(customersLedger),
+          suppliers: cleanVal(suppliers),
+          purchases: cleanVal(purchases),
+          expenses: cleanVal(expenses),
+          customer_receipts: cleanVal(receipts),
+          returns_ledger: cleanVal(returnsLedger),
+          treasury_transfers: cleanVal(transfers),
+          technicians: cleanVal(technicians),
+          shortages: cleanVal(shortages),
+          feedback: cleanVal(feedbackList),
+        },
+      };
+      void fetch(`${window.location.origin}/api/local/mirror-from-app`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }, 1800);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    user,
+    canAccessAdmin,
+    remoteProducts,
+    storeCategories,
+    invoices,
+    quotations,
+    tickets,
+    orders,
+    customersLedger,
+    suppliers,
+    purchases,
+    expenses,
+    receipts,
+    returnsLedger,
+    transfers,
+    technicians,
+    shortages,
+    feedbackList,
+  ]);
+
+  // When running on the Local LAN Server without internet, bootstrap locally stored SQLite records
+  useEffect(() => {
+    if (!localOfflineSession || !isLocalLanOrigin()) return;
+    let active = true;
+    fetch(`${window.location.origin}/api/local/bootstrap`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { ok?: boolean; collections?: Record<string, unknown[]> } | null) => {
+        if (!active || !json?.ok || !json.collections) return;
+        const c = json.collections;
+        if (Array.isArray(c.products) && c.products.length > 0) setRemoteProducts(c.products as Product[]);
+        if (Array.isArray(c.store_categories) && c.store_categories.length > 0) setStoreCategories(c.store_categories as StoreCategory[]);
+        if (Array.isArray(c.invoices) && c.invoices.length > 0) setInvoices(c.invoices as Invoice[]);
+        if (Array.isArray(c.quotations) && c.quotations.length > 0) setQuotations(c.quotations as Quotation[]);
+        if (Array.isArray(c.maintenance) && c.maintenance.length > 0) setTickets(c.maintenance as MaintenanceTicket[]);
+        if (Array.isArray(c.orders) && c.orders.length > 0) setOrders(c.orders as OrderRecord[]);
+        if (Array.isArray(c.customers_ledger) && c.customers_ledger.length > 0) setCustomersLedger(c.customers_ledger as CustomerLedger[]);
+        if (Array.isArray(c.suppliers) && c.suppliers.length > 0) setSuppliers(c.suppliers as Supplier[]);
+        if (Array.isArray(c.purchases) && c.purchases.length > 0) setPurchases(c.purchases as PurchaseRecord[]);
+        if (Array.isArray(c.expenses) && c.expenses.length > 0) setExpenses(c.expenses as ExpenseRecord[]);
+        if (Array.isArray(c.customer_receipts) && c.customer_receipts.length > 0) setReceipts(c.customer_receipts as CustomerReceiptRecord[]);
+        if (Array.isArray(c.technicians) && c.technicians.length > 0) setTechnicians(c.technicians as Technician[]);
+        if (Array.isArray(c.shortages) && c.shortages.length > 0) setShortages(c.shortages as ShortageItem[]);
+      })
+      .catch(() => {
+        // ignore if server unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, [localOfflineSession]);
+
+  const handleOfflineLocalLogin = async (
+    email: string,
+    password: string,
+    portal: 'owner' | 'staff' = 'owner',
+  ): Promise<{ ok: boolean; message?: string }> => {
+    if (!isLocalLanOrigin()) return { ok: false, message: 'متاح فقط على السيرفر المحلي.' };
+    try {
+      const resp = await fetch(`${window.location.origin}/api/local/offline-login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, portal }),
+      });
+      const json = (await resp.json()) as {
+        ok?: boolean;
+        message?: string;
+        localSession?: LocalOfflineSession;
+      };
+      if (!resp.ok || !json.ok || !json.localSession) {
+        return { ok: false, message: json.message || 'اسم المستخدم أو كلمة المرور غير صحيحة.' };
+      }
+      const sess = json.localSession;
+      setLocalOfflineSession(sess);
+      const isOffOwner = sess.isOwner !== false;
+      const resolvedPerms = isOffOwner
+        ? ROLE_PRESET_PERMISSIONS.admin
+        : { ...EMPTY_PERMISSIONS, ...(sess.permissions || {}) };
+      try {
+        sessionStorage.setItem(LOCAL_OFFLINE_SESSION_KEY, JSON.stringify(sess));
+        sessionStorage.setItem(LOCAL_UNLOCKED_SESSION_KEY, '1');
+        localStorage.setItem(SESSION_LAST_VIEW_KEY, 'admin');
+      } catch {
+        // ignore
+      }
+      if (isOffOwner) setOwnerDevicePinned(true);
+      setPermissions(resolvedPerms);
+      setAccountActive(true);
+      setDashboardUnlocked(true);
+      setProfileSyncedUid(sess.uid);
+      setView('admin');
+      showToast(
+        isOffOwner
+          ? 'تم الدخول بنجاح إلى لوحة المالك بالوضع المحلي (محمي بكلمة المرور)'
+          : `مرحباً ${sess.displayName} — تم الدخول المحلي بنفس صلاحياتك`,
+        'success',
+      );
+      return { ok: true };
+    } catch {
+      return { ok: false, message: 'تعذّر الاتصال بالسيرفر المحلي.' };
+    }
+  };
 
   // Real-time /users/{uid} listener so any permission/role/active change by Admin takes effect immediately
   useEffect(() => {
@@ -762,7 +1068,7 @@ export default function App() {
   useEffect(() => {
     if (!authReady || pendingDashboardAuth) return;
     if (view !== 'admin') return;
-    if (!user) {
+    if (!effectiveUser) {
       setView('home');
       return;
     }
@@ -772,13 +1078,13 @@ export default function App() {
     }
     if (
       !canAccessAdmin &&
-      profileSyncedUid === user.uid &&
-      !isOwnerEmail(user.email)
+      profileSyncedUid === effectiveUser.uid &&
+      !isOwnerEmail(effectiveUser.email)
     ) {
       setDashboardUnlocked(false);
       setView('home');
     }
-  }, [authReady, pendingDashboardAuth, view, user, canAccessAdmin, dashboardUnlocked, profileSyncedUid]);
+  }, [authReady, pendingDashboardAuth, view, effectiveUser, canAccessAdmin, dashboardUnlocked, profileSyncedUid]);
 
   // Complete role-gated Dashboard unlock after Firestore profile & permissions finish syncing
   useEffect(() => {
@@ -796,6 +1102,7 @@ export default function App() {
         setDashboardUnlocked(true);
         setView('admin');
         try {
+          if (isLocalLanOrigin()) sessionStorage.setItem(LOCAL_UNLOCKED_SESSION_KEY, '1');
           localStorage.setItem(SESSION_DASHBOARD_UID_KEY, user.uid);
           localStorage.setItem(SESSION_LAST_VIEW_KEY, 'admin');
         } catch {
@@ -1678,7 +1985,7 @@ export default function App() {
 
   const navigate = (next: AppView) => {
     if (next === 'admin') {
-      if (user && canAccessAdmin) {
+      if (effectiveUser && canAccessAdmin && (!isLocalLanOrigin() || isLocalSessionUnlocked())) {
         setDashboardUnlocked(true);
         setView('admin');
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1748,10 +2055,14 @@ export default function App() {
     clearPersistedSessionState();
     try {
       localStorage.removeItem(OWNER_PINNED_DEVICE_KEY);
+      localStorage.removeItem(LOCAL_OFFLINE_SESSION_KEY);
+      sessionStorage.removeItem(LOCAL_OFFLINE_SESSION_KEY);
+      sessionStorage.removeItem(LOCAL_UNLOCKED_SESSION_KEY);
     } catch {
       // ignore
     }
     setOwnerDevicePinned(false);
+    setLocalOfflineSession(null);
     await signOutUser();
     setPermissions(EMPTY_PERMISSIONS);
     setCurrentUserProfile(null);
@@ -3325,6 +3636,45 @@ export default function App() {
     }
   };
 
+  const handleUpdateCustomerLedger = async (
+    id: string,
+    updates: Partial<Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>>,
+  ) => {
+    const cleanTax = typeof updates.taxNumber === 'string' ? updates.taxNumber.trim().slice(0, 40) : undefined;
+    const { taxNumber: _ignoredTax, creditLimit: _ignoredCredit, ...baseUpdates } = updates;
+    const payload: Record<string, unknown> = {
+      ...baseUpdates,
+      ...(cleanTax !== undefined ? { taxNumber: cleanTax } : {}),
+      ...(typeof updates.creditLimit === 'number' ? { creditLimit: updates.creditLimit } : {}),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await updateDoc(doc(db, 'customers_ledger', id), payload);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'permission-denied') {
+        const extraNote = [
+          baseUpdates.notes,
+          cleanTax ? `الرقم الضريبي: ${cleanTax}` : '',
+          typeof updates.creditLimit === 'number' && updates.creditLimit > 0
+            ? `الحد الائتماني: ${updates.creditLimit}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' | ')
+          .slice(0, 300);
+        await updateDoc(doc(db, 'customers_ledger', id), {
+          ...baseUpdates,
+          ...(extraNote ? { notes: extraNote } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        throw err;
+      }
+    }
+    showToast(`تم تحديث بيانات العميل ${updates.name || ''} بنجاح`, 'success');
+  };
+
   const handleDeleteCustomerLedger = async (id: string) => {
     await deleteDoc(doc(db, 'customers_ledger', id));
     showToast('تم حذف سجل العميل', 'info');
@@ -3851,32 +4201,51 @@ export default function App() {
     );
   }
 
+  const isLocalMode = isLocalLanOrigin();
+
   return (
-    <div className="min-h-screen bg-[#f4f8fd] text-slate-900 flex flex-col">
+    <div
+      className={`min-h-screen text-slate-900 flex flex-col ${
+        isLocalMode ? 'bg-[#e8f5ee]' : 'bg-[#f4f8fd]'
+      }`}
+    >
       {/* Top Bar — Slim edge-to-edge in Admin ERP mode to maximize workspace */}
-      <header className="app-global-header no-print sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md pt-safe">
+      <header
+        className={`app-global-header no-print sticky top-0 z-30 border-b backdrop-blur-md pt-safe ${
+          isLocalMode
+            ? 'border-t-[3px] border-t-emerald-600 border-b-emerald-200/90 bg-emerald-50/95'
+            : 'border-b-slate-200/80 bg-white/95'
+        }`}
+      >
         <div
-          className={`mx-auto flex items-center justify-between gap-3 ${
+          className={`mx-auto flex items-center justify-between gap-2 ${
             view === 'admin'
               ? 'h-11 w-full max-w-none px-3'
               : 'h-14 sm:h-16 w-full max-w-[1280px] lg:max-w-[80%] px-4 sm:px-6 xl:px-10'
           }`}
         >
-          <button
-            type="button"
-            onClick={() => {
-              if (view === 'admin') {
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              } else {
-                navigate('home');
-              }
-            }}
-            className={`${
-              view === 'admin' ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
-            } font-bold tracking-tight bg-gradient-to-l from-slate-900 via-sky-900 to-sky-700 bg-clip-text text-transparent whitespace-nowrap shrink-0`}
-          >
-            {t(SHOP_INFO.name, SHOP_INFO.nameEn)}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (view === 'admin') {
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                } else {
+                  navigate('home');
+                }
+              }}
+              className={`${
+                view === 'admin' ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
+              } font-bold tracking-tight bg-gradient-to-l from-slate-900 via-sky-900 to-sky-700 bg-clip-text text-transparent whitespace-nowrap shrink-0`}
+            >
+              {t(SHOP_INFO.name, SHOP_INFO.nameEn)}
+            </button>
+            {isLocalMode && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white whitespace-nowrap">
+                نسخة محلية
+              </span>
+            )}
+          </div>
 
           <nav
             className={`hidden lg:flex items-center font-medium text-slate-600 ${
@@ -3985,32 +4354,78 @@ export default function App() {
               </button>
             )}
 
-            {/* Owner-only 1-Tap Device Pin Pill inside Admin (strictly local to this phone only) */}
-            {view === 'admin' && isOwner && (
-              <button
-                type="button"
-                onClick={handleToggleOwnerDevicePin}
-                title={
-                  ownerDevicePinned
-                    ? t('هذا الهاتف مثبّت للدخول المباشر كمالك (اضغط لإلغاء التثبيت)', 'Device pinned for Owner auto-open')
-                    : t('تثبيت حساب المالك على هذا الهاتف فقط', 'Pin Owner on this device only')
-                }
-                className={`inline-flex h-8 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 ${
-                  ownerDevicePinned
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                    : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                }`}
-              >
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                <span>{ownerDevicePinned ? t('هاتفي مثبّت', 'Pinned') : t('تثبيت هاتفي', 'Pin Phone')}</span>
-              </button>
+            {/* Global Smart Voice Assistant in Top Bar (never overlaps Sync or bottom buttons!) */}
+            {effectiveUser && canAccessAdmin && (
+              <VoiceCommandButton
+                mode="global"
+                compact
+                label="مساعد صوتي"
+                context={{
+                  customers: customersLedger.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
+                  suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, company: s.company })),
+                  technicians: technicians.map((tc) => ({ id: tc.id, name: tc.name })),
+                  products: products.map((p) => ({
+                    id: p.id,
+                    name: p.name,
+                    brand: p.brand,
+                    category: p.category,
+                    specs: p.specs ? p.specs.slice(0, 60) : '',
+                    price: p.price,
+                    stockQty: p.stockQty,
+                  })),
+                }}
+                onResult={(raw) => {
+                  const data = raw as VoiceGlobalResult;
+                  const intent = data.intent || 'navigate';
+                  const fallbackTabByIntent: Record<string, string> = {
+                    ticket: 'tickets',
+                    sales: 'sales',
+                    quotation: 'quotations',
+                    expense: 'payment_voucher',
+                    purchase: 'purchases',
+                    navigate: 'sales',
+                  };
+                  const targetTab = (data.targetTab || fallbackTabByIntent[intent] || 'sales').trim();
+
+                  if (!dashboardUnlocked) setDashboardUnlocked(true);
+                  if (view !== 'admin') setView('admin');
+                  setInitialAdminTab(targetTab);
+
+                  if (intent === 'ticket' && data.ticket) {
+                    dispatchGlobalVoiceCommand('ticket', {
+                      ...data.ticket,
+                      transcript: data.transcript || data.ticket.transcript,
+                    });
+                  } else if (intent === 'sales' && data.sales) {
+                    dispatchGlobalVoiceCommand('sales', {
+                      ...data.sales,
+                      transcript: data.transcript || data.sales.transcript,
+                    });
+                  } else if (intent === 'quotation' && data.quotation) {
+                    dispatchGlobalVoiceCommand('quotation', {
+                      ...data.quotation,
+                      transcript: data.transcript || data.quotation.transcript,
+                    });
+                  } else if (intent === 'expense' && data.expense) {
+                    dispatchGlobalVoiceCommand('expense', {
+                      ...data.expense,
+                      transcript: data.transcript || data.expense.transcript,
+                    });
+                  } else if (intent === 'purchase' && data.purchase) {
+                    dispatchGlobalVoiceCommand('purchase', data.purchase);
+                  } else {
+                    showToast(data.summaryAr || 'تم الانتقال للشاشة المطلوبة بالصوت.', 'info');
+                  }
+                }}
+                onNotify={(msg, tone) => showToast(msg, tone || 'info')}
+              />
             )}
 
             {/* Dashboard Icon / Button — outside Admin opens Dashboard; inside Admin shows explicit Storefront button */}
             <button
               type="button"
               onClick={() => {
-                if (user && canAccessAdmin) {
+                if (effectiveUser && canAccessAdmin && (!isLocalLanOrigin() || isLocalSessionUnlocked())) {
                   navigate(view === 'admin' ? 'home' : 'admin');
                 } else {
                   openOwnerDashboardLogin();
@@ -4715,7 +5130,7 @@ export default function App() {
           </section>
         )}
 
-        {view === 'admin' && dashboardUnlocked && canAccessAdmin && user && (
+        {view === 'admin' && dashboardUnlocked && canAccessAdmin && effectiveUser && (
           <div className="animate-fade-up">
             <Suspense
               fallback={
@@ -4725,7 +5140,7 @@ export default function App() {
               }
             >
               <AdminDashboard
-                user={user}
+                user={effectiveUser}
                 authReady={authReady}
                 permissions={permissions}
                 currentUserProfile={currentUserProfile}
@@ -4780,6 +5195,7 @@ export default function App() {
                 onAddSupplier={handleAddSupplier}
                 onDeleteSupplier={handleDeleteSupplier}
                 onAddCustomerLedger={handleAddCustomerLedger}
+                onUpdateCustomerLedger={handleUpdateCustomerLedger}
                 onBulkImportParties={handleBulkImportParties}
                 onDeleteCustomerLedger={handleDeleteCustomerLedger}
                 onRecordPurchase={handleRecordPurchase}
@@ -4993,6 +5409,7 @@ export default function App() {
       <AuthModal
         open={authModalOpen}
         purpose={authModalPurpose}
+        onOfflineLocalLogin={handleOfflineLocalLogin}
         onClose={() => {
           setAuthModalOpen(false);
         }}
@@ -5065,78 +5482,6 @@ export default function App() {
       />
 
       <OfflineIndicator />
-
-      {/* Global Floating Smart Voice Assistant (Available anywhere for logged-in staff/admin) */}
-      {user && canAccessAdmin && (
-        <VoiceCommandButton
-          mode="global"
-          variant="fab"
-          label="مساعد صوتي"
-          fabOffsetClass={
-            view === 'admin'
-              ? 'bottom-4 left-3 lg:bottom-6 lg:left-6'
-              : 'bottom-20 left-3 lg:bottom-6 lg:left-6'
-          }
-          context={{
-            customers: customersLedger.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
-            suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, company: s.company })),
-            technicians: technicians.map((tc) => ({ id: tc.id, name: tc.name })),
-            products: products.map((p) => ({
-              id: p.id,
-              name: p.name,
-              brand: p.brand,
-              category: p.category,
-              specs: p.specs ? p.specs.slice(0, 60) : '',
-              price: p.price,
-              stockQty: p.stockQty,
-            })),
-          }}
-          onResult={(raw) => {
-            const data = raw as VoiceGlobalResult;
-            const intent = data.intent || 'navigate';
-            const fallbackTabByIntent: Record<string, string> = {
-              ticket: 'tickets',
-              sales: 'sales',
-              quotation: 'quotations',
-              expense: 'payment_voucher',
-              purchase: 'purchases',
-              navigate: 'sales',
-            };
-            const targetTab = (data.targetTab || fallbackTabByIntent[intent] || 'sales').trim();
-
-            if (!dashboardUnlocked) setDashboardUnlocked(true);
-            if (view !== 'admin') setView('admin');
-            setInitialAdminTab(targetTab);
-
-            if (intent === 'ticket' && data.ticket) {
-              dispatchGlobalVoiceCommand('ticket', {
-                ...data.ticket,
-                transcript: data.transcript || data.ticket.transcript,
-              });
-            } else if (intent === 'sales' && data.sales) {
-              dispatchGlobalVoiceCommand('sales', {
-                ...data.sales,
-                transcript: data.transcript || data.sales.transcript,
-              });
-            } else if (intent === 'quotation' && data.quotation) {
-              dispatchGlobalVoiceCommand('quotation', {
-                ...data.quotation,
-                transcript: data.transcript || data.quotation.transcript,
-              });
-            } else if (intent === 'expense' && data.expense) {
-              dispatchGlobalVoiceCommand('expense', {
-                ...data.expense,
-                transcript: data.transcript || data.expense.transcript,
-              });
-            } else if (intent === 'purchase' && data.purchase) {
-              dispatchGlobalVoiceCommand('purchase', data.purchase);
-            } else {
-              showToast(data.summaryAr || 'تم الانتقال للشاشة المطلوبة بالصوت.', 'info');
-            }
-          }}
-          onNotify={(msg, tone) => showToast(msg, tone || 'info')}
-        />
-      )}
 
       {/* Semantic Multi-Color Notifications (Admin vs Customer, Green/Red/Amber/Blue/Indigo/Teal) */}
       {toast && (

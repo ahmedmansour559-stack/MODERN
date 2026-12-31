@@ -14,7 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { doc, setDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, signInWithGoogle } from '../lib/firebase';
 import {
   createLocalServerSnapshot,
   fetchLocalConflicts,
@@ -147,18 +147,82 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
   const handleTriggerDeltaSync = async () => {
     setSyncingLocal(true);
     try {
+      const target = localServerUrl.trim().replace(/\/+$/, '');
+      let mirrored = 0;
+      // 1) Instantly mirror all currently loaded online collections into local SQLite
+      if (target && Object.keys(collectionsData).length > 0) {
+        try {
+          const serialized: Record<string, unknown[]> = {};
+          for (const [k, arr] of Object.entries(collectionsData)) {
+            if (Array.isArray(arr) && arr.length > 0) {
+              serialized[k] = arr.map((item) => serializeValue(item));
+            }
+          }
+          if (Object.keys(serialized).length > 0) {
+            const mResp = await fetch(`${target}/api/local/mirror-from-app`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ collections: serialized }),
+            });
+            if (mResp.ok) {
+              const mJson = (await mResp.json()) as { mirroredCount?: number };
+              mirrored = mJson.mirroredCount || 0;
+            }
+          }
+        } catch {
+          // continue to delta sync
+        }
+      }
+
+      // 2) Run cloud delta sync (pushes any local outbox changes + pulls cloud updates)
       const res = await triggerLocalDeltaSync(localServerUrl);
-      if (res.ok) {
+      if (res.ok || mirrored > 0) {
+        const totalSynced = Math.max(mirrored, (res.pulled || 0) + (res.pushed || 0));
         onToast(
-          `تمت المزامنة الذكية بنجاح — تم رفع ${res.pushed || 0} وسحب ${res.pulled || 0} سجل جديد.`,
+          `تمت المزامنة بنجاح — تم حفظ ومزامنة ${totalSynced} سجل داخل قاعدة البيانات المحلية!`,
           'success',
         );
       } else if (res.reason === 'no_internet') {
         onToast('الإنترنت غير متصل حالياً — السيرفر المحلي يحفظ كل التعديلات وسيزامنها فور عودة النت.', 'warning');
+      } else if (res.reason === 'waiting_for_owner_browser_token') {
+        onToast(
+          'أنت داخل بالوضع المحلي فقط — اضغط «ربط حساب السحابة للمزامنة (Google)» لتفويض السيرفر بالمزامنة مع Firebase.',
+          'warning',
+        );
       } else {
         onToast(res.error || 'تعذّر إتمام المزامنة، تأكد من تشغيل السيرفر المحلي.', 'error');
       }
       await refreshLocalServerStatus(localServerUrl);
+    } finally {
+      setSyncingLocal(false);
+    }
+  };
+
+  const handleLinkCloudForSync = async () => {
+    setSyncingLocal(true);
+    try {
+      const cred = await signInWithGoogle();
+      const token = await cred.user.getIdToken(true);
+      const target = localServerUrl.trim().replace(/\/+$/, '');
+      if (target && token) {
+        await fetch(`${target}/api/local/auth-token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        });
+        const res = await triggerLocalDeltaSync(target);
+        if (res.ok) {
+          onToast(
+            `تم ربط السحابة والمزامنة بنجاح — تم سحب ${res.pulled || 0} سجل ورفع ${res.pushed || 0} سجل إلى قاعدة البيانات المحلية!`,
+            'success',
+          );
+        } else {
+          onToast(res.error || 'تم ربط الحساب — اضغط مزامنة مرة أخرى.', 'info');
+        }
+        await refreshLocalServerStatus(target);
+      }
+    } catch {
+      onToast('تعذّر ربط حساب Google للسحابة — تأكد من اتصال الإنترنت والسماح بالنوافذ المنبثقة.', 'error');
     } finally {
       setSyncingLocal(false);
     }
@@ -631,6 +695,17 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {!localHealth.hasCloudAuthToken && localHealth.online && (
+                <button
+                  type="button"
+                  disabled={syncingLocal}
+                  onClick={handleLinkCloudForSync}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-amber-700 disabled:opacity-50 shadow-xs"
+                >
+                  {syncingLocal ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Cloud className="h-3.5 w-3.5" />}
+                  ربط حساب السحابة للمزامنة (Google)
+                </button>
+              )}
               <button
                 type="button"
                 disabled={syncingLocal}

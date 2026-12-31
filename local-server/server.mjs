@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createLocalStorage } from './storage.mjs';
 import { createCloudSync } from './cloudSync.mjs';
@@ -207,6 +208,182 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // Helper: hash & verify local credentials (Owner + all Staff users) with scrypt + salt
+    const hashLocalPassword = (plain) => {
+      const salt = crypto.randomBytes(16).toString('hex');
+      const derived = crypto.scryptSync(String(plain), salt, 32).toString('hex');
+      return `${salt}:${derived}`;
+    };
+    const verifyLocalPassword = (plain, stored) => {
+      const parts = String(stored || '').split(':');
+      if (parts.length !== 2) return false;
+      const [salt, expectedHex] = parts;
+      const actualBuf = crypto.scryptSync(String(plain), salt, 32);
+      const expectedBuf = Buffer.from(expectedHex, 'hex');
+      return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+    };
+    const readLocalCreds = () => {
+      try {
+        return JSON.parse(storage.getMeta('local_creds_v1', '{}') || '{}');
+      } catch {
+        return {};
+      }
+    };
+    const writeLocalCreds = (creds) => {
+      storage.setMeta('local_creds_v1', JSON.stringify(creds));
+    };
+
+    // 2b. Save/sync Owner or Staff password hash + profile/permissions (called automatically on online login)
+    if (
+      (pathname === '/api/local/save-owner-password' || pathname === '/api/local/save-local-credential') &&
+      req.method === 'POST'
+    ) {
+      const body = await readJsonBody(req);
+      const rawEmail = String(body.email || '').trim().toLowerCase();
+      const rawUsername = String(body.username || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!rawEmail || password.length < 6) {
+        return sendJson(res, 400, { ok: false, message: 'بيانات غير صالحة.' });
+      }
+      const allowedOwners = ['ahmedmansour559@gmail.com', 'ghadmush@gmail.com'];
+      const isOwnerAcc = allowedOwners.includes(rawEmail);
+      const creds = readLocalCreds();
+      creds[rawEmail] = {
+        uid: String(body.uid || (isOwnerAcc ? 'local-owner' : `local-${rawUsername || rawEmail}`)),
+        email: rawEmail,
+        username: rawUsername || rawEmail.split('@')[0],
+        displayName: String(body.displayName || (isOwnerAcc ? 'مالك المركز' : rawUsername || rawEmail)),
+        role: isOwnerAcc ? 'admin' : String(body.role || 'sales'),
+        permissions: body.permissions || null,
+        granularPermissions: body.granularPermissions || null,
+        passHash: hashLocalPassword(password),
+        updatedAt: Date.now(),
+      };
+      writeLocalCreds(creds);
+      if (isOwnerAcc) {
+        storage.setMeta('owner_local_email', rawEmail);
+        storage.setMeta('owner_local_pass_hash', creds[rawEmail].passHash);
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // 2c. Strict Password-Protected Offline Local Login (Owner + all synced Staff users)
+    if (pathname === '/api/local/offline-login' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const rawInput = String(body.email || '').trim().toLowerCase();
+      const portal = String(body.portal || 'owner');
+      const password = String(body.password || '');
+
+      if (!rawInput || password.length < 6) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'يرجى إدخال اسم المستخدم وكلمة المرور (6 أحرف على الأقل).',
+        });
+      }
+
+      const allowedOwners = ['ahmedmansour559@gmail.com', 'ghadmush@gmail.com'];
+      const creds = readLocalCreds();
+
+      // Resolve by email or username
+      const matchedEntry =
+        creds[rawInput] ||
+        Object.values(creds).find(
+          (c) =>
+            c &&
+            (c.email === rawInput ||
+              c.username === rawInput ||
+              `${c.username}@mtc-salalah.com` === rawInput),
+        );
+
+      if (portal === 'owner') {
+        if (!allowedOwners.includes(rawInput)) {
+          return sendJson(res, 403, { ok: false, message: 'هذا الحساب غير مصرح له كمالك.' });
+        }
+        const savedHash = matchedEntry?.passHash || storage.getMeta('owner_local_pass_hash', '');
+        if (!savedHash) {
+          // First-time local offline setup: bind this password strictly so future logins require it
+          const newHash = hashLocalPassword(password);
+          storage.setMeta('owner_local_email', rawInput);
+          storage.setMeta('owner_local_pass_hash', newHash);
+          creds[rawInput] = {
+            uid: 'local-owner',
+            email: rawInput,
+            username: rawInput.split('@')[0],
+            displayName: 'مالك المركز (وضع محلي)',
+            role: 'admin',
+            passHash: newHash,
+            updatedAt: Date.now(),
+          };
+          writeLocalCreds(creds);
+        } else if (!verifyLocalPassword(password, savedHash)) {
+          return sendJson(res, 401, { ok: false, message: 'كلمة مرور المالك غير صحيحة.' });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          localSession: {
+            uid: matchedEntry?.uid || 'local-owner',
+            email: rawInput,
+            displayName: matchedEntry?.displayName || 'مالك المركز (وضع محلي)',
+            role: 'admin',
+            emailVerified: true,
+            isOwner: true,
+          },
+        });
+      }
+
+      // Staff offline login: strictly verified against synced staff credentials + permissions
+      if (!matchedEntry) {
+        return sendJson(res, 401, {
+          ok: false,
+          message:
+            'لم يتم حفظ بيانات هذا الموظف محلياً بعد — سجّل الدخول به مرة واحدة أثناء اتصال الإنترنت لتفعيل دخوله أوفلاين بنفس الصلاحيات.',
+        });
+      }
+      if (!verifyLocalPassword(password, matchedEntry.passHash)) {
+        return sendJson(res, 401, { ok: false, message: 'كلمة مرور المستخدم غير صحيحة.' });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        localSession: {
+          uid: matchedEntry.uid,
+          email: matchedEntry.email,
+          displayName: matchedEntry.displayName,
+          role: matchedEntry.role || 'sales',
+          emailVerified: true,
+          isOwner: false,
+          permissions: matchedEntry.permissions || null,
+          granularPermissions: matchedEntry.granularPermissions || null,
+        },
+      });
+    }
+
+    // 2c. Fast Bootstrap of all locally stored collections in 1 request
+    if (pathname === '/api/local/bootstrap' && req.method === 'GET') {
+      const cols = [
+        'products',
+        'store_categories',
+        'invoices',
+        'quotations',
+        'maintenance',
+        'orders',
+        'customers_ledger',
+        'suppliers',
+        'purchases',
+        'expenses',
+        'customer_receipts',
+        'returns_ledger',
+        'treasury_transfers',
+        'technicians',
+        'shortages',
+        'feedback',
+      ];
+      const collections = {};
+      for (const c of cols) {
+        collections[c] = storage.listCollection(c);
+      }
+      return sendJson(res, 200, { ok: true, collections, stats: storage.getStats() });
+    }
+
     // 3. Receive fresh Firebase Auth ID token from Owner/Admin browser to power background Delta Sync
     if (pathname === '/api/local/auth-token' && req.method === 'POST') {
       const body = await readJsonBody(req);
@@ -225,6 +402,38 @@ const server = http.createServer(async (req, res) => {
       const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       const result = await cloudSync.runDeltaSync(String(body.token || bearer || ''));
       return sendJson(res, 200, { ...result, stats: storage.getStats() });
+    }
+
+    // 4b. Direct Live Mirror from Authenticated Browser -> Local SQLite (fast 0.2s sync with zero 403s)
+    if (pathname === '/api/local/mirror-from-app' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const collections = body.collections && typeof body.collections === 'object' ? body.collections : {};
+      let mirroredCount = 0;
+      const now = Date.now();
+      for (const [col, items] of Object.entries(collections)) {
+        if (!Array.isArray(items)) continue;
+        for (const rawItem of items) {
+          if (!rawItem || typeof rawItem !== 'object') continue;
+          const id = String(rawItem.id || '').trim();
+          if (!id) continue;
+          const { id: _ignoreId, ...rest } = rawItem;
+          storage.upsertDocument({
+            collection: col,
+            id,
+            data: rest,
+            actor: 'firebase_live_mirror',
+            timestamp: now,
+            queueForCloud: false,
+          });
+          mirroredCount += 1;
+        }
+      }
+      if (mirroredCount > 0) {
+        storage.setMeta('last_cloud_sync_at', String(now));
+        storage.setMeta('last_sync_error', '');
+        broadcastLanEvent({ type: 'mirror_complete', mirroredCount, syncedAt: now });
+      }
+      return sendJson(res, 200, { ok: true, mirroredCount, stats: storage.getStats() });
     }
 
     // 5. Real-time LAN SSE stream (instant multi-device updates inside the shop even offline!)
@@ -319,19 +528,101 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // 10. Proxy AI endpoints (/api/voice-command & /api/scan-document) to live Vercel when online
-    if ((pathname === '/api/voice-command' || pathname === '/api/scan-document') && req.method === 'POST') {
+    // 10. Proxy AI endpoints (/api/voice-command & /api/scan-document) with built-in Offline Voice Fallback
+    if (pathname === '/api/voice-command' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const online = await cloudSync.checkInternetOnline();
+      if (online) {
+        try {
+          const upstream = await fetch('https://modern-pied-tau.vercel.app/api/voice-command', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          const text = await upstream.text();
+          res.writeHead(upstream.status, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Access-Control-Allow-Origin': '*',
+          });
+          res.end(text);
+          return;
+        } catch {
+          // Fall through to offline parser
+        }
+      }
+      // Offline Local Arabic Command Parser (works 100% without internet for text/dictated commands!)
+      const txt = String(body.textCommand || '').trim();
+      if (!txt) {
+        return sendJson(res, 503, {
+          ok: false,
+          code: 'OFFLINE_VOICE_TEXT',
+          message: 'الإنترنت غير متصل — اكتب الأمر في خانة الإملاء أسفل نافذة الصوت وسينفذه السيرفر محلياً فوراً بدون إنترنت!',
+        });
+      }
+      const norm = txt.toLowerCase();
+      let targetTab = 'sales';
+      let intent = 'navigate';
+      if (/(صيان|تيكت|تذكر|كرت)/.test(norm)) { targetTab = 'tickets'; intent = /(ل|عطل|شاش|بطار|طابع|لابتوب|رقم)/.test(norm) ? 'ticket' : 'navigate'; }
+      else if (/(عرض\s*سعر|عروض)/.test(norm)) { targetTab = 'quotations'; intent = /(كاميرا|لابتوب|ماوس|شرك|ل)/.test(norm) ? 'quotation' : 'navigate'; }
+      else if (/(مشتري|شراء)/.test(norm)) { targetTab = 'purchases'; intent = 'navigate'; }
+      else if (/(مصروف|صرف|كهرب|ايجار|إيجار|راتب)/.test(norm)) { targetTab = 'payment_voucher'; intent = /\d/.test(norm) ? 'expense' : 'navigate'; }
+      else if (/(قبض|تحصيل)/.test(norm)) { targetTab = 'receipt_voucher'; }
+      else if (/(خزين|صندوق|بنك)/.test(norm)) { targetTab = 'treasury'; }
+      else if (/(جرد)/.test(norm)) { targetTab = 'stocktake'; }
+      else if (/(بضاع|اصناف|أصناف|مخزن)/.test(norm)) { targetTab = 'products'; }
+      else if (/(عملا|عميل)/.test(norm)) { targetTab = 'customers_dir'; }
+      else if (/(مورد)/.test(norm)) { targetTab = 'suppliers_dir'; }
+      else if (/(تقرير|تقارير|ارباح|أرباح)/.test(norm)) { targetTab = 'reports'; }
+      else if (/(يومي)/.test(norm)) { targetTab = 'daily_report'; }
+      else if (/(فني)/.test(norm)) { targetTab = 'technicians'; }
+      else if (/(نواقص)/.test(norm)) { targetTab = 'shortages'; }
+      else if (/(مبيع|فاتور|بيع|لابتوب|ماوس|كاميرا)/.test(norm)) { targetTab = 'sales'; intent = /(لابتوب|ماوس|كاميرا|حبر|طابع|شاحن)/.test(norm) ? 'sales' : 'navigate'; }
+
+      const nums = txt.match(/\d+(?:\.\d+)?/g) || [];
+      const phoneMatch = txt.match(/\b\d{7,12}\b/);
+      const payload = { transcript: txt, intent, targetTab, summaryAr: `تنفيذ محلي أوفلاين: ${txt.slice(0, 60)}` };
+      if (intent === 'sales' || intent === 'quotation') {
+        const qtyNum = Number((txt.match(/(\d+)\s*(?:كاميرا|لابتوب|ماوس|طابع|حبر)/) || [])[1]) || 1;
+        payload[intent] = {
+          transcript: txt,
+          customerName: 'عميل نقدي',
+          paymentChoice: 'cash',
+          items: [{ name: txt, qty: qtyNum, unitPrice: 0 }],
+        };
+      } else if (intent === 'expense') {
+        payload.expense = {
+          transcript: txt,
+          title: txt.slice(0, 80),
+          category: 'مصروفات أخرى',
+          amount: Number(nums[0]) || 0,
+          paymentAccount: 'cash',
+        };
+      } else if (intent === 'ticket') {
+        payload.ticket = {
+          transcript: txt,
+          customerName: 'عميل',
+          customerPhone: phoneMatch ? phoneMatch[0] : '',
+          deviceType: /طابع/.test(norm) ? 'طابعة' : /كاميرا/.test(norm) ? 'كاميرا' : 'لابتوب',
+          deviceBrand: '',
+          issueSummary: txt,
+          quoteAmount: 0,
+          serviceMode: 'in_shop',
+        };
+      }
+      return sendJson(res, 200, { ok: true, mode: body.mode || 'global', data: payload });
+    }
+
+    if (pathname === '/api/scan-document' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const online = await cloudSync.checkInternetOnline();
       if (!online) {
         return sendJson(res, 503, {
           ok: false,
           code: 'OFFLINE_AI',
-          message: 'الإنترنت غير متصل حالياً — ميزة الذكاء الاصطناعي تحتاج إنترنت، ويمكنك التسجيل يدوياً ومحلياً بشكل طبيعي.',
+          message: 'الإنترنت غير متصل حالياً — قراءة الفواتير بالذكاء الاصطناعي تحتاج إنترنت، ويمكنك تسجيل الفاتورة يدوياً وحفظها محلياً الآن.',
         });
       }
-      const cloudUrl = `https://modern-pied-tau.vercel.app${pathname}`;
-      const upstream = await fetch(cloudUrl, {
+      const upstream = await fetch('https://modern-pied-tau.vercel.app/api/scan-document', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

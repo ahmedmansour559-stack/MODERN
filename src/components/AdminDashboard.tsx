@@ -289,6 +289,10 @@ interface AdminDashboardProps {
     data: Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>,
     options?: { silent?: boolean },
   ) => Promise<void>;
+  onUpdateCustomerLedger?: (
+    id: string,
+    updates: Partial<Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>>,
+  ) => Promise<void>;
   onBulkImportParties?: (
     kind: 'customers' | 'suppliers',
     items: Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>[],
@@ -401,6 +405,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onAddSupplier,
   onDeleteSupplier,
   onAddCustomerLedger,
+  onUpdateCustomerLedger,
   onBulkImportParties,
   onDeleteCustomerLedger,
   onRecordPurchase,
@@ -1114,19 +1119,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             Boolean(permissions.manageMaintenance || permissions.manageProducts),
           ),
           icon: <Bell className="h-4 w-4 shrink-0" />,
-        },
-        {
-          id: 'feedback',
-          label: t('آراء العملاء', 'Feedback'),
-          badge: unreadFeedbackCount,
-          urgentTone: unreadFeedbackCount > 0 ? 'amber' : undefined,
-          allowed: hasMenuPerm(
-            currentUserProfile,
-            isOwner,
-            'menu_feedback',
-            Boolean(permissions.manageUsers),
-          ),
-          icon: <MessageSquareHeart className="h-4 w-4 shrink-0" />,
         },
         {
           id: 'users',
@@ -2854,6 +2846,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </button>
             </div>
 
+            {/* Compact Maintenance & Store Order Shortcuts placed neatly at top of Sidebar to save a full screen row */}
+            {(allowedTabIds.includes('tickets') || allowedTabIds.includes('orders')) && (
+              <div className="p-1.5 border-b border-slate-100 space-y-1 bg-slate-50/40">
+                {allowedTabIds.includes('tickets') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSplitOpsMode('split');
+                      handleSelectTab('tickets');
+                    }}
+                    className={`w-full flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-[11px] font-extrabold transition-colors ${
+                      activeTab === 'tickets'
+                        ? 'bg-gradient-to-l from-amber-600 to-orange-500 text-white shadow-xs'
+                        : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1 truncate">
+                      <Wrench className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{t('متابعة الصيانة', 'Maintenance')}</span>
+                    </span>
+                    <span className={`rounded px-1 text-[10px] font-black tabular-nums ${activeTab === 'tickets' ? 'bg-white/25 text-white' : 'bg-amber-600 text-white'}`}>
+                      {activeTicketsCount}
+                    </span>
+                  </button>
+                )}
+                {allowedTabIds.includes('orders') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSplitOpsMode('split');
+                      handleSelectTab('orders');
+                    }}
+                    className={`w-full flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-[11px] font-extrabold transition-colors ${
+                      activeTab === 'orders'
+                        ? 'bg-gradient-to-l from-emerald-600 to-teal-600 text-white shadow-xs'
+                        : 'bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1 truncate">
+                      <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{t('متابعة المتجر', 'Store')}</span>
+                    </span>
+                    <span className={`rounded px-1 text-[10px] font-black tabular-nums ${activeTab === 'orders' ? 'bg-white/25 text-white' : 'bg-emerald-600 text-white'}`}>
+                      {activeOrdersCount}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+
             <nav className="flex-1 overflow-y-auto p-1">{renderSidebarGroupList()}</nav>
 
             <div className="border-t border-slate-100 bg-slate-50/80 p-1 space-y-1">
@@ -2870,86 +2912,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </aside>
         )}
 
-        {/* MAIN FULL-WIDTH MULTI-TAB WORKSPACE AREA */}
+        {/* MAIN FULL-WIDTH MULTI-TAB WORKSPACE AREA (Extra top row removed for wider, steadier workspace) */}
         <div className={`min-w-0 ${isMobileDocFocus ? 'space-y-0 lg:space-y-1.5' : 'space-y-1.5'}`}>
-          {/* HORIZONTAL QUICK TOP BAR: متابعة الصيانة + متابعة المتجر + تقرير اليومية + الفنيين */}
-          {visibleTopBarItems.length > 0 && (
-            <div
-              className={`no-print ${
-                isMobileDocFocus ? 'hidden lg:flex' : 'flex'
-              } items-center gap-1.5 overflow-x-auto no-scrollbar rounded-xl bg-white border border-slate-200/90 px-2 py-1 shadow-xs`}
-            >
-              {visibleTopBarItems.map((item) => {
-                const isActive =
-                  activeTab === item.id ||
-                  ((activeTab === 'tickets' || activeTab === 'orders') &&
-                    splitOpsMode === 'split' &&
-                    (item.id === 'tickets' || item.id === 'orders'));
-                const isTicketsItem = item.id === 'tickets';
-                const isOrdersItem = item.id === 'orders';
-                const btnStyle = isTicketsItem
-                  ? isActive
-                    ? 'bg-gradient-to-l from-amber-600 to-orange-500 text-white shadow-xs'
-                    : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
-                  : isOrdersItem
-                    ? isActive
-                      ? 'bg-gradient-to-l from-emerald-600 to-teal-600 text-white shadow-xs'
-                      : 'bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
-                    : isActive
-                      ? 'bg-sky-600 text-white shadow-xs'
-                      : 'bg-slate-50 text-slate-700 border border-slate-200/80 hover:bg-sky-50 hover:text-sky-800 hover:border-sky-200';
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      if (isTicketsItem || isOrdersItem) {
-                        setSplitOpsMode('split');
-                      }
-                      handleSelectTab(item.id);
-                    }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${btnStyle}`}
-                  >
-                    <span
-                      className={
-                        isActive
-                          ? 'text-white'
-                          : isTicketsItem
-                            ? 'text-amber-600'
-                            : isOrdersItem
-                              ? 'text-emerald-600'
-                              : 'text-sky-600'
-                      }
-                    >
-                      {item.icon}
-                    </span>
-                    <span>{item.label}</span>
-                    {item.badge !== undefined && (
-                      <span
-                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
-                          item.badge > 0
-                            ? isActive
-                              ? 'bg-white/25 text-white'
-                              : isTicketsItem
-                                ? 'bg-amber-600 text-white'
-                                : isOrdersItem
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-sky-600 text-white'
-                            : isActive
-                              ? 'bg-white/15 text-white/90'
-                              : 'bg-slate-200 text-slate-600'
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* STICKY FULL-WIDTH OPEN TABS BAR + PER-SCREEN NAVIGATION / REFRESH / CLOSE CONTROLS */}
+          {/* STICKY FULL-WIDTH OPEN TABS BAR + DAILY REPORT + TECHNICIANS + DELETE RECORDS */}
           <div
             className={`no-print ${
               isMobileDocFocus ? 'hidden lg:flex' : 'flex'
@@ -3032,25 +2997,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleRefreshActiveTab}
-                title={t('تحديث الشاشة الحالية', 'Refresh current screen')}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 min-h-[32px] text-xs font-bold text-sky-800 hover:bg-sky-100 whitespace-nowrap transition-colors"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>{t('تحديث', 'Refresh')}</span>
-              </button>
-
-              {effectiveOpenTabs.length > 1 && (
+              {/* Daily Report & Technicians right next to Delete Records (Refresh removed to save space) */}
+              {allowedTabIds.includes('daily_report') && (
                 <button
                   type="button"
-                  onClick={() => handleCloseTab(activeTab)}
-                  title={t('إغلاق الشاشة الحالية', 'Close current screen')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 min-h-[32px] text-xs font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap transition-colors"
+                  onClick={() => handleSelectTab('daily_report')}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 min-h-[30px] text-xs font-bold whitespace-nowrap transition-colors ${
+                    activeTab === 'daily_report'
+                      ? 'bg-sky-600 text-white border-sky-700'
+                      : 'border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                  }`}
                 >
-                  <X className="h-3.5 w-3.5" />
-                  <span>{t('إغلاق', 'Close')}</span>
+                  <BookOpenCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t('تقرير اليومية', 'Daily')}</span>
+                </button>
+              )}
+
+              {allowedTabIds.includes('technicians') && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('technicians')}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 min-h-[30px] text-xs font-bold whitespace-nowrap transition-colors ${
+                    activeTab === 'technicians'
+                      ? 'bg-sky-600 text-white border-sky-700'
+                      : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <Navigation className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t('الفنيين', 'Techs')}</span>
+                  {technicians.length > 0 && (
+                    <span className="rounded bg-sky-600 px-1 text-[10px] text-white tabular-nums">
+                      {technicians.length}
+                    </span>
+                  )}
                 </button>
               )}
 
@@ -3065,12 +3044,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     type="button"
                     onClick={() => setClearModalOpen(true)}
                     title="حذف السجلات والطلبات"
-                    className="hidden 2xl:inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 min-h-[32px] text-xs font-bold text-rose-700 hover:bg-rose-50 whitespace-nowrap"
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 min-h-[30px] text-xs font-bold text-rose-700 hover:bg-rose-50 whitespace-nowrap"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     <span>حذف السجلات</span>
                   </button>
                 )}
+
+              {effectiveOpenTabs.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => handleCloseTab(activeTab)}
+                  title={t('إغلاق الشاشة الحالية', 'Close current screen')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 min-h-[30px] text-xs font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap transition-colors"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>{t('إغلاق', 'Close')}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -3249,6 +3240,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onAddSupplier={onAddSupplier}
               onDeleteSupplier={onDeleteSupplier}
               onAddCustomerLedger={onAddCustomerLedger}
+              onUpdateCustomerLedger={onUpdateCustomerLedger}
               onBulkImportParties={onBulkImportParties}
               onDeleteCustomerLedger={onDeleteCustomerLedger}
               onRecordPurchase={onRecordPurchase}
@@ -3296,6 +3288,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onAddSupplier={onAddSupplier}
               onDeleteSupplier={onDeleteSupplier}
               onAddCustomerLedger={onAddCustomerLedger}
+              onUpdateCustomerLedger={onUpdateCustomerLedger}
               onBulkImportParties={onBulkImportParties}
               onDeleteCustomerLedger={onDeleteCustomerLedger}
               onRecordPurchase={onRecordPurchase}
@@ -3343,6 +3336,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onAddSupplier={onAddSupplier}
               onDeleteSupplier={onDeleteSupplier}
               onAddCustomerLedger={onAddCustomerLedger}
+              onUpdateCustomerLedger={onUpdateCustomerLedger}
               onBulkImportParties={onBulkImportParties}
               onDeleteCustomerLedger={onDeleteCustomerLedger}
               onRecordPurchase={onRecordPurchase}
@@ -3390,6 +3384,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onAddSupplier={onAddSupplier}
               onDeleteSupplier={onDeleteSupplier}
               onAddCustomerLedger={onAddCustomerLedger}
+              onUpdateCustomerLedger={onUpdateCustomerLedger}
               onBulkImportParties={onBulkImportParties}
               onDeleteCustomerLedger={onDeleteCustomerLedger}
               onRecordPurchase={onRecordPurchase}
@@ -3437,6 +3432,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onAddSupplier={onAddSupplier}
               onDeleteSupplier={onDeleteSupplier}
               onAddCustomerLedger={onAddCustomerLedger}
+              onUpdateCustomerLedger={onUpdateCustomerLedger}
               onBulkImportParties={onBulkImportParties}
               onDeleteCustomerLedger={onDeleteCustomerLedger}
               onRecordPurchase={onRecordPurchase}
@@ -3777,30 +3773,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </span>
               )}
 
-              <div className="flex flex-wrap items-center gap-2">
-                {onSeedSampleOperations && (
-                  <button
-                    type="button"
-                    disabled={seedingSampleOps}
-                    onClick={async () => {
-                      setSeedingSampleOps(true);
-                      try {
-                        await onSeedSampleOperations();
-                      } finally {
-                        setSeedingSampleOps(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 transition-colors"
-                  >
-                    <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
-                    <span>
-                      {seedingSampleOps
-                        ? 'جارٍ تسجيل الكروت...'
-                        : 'إضافة كروت تجريبية (صيانة + متجر)'}
-                    </span>
-                  </button>
-                )}
-              </div>
+              <div className="flex flex-wrap items-center gap-2" />
             </div>
 
             {/* 50/50 Split Grid — RTL Col 1 = Right (Maintenance - Amber/Orange), RTL Col 2 = Left (Store - Emerald/Teal) */}

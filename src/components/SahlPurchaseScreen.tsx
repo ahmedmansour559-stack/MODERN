@@ -1323,6 +1323,21 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
           >
             <FilePlus2 className="h-3.5 w-3.5" />
           </button>
+          <button
+            type="button"
+            title="إغلاق وتجاهل فاتورة الشراء"
+            onClick={() => {
+              if (rows.length > 0 && !activePurchaseId) {
+                if (!window.confirm('هل تريد إغلاق فاتورة المشتريات وتجاهل الأصناف غير المحفوظة؟')) return;
+              }
+              handleNewInvoice();
+              onNotify('تم إغلاق فاتورة المشتريات وتفريغ الشاشة.', 'info');
+            }}
+            className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 text-[11px] font-extrabold text-rose-700 hover:bg-rose-100"
+          >
+            <X className="h-3.5 w-3.5" />
+            إغلاق
+          </button>
         </div>
       </div>
 
@@ -1371,6 +1386,21 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
                 onNotify={onNotify}
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (rows.length > 0 && !activePurchaseId) {
+                  if (!window.confirm('هل تريد إغلاق فاتورة المشتريات وتجاهل الأصناف غير المحفوظة؟')) return;
+                }
+                handleNewInvoice();
+                onNotify('تم إغلاق فاتورة المشتريات وتفريغ الشاشة.', 'info');
+              }}
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1 text-[11.5px] font-extrabold text-rose-700 hover:bg-rose-100"
+            >
+              <X className="h-3.5 w-3.5" />
+              إغلاق / خروج
+            </button>
 
             {/* Delete Saved Invoice */}
             {activePurchaseId && allowPurDelete && onDeletePurchase && (

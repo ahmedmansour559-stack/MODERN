@@ -363,6 +363,7 @@ export interface Supplier {
   taxNumber?: string;
   email?: string;
   address?: string;
+  creditLimit?: number;
   openingBalance: number;
   notes?: string;
   createdAt?: Timestamp | null;
@@ -377,6 +378,7 @@ export interface CustomerLedger {
   taxNumber?: string;
   email?: string;
   address?: string;
+  creditLimit?: number;
   openingBalance: number;
   notes?: string;
   createdAt?: Timestamp | null;

@@ -49,6 +49,11 @@ interface AuthModalProps {
   open: boolean;
   purpose?: AuthPortalPurpose;
   onClose: () => void;
+  onOfflineLocalLogin?: (
+    email: string,
+    password: string,
+    portal: 'owner' | 'staff',
+  ) => Promise<{ ok: boolean; message?: string }>;
   onSuccess: (
     message: string,
     email?: string | null,
@@ -78,6 +83,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   open,
   purpose = 'customer',
   onClose,
+  onOfflineLocalLogin,
   onSuccess,
 }) => {
   const { t } = useLang();
@@ -150,6 +156,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const currentDomain = typeof window !== 'undefined' ? window.location.hostname : '';
   const currentUrl = typeof window !== 'undefined' ? window.location.origin : '';
+  const isLocalLanHost =
+    currentDomain === 'localhost' ||
+    currentDomain === '127.0.0.1' ||
+    currentDomain.endsWith('.local') ||
+    /^192\.168\./.test(currentDomain) ||
+    /^10\./.test(currentDomain) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(currentDomain);
   const inApp = isInAppBrowser();
   const normalizedPhonePreview = isValidCustomerPhone(phoneNumber)
     ? formatCustomerPhoneDisplay(phoneNumber)
@@ -471,12 +484,56 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     setLoading(true);
     try {
+      // If on Local LAN Server and offline, verify password locally for Owner or Staff
+      if (
+        (isOwnerPortal || isStaffPortal) &&
+        isLocalLanHost &&
+        onOfflineLocalLogin &&
+        typeof navigator !== 'undefined' &&
+        !navigator.onLine
+      ) {
+        if (isOwnerPortal) applyOwnerPinPreference();
+        const localRes = await onOfflineLocalLogin(
+          resolvedEmail || rawInput || OWNER_PRIMARY_EMAIL,
+          password,
+          isOwnerPortal ? 'owner' : 'staff',
+        );
+        if (localRes.ok) {
+          onClose();
+          return;
+        }
+        setErrorInfo({
+          channel: 'account',
+          title: 'فشل الدخول المحلي',
+          detail: localRes.message || 'اسم المستخدم أو كلمة المرور غير صحيحة.',
+        });
+        return;
+      }
+
       if (mode === 'signin' || isStaffPortal) {
         const cred = await withTimeout(
           signInWithEmail(resolvedEmail || rawInput, password),
           15000,
         );
         if (isOwnerPortal) applyOwnerPinPreference();
+        if ((isOwnerPortal || isStaffPortal) && isLocalLanHost && password.length >= 6) {
+          try {
+            sessionStorage.setItem('mtc_pending_local_pass', password);
+          } catch {
+            // ignore
+          }
+          void fetch(`${window.location.origin}/api/local/save-local-credential`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              uid: cred.user.uid,
+              email: cred.user.email || resolvedEmail,
+              username: rawInput.includes('@') ? rawInput.split('@')[0] : rawInput,
+              displayName: cred.user.displayName || rawInput,
+              password,
+            }),
+          }).catch(() => {});
+        }
         if (isOwnerPortal) {
           onSuccess(
             t('تم التحقق من دخول المالك بنجاح', 'Owner signed in successfully'),
@@ -535,6 +592,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
+      if (
+        (isOwnerPortal || isStaffPortal) &&
+        isLocalLanHost &&
+        onOfflineLocalLogin &&
+        (code === 'auth/network-request-failed' ||
+          code === 'auth/popup-blocked' ||
+          (typeof navigator !== 'undefined' && !navigator.onLine))
+      ) {
+        if (isOwnerPortal) applyOwnerPinPreference();
+        const localRes = await onOfflineLocalLogin(
+          resolvedEmail || rawInput || OWNER_PRIMARY_EMAIL,
+          password,
+          isOwnerPortal ? 'owner' : 'staff',
+        );
+        if (localRes.ok) {
+          onClose();
+          return;
+        }
+        setErrorInfo({
+          channel: 'account',
+          title: 'فشل الدخول المحلي',
+          detail: localRes.message || 'اسم المستخدم أو كلمة المرور غير صحيحة.',
+        });
+        return;
+      }
       if (
         isOwnerPortal &&
         (code === 'auth/invalid-credential' ||
@@ -1273,6 +1355,50 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         ? t('إرسال رابط إعادة تعيين كلمة المرور', 'Send Password Reset Link')
                         : t('دخول المالك إلى لوحة التحكم', 'Owner Sign In to Dashboard')}
                     </button>
+
+                    {isLocalLanHost && onOfflineLocalLogin && mode !== 'reset' && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={async () => {
+                          if (password.trim().length < 6) {
+                            setErrorInfo({
+                              channel: 'account',
+                              title: 'كلمة المرور مطلوبة',
+                              detail: 'أدخل كلمة مرور المالك في الخانة أعلاه أولاً للدخول بالوضع المحلي.',
+                            });
+                            return;
+                          }
+                          setLoading(true);
+                          setErrorInfo(null);
+                          try {
+                            applyOwnerPinPreference();
+                            const localRes = await onOfflineLocalLogin(
+                              email.trim() || OWNER_PRIMARY_EMAIL,
+                              password,
+                              'owner',
+                            );
+                            if (localRes.ok) onClose();
+                            else {
+                              setErrorInfo({
+                                channel: 'account',
+                                title: 'فشل الدخول المحلي',
+                                detail: localRes.message || 'كلمة مرور المالك غير صحيحة.',
+                              });
+                            }
+                          } finally {
+                            setLoading(false);
+                          }
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-extrabold text-white hover:bg-emerald-700 shadow-sm transition-all min-h-[46px] disabled:opacity-60"
+                      >
+                        <ShieldCheck className="h-4 w-4 shrink-0" />
+                        {t(
+                          'دخول المالك بالوضع المحلي (بكلمة المرور أعلاه)',
+                          'Owner Local Login (With Password Above)',
+                        )}
+                      </button>
+                    )}
                   </form>
 
                   {mode !== 'reset' && (

@@ -193,40 +193,73 @@ export function createCloudSync({ storage, firebaseConfig, onBroadcast }) {
         storage.markOutboxSynced(syncedSeqs);
       }
 
-      // 2) PULL DELTA: Fetch cloud updates newer than last_cloud_pull_at
+      // 2) PULL DELTA: Fetch cloud updates newer than last_cloud_pull_at (with full pagination)
       const lastPullMs = Number(storage.getMeta('last_cloud_pull_at', '0')) || 0;
       const pullStartMs = Date.now();
+      let tokenExpired401 = false;
+      const skipped403 = [];
 
       for (const col of SYNCED_COLLECTIONS) {
-        const resp = await fetch(`${baseUrl}/${encodeURIComponent(col)}?pageSize=300`, {
-          method: 'GET',
-          headers,
-        });
-        if (!resp.ok) {
-          if (resp.status === 401 || resp.status === 403) break;
-          continue;
-        }
-        const json = await resp.json();
-        const docs = Array.isArray(json.documents) ? json.documents : [];
-        for (const rawDoc of docs) {
-          const parsed = fromFirestoreDoc(rawDoc);
-          if (!parsed.id) continue;
-          // Delta filter: skip documents unchanged since last pull
-          if (lastPullMs > 0 && parsed.updateTimeMs <= lastPullMs) continue;
+        let pageToken = '';
+        for (let page = 0; page < 15; page++) {
+          const qs = [
+            'pageSize=300',
+            firebaseConfig.apiKey ? `key=${encodeURIComponent(firebaseConfig.apiKey)}` : '',
+            pageToken ? `pageToken=${encodeURIComponent(pageToken)}` : '',
+          ]
+            .filter(Boolean)
+            .join('&');
+          const url = `${baseUrl}/${encodeURIComponent(col)}?${qs}`;
+          const resp = await fetch(url, { method: 'GET', headers });
+          if (!resp.ok) {
+            if (resp.status === 401) {
+              tokenExpired401 = true;
+            } else if (resp.status === 403) {
+              skipped403.push(col);
+              console.warn(`[MTC Sync] Skipped 403 on collection: ${col}`);
+            }
+            break;
+          }
+          const json = await resp.json();
+          const docs = Array.isArray(json.documents) ? json.documents : [];
+          for (const rawDoc of docs) {
+            const parsed = fromFirestoreDoc(rawDoc);
+            if (!parsed.id) continue;
+            if (lastPullMs > 0 && parsed.updateTimeMs <= lastPullMs) continue;
 
-          const existing = storage.getDocument(col, parsed.id);
-          const result = storage.upsertDocument({
-            collection: col,
-            id: parsed.id,
-            data: parsed.data,
-            actor: 'firebase_cloud',
-            baseVersion: existing ? existing.version : null,
-            timestamp: parsed.updateTimeMs,
-            queueForCloud: false,
-          });
-          pulled += 1;
-          conflicts += result.conflictsCount;
+            const existing = storage.getDocument(col, parsed.id);
+            const result = storage.upsertDocument({
+              collection: col,
+              id: parsed.id,
+              data: parsed.data,
+              actor: 'firebase_cloud',
+              baseVersion: existing ? existing.version : null,
+              timestamp: parsed.updateTimeMs,
+              queueForCloud: false,
+            });
+            pulled += 1;
+            conflicts += result.conflictsCount;
+          }
+          pageToken = json.nextPageToken || '';
+          if (!pageToken) break;
         }
+        if (tokenExpired401) break;
+      }
+
+      if (tokenExpired401) {
+        storage.setMeta(
+          'last_sync_error',
+          'انتهت صلاحية جلسة السحابة (401) — اضغط ربط السحابة للمزامنة',
+        );
+        return {
+          ok: false,
+          needsAuth: true,
+          reason: 'waiting_for_owner_browser_token',
+          error: 'جلسة السحابة منتهية — اضغط «ربط حساب السحابة للمزامنة» لتجديدها.',
+        };
+      }
+      if (skipped403.length > 0) {
+        console.warn(`[MTC Sync] Completed with 403 skipped on: ${skipped403.join(', ')}`);
       }
 
       storage.setMeta('last_cloud_pull_at', String(pullStartMs));

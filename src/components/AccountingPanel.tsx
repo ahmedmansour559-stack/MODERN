@@ -98,6 +98,10 @@ interface AccountingPanelProps {
     data: Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>,
     options?: { silent?: boolean },
   ) => Promise<void>;
+  onUpdateCustomerLedger?: (
+    id: string,
+    updates: Partial<Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>>,
+  ) => Promise<void>;
   onBulkImportParties?: (
     kind: 'customers' | 'suppliers',
     items: Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>[],
@@ -215,6 +219,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   onAddSupplier,
   onDeleteSupplier,
   onAddCustomerLedger,
+  onUpdateCustomerLedger,
   onBulkImportParties,
   onDeleteCustomerLedger,
   onRecordExpense,
@@ -609,13 +614,46 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const [expSearch, setExpSearch] = useState('');
   const [expAccountFilter, setExpAccountFilter] = useState<'all' | TreasuryAccount>('all');
 
-  // Customer ledger & Receipt form & filter
+  // Customer ledger Add / Edit form state (rich details + click-to-edit)
+  const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
   const [custName, setCustName] = useState('');
   const [custPhone, setCustPhone] = useState('');
   const [custCompany, setCustCompany] = useState('');
   const [custTaxNumber, setCustTaxNumber] = useState('');
   const [custOpening, setCustOpening] = useState('0');
+  const [custEmail, setCustEmail] = useState('');
+  const [custAddress, setCustAddress] = useState('');
+  const [custCreditLimit, setCustCreditLimit] = useState('0');
+  const [custNotes, setCustNotes] = useState('');
   const custExcelRef = useRef<HTMLInputElement | null>(null);
+
+  const openEditCustomer = (c: CustomerLedger) => {
+    setEditingCustomerId(c.id);
+    setCustName(c.name || '');
+    setCustPhone(c.phone || '');
+    setCustCompany(c.company || '');
+    setCustTaxNumber(c.taxNumber || '');
+    setCustOpening(String(Number(c.openingBalance) || 0));
+    setCustEmail(c.email || '');
+    setCustAddress(c.address || '');
+    setCustCreditLimit(String(Number(c.creditLimit) || 0));
+    setCustNotes(c.notes || '');
+    setShowAddCustomerForm(true);
+  };
+
+  const resetCustomerForm = () => {
+    setEditingCustomerId(null);
+    setCustName('');
+    setCustPhone('');
+    setCustCompany('');
+    setCustTaxNumber('');
+    setCustOpening('0');
+    setCustEmail('');
+    setCustAddress('');
+    setCustCreditLimit('0');
+    setCustNotes('');
+    setShowAddCustomerForm(false);
+  };
 
   const [recCustomerId, setRecCustomerId] = useState('');
   const [recCustomerName, setRecCustomerName] = useState('');
@@ -2942,72 +2980,151 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   if (!custName.trim()) return;
                   setBusy(true);
                   try {
-                    await onAddCustomerLedger({
+                    const payload = {
                       name: custName.trim(),
                       phone: custPhone.trim(),
                       company: custCompany.trim(),
                       ...(custTaxNumber.trim()
                         ? { taxNumber: custTaxNumber.trim().slice(0, 40) }
-                        : {}),
+                        : { taxNumber: '' }),
+                      ...(custEmail.trim() ? { email: custEmail.trim().slice(0, 120) } : { email: '' }),
+                      ...(custAddress.trim() ? { address: custAddress.trim().slice(0, 180) } : { address: '' }),
+                      ...(Number(custCreditLimit) > 0 ? { creditLimit: Number(custCreditLimit) } : { creditLimit: 0 }),
+                      ...(custNotes.trim() ? { notes: custNotes.trim().slice(0, 280) } : { notes: '' }),
                       openingBalance: Number(custOpening) || 0,
-                    });
-                    setCustName('');
-                    setCustPhone('');
-                    setCustCompany('');
-                    setCustTaxNumber('');
-                    setCustOpening('0');
-                    setShowAddCustomerForm(false);
+                    };
+                    if (editingCustomerId && onUpdateCustomerLedger) {
+                      await onUpdateCustomerLedger(editingCustomerId, payload);
+                    } else {
+                      await onAddCustomerLedger(payload);
+                    }
+                    resetCustomerForm();
                   } finally {
                     setBusy(false);
                   }
                 }}
-                className="grid grid-cols-1 sm:grid-cols-6 gap-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5"
+                className="rounded-xl border-2 border-emerald-300 bg-emerald-50/50 p-3 space-y-2.5"
               >
-                <input
-                  type="text"
-                  required
-                  placeholder="اسم العميل *"
-                  value={custName}
-                  onChange={(e) => setCustName(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                />
-                <input
-                  type="tel"
-                  placeholder="رقم الهاتف"
-                  value={custPhone}
-                  onChange={(e) => setCustPhone(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                />
-                <input
-                  type="text"
-                  placeholder="الجهة / الشركة"
-                  value={custCompany}
-                  onChange={(e) => setCustCompany(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                />
-                <input
-                  type="text"
-                  dir="auto"
-                  placeholder="الرقم الضريبي (اختياري)"
-                  value={custTaxNumber}
-                  onChange={(e) => setCustTaxNumber(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  placeholder="المديونية الافتتاحية"
-                  value={custOpening}
-                  onChange={(e) => setCustOpening(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-                >
-                  حفظ العميل
-                </button>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-emerald-950">
+                    {editingCustomerId ? `تعديل بيانات العميل: ${custName}` : 'إضافة عميل جديد ببيانات كاملة'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetCustomerForm}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">اسم العميل *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="اسم العميل *"
+                      value={custName}
+                      onChange={(e) => setCustName(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">رقم الهاتف</label>
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      placeholder="99XXXXXX"
+                      value={custPhone}
+                      onChange={(e) => setCustPhone(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الشركة / الجهة</label>
+                    <input
+                      type="text"
+                      placeholder="اسم الشركة أو المؤسسة"
+                      value={custCompany}
+                      onChange={(e) => setCustCompany(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الرصيد الافتتاحي (ر.ع.)</label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      placeholder="0.000"
+                      value={custOpening}
+                      onChange={(e) => setCustOpening(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الحد الائتماني (ر.ع.)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.001"
+                      placeholder="0.000"
+                      value={custCreditLimit}
+                      onChange={(e) => setCustCreditLimit(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الرقم الضريبي (VAT)</label>
+                    <input
+                      type="text"
+                      dir="auto"
+                      placeholder="الرقم الضريبي"
+                      value={custTaxNumber}
+                      onChange={(e) => setCustTaxNumber(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">العنوان / المنطقة</label>
+                    <input
+                      type="text"
+                      placeholder="صلالة — الحي / الشارع"
+                      value={custAddress}
+                      onChange={(e) => setCustAddress(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">البريد الإلكتروني</label>
+                    <input
+                      type="email"
+                      dir="ltr"
+                      placeholder="email@example.com"
+                      value={custEmail}
+                      onChange={(e) => setCustEmail(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 flex items-end gap-2">
+                    <div className="flex-1">
+                      <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">ملاحظات</label>
+                      <input
+                        type="text"
+                        placeholder="تفاصيل إضافية عن العميل..."
+                        value={custNotes}
+                        onChange={(e) => setCustNotes(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="h-[34px] rounded-lg bg-emerald-600 px-4 text-xs font-extrabold text-white hover:bg-emerald-700 whitespace-nowrap"
+                    >
+                      {editingCustomerId ? 'حفظ التعديل' : 'حفظ العميل'}
+                    </button>
+                  </div>
+                </div>
               </form>
             )}
 
@@ -3266,16 +3383,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       return (
                         <div
                           key={ledger.id}
-                          onClick={() =>
-                            setSelectedCustomerIds((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(ledger.id)) next.delete(ledger.id);
-                              else next.add(ledger.id);
-                              return next;
-                            })
-                          }
+                          title="اضغط على العميل لفتح التعديل"
+                          onClick={() => openEditCustomer(ledger)}
                           className={`px-3 py-1.5 cursor-pointer flex items-center justify-between gap-2 text-xs transition-colors ${
-                            isChecked ? 'bg-emerald-50/80' : 'bg-white hover:bg-slate-50/70'
+                            editingCustomerId === ledger.id
+                              ? 'bg-emerald-100/90 ring-1 ring-inset ring-emerald-400'
+                              : isChecked
+                                ? 'bg-emerald-50/80'
+                                : 'bg-white hover:bg-emerald-50/40'
                           }`}
                         >
                           <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">

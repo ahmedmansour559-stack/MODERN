@@ -957,12 +957,33 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     [selectedRowIdx, rows, onNotify],
   );
 
-  // Global Keyboard Shortcuts (F4, F5, F6, F7, F8, F10, F12 + ArrowUp/ArrowDown)
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // Scoped Keyboard Shortcuts (ONLY when Purchase screen is actually visible on screen!)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!rootRef.current || rootRef.current.offsetParent === null) return;
+
+      if (e.key === 'Escape') {
+        if (moreRowModalOpen) { e.preventDefault(); setMoreRowModalOpen(false); return; }
+        if (searchInvoiceModalOpen) { e.preventDefault(); setSearchInvoiceModalOpen(false); return; }
+        if (quickNewProductOpen) { e.preventDefault(); setQuickNewProductOpen(false); return; }
+        if (printPreviewOpen) { e.preventDefault(); setPrintPreviewOpen(false); return; }
+        return;
+      }
+
+      if (printPreviewOpen || searchInvoiceModalOpen || moreRowModalOpen || quickNewProductOpen) {
+        return;
+      }
+
       if (e.key === 'F4') {
         e.preventDefault();
-        setPrintPreviewOpen(true);
+        if (rows.length === 0 && !lastSavedPurchaseInvoice) {
+          onNotify('أضف صنفاً واحداً على الأقل لمعاينة فاتورة الشراء قبل الطباعة.', 'warning');
+          searchInputRef.current?.focus();
+        } else {
+          setPrintPreviewOpen(true);
+        }
       } else if (e.key === 'F5') {
         e.preventDefault();
         focusSelectedRowField('qty');
@@ -982,7 +1003,10 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
       } else if (e.key === 'F10') {
         e.preventDefault();
         handleNewInvoice();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.code === 'KeyS' || e.key.toLowerCase() === 's' || e.key === 'س')
+      ) {
         e.preventDefault();
         handleSaveInvoice(false);
       } else if (e.key === 'F12') {
@@ -1006,17 +1030,22 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
         }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
     focusSelectedRowField,
     selectedRowIdx,
     rows,
+    lastSavedPurchaseInvoice,
     handleDeleteSelectedRow,
     handleSaveInvoice,
     handleNewInvoice,
     quickDropdownOpen,
     supplierDropdownOpen,
+    printPreviewOpen,
+    searchInvoiceModalOpen,
+    moreRowModalOpen,
+    quickNewProductOpen,
     onNotify,
   ]);
 
@@ -1331,6 +1360,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
 
   return (
     <div
+      ref={rootRef}
       dir="rtl"
       className="h-[calc(100dvh-38px)] lg:h-[calc(100vh-134px)] lg:min-h-[600px] w-full overflow-hidden flex flex-col rounded-none lg:rounded-xl border-0 lg:border lg:border-rose-200/90 border-t-2 lg:border-t-4 border-t-rose-700 bg-slate-100 text-slate-900 lg:shadow-sm"
     >

@@ -1483,8 +1483,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         return;
       }
 
-      // Alt+W: close current active MDI tab
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'w') {
+      // Alt+W: close current active MDI tab (works on English & Arabic keyboards)
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyW' || e.key.toLowerCase() === 'w')) {
         if (effectiveOpenTabs.length > 1) {
           e.preventDefault();
           handleCloseTab(activeTab);
@@ -1492,11 +1492,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         return;
       }
 
-      // Ctrl+K: focus primary search input on the current screen
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        const primary =
-          document.querySelector<HTMLInputElement>('[data-primary-search="true"]') ||
-          document.querySelector<HTMLInputElement>('input[type="search"]');
+      const findVisibleSearchInput = (): HTMLInputElement | null => {
+        const candidates = [
+          ...Array.from(document.querySelectorAll<HTMLInputElement>('[data-primary-search="true"]')),
+          ...Array.from(document.querySelectorAll<HTMLInputElement>('input[type="search"]')),
+        ];
+        return candidates.find((el) => el.offsetParent !== null) || null;
+      };
+
+      // Ctrl+K: focus primary VISIBLE search input on the current screen (English & Arabic)
+      if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) {
+        const primary = findVisibleSearchInput();
         if (primary) {
           e.preventDefault();
           primary.focus();
@@ -1529,11 +1535,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           target.isContentEditable);
       if (inEditable) return;
 
-      // "/" focuses active screen search box
+      // "/" focuses active screen VISIBLE search box
       if (e.key === '/') {
-        const primary =
-          document.querySelector<HTMLInputElement>('[data-primary-search="true"]') ||
-          document.querySelector<HTMLInputElement>('input[type="search"]');
+        const primary = findVisibleSearchInput();
         if (primary) {
           e.preventDefault();
           primary.focus();
@@ -1542,8 +1546,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         return;
       }
 
-      // Products table keyboard navigation
-      if (activeTab === 'products' && pagedProducts.length > 0) {
+      // Products table keyboard navigation (only when Products tab is active & modal not open)
+      if (activeTab === 'products' && !productFormOpen && pagedProducts.length > 0) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
           setActiveProductRowIdx((prev) =>
@@ -1569,7 +1573,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           return;
         }
         const activeProd =
-          activeProductRowIdx >= 0 ? pagedProducts[activeProductRowIdx] : null;
+          (activeProductRowIdx >= 0 ? pagedProducts[activeProductRowIdx] : null) ||
+          (selectedProductIds.size === 1
+            ? pagedProducts.find((pr) => selectedProductIds.has(pr.id)) || null
+            : null);
         if (activeProd) {
           if (e.key === ' ') {
             e.preventDefault();
@@ -1587,6 +1594,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             setQuickPriceVal(String(activeProd.price));
             return;
           }
+        } else if (e.key === 'F4' && canEditProductPerm) {
+          e.preventDefault();
+          onNotify('اضغط على الصنف مرة واحدة لتحديده ثم اضغط F4 لتعديل السعر السريع.', 'info');
+          return;
         }
       }
     };
@@ -1607,8 +1618,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     onAdminCreateTicket,
     pagedProducts,
     activeProductRowIdx,
+    selectedProductIds,
     safeProdPage,
     prodTotalPages,
+    onNotify,
   ]);
 
   const handleImportProductsExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -5340,16 +5353,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="hidden sm:flex items-center gap-3 px-2 text-[10.5px] font-bold text-slate-500 select-none">
+              <div className="hidden sm:flex flex-wrap items-center gap-3 px-2 text-[10.5px] font-bold text-slate-500 select-none">
                 <span className="inline-flex items-center gap-1 text-sky-700">
                   <Keyboard className="h-3.5 w-3.5" />
-                  تحكم الكيبورد:
+                  تحكم البضاعة:
                 </span>
+                <span>ضغطة: تحديد</span>
+                <span>ضغطتان / <kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Enter</kbd>: فتح وتعديل</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F2</kbd> صنف جديد</span>
-                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">↑↓</kbd> تنقل</span>
-                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Space</kbd> تحديد</span>
-                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Enter</kbd> تعديل</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F4</kbd> تعديل السعر</span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">↑↓</kbd> تنقل</span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Space</kbd> اختيار</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Alt+←→</kbd> التبويبات</span>
               </div>
 
@@ -5387,11 +5401,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     return (
                       <div
                         key={p.id}
-                        onClick={() => {
+                        onClick={() => setActiveProductRowIdx(pIdx)}
+                        onDoubleClick={() => {
                           setActiveProductRowIdx(pIdx);
                           if (canEditProductPerm) handleEditProduct(p);
                         }}
-                        title={canEditProductPerm ? 'اضغط على الصنف لفتحه وتعديله' : undefined}
+                        title={
+                          canEditProductPerm
+                            ? 'ضغطة واحدة للتحديد · اضغط مرتين (أو Enter) للفتح والتعديل · F4 لتعديل السعر'
+                            : undefined
+                        }
                         className={`px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 cursor-pointer transition-colors ${
                           isRowActive
                             ? 'bg-sky-50 ring-2 ring-inset ring-sky-400/80'

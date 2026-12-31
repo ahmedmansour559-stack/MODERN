@@ -187,9 +187,16 @@ export const ShortagesPanel: React.FC<ShortagesPanelProps> = ({
     }
   };
 
+  const rootRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') || e.key === 'F8') {
+      if (!rootRef.current || rootRef.current.offsetParent === null) return;
+
+      if (
+        ((e.ctrlKey || e.metaKey) && (e.code === 'KeyE' || e.key.toLowerCase() === 'e')) ||
+        e.key === 'F8'
+      ) {
         e.preventDefault();
         handleExportExcel();
         return;
@@ -199,7 +206,10 @@ export const ShortagesPanel: React.FC<ShortagesPanelProps> = ({
         focusFirstFormInput();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.code === 'KeyS' || e.key.toLowerCase() === 's' || e.key === 'س')
+      ) {
         e.preventDefault();
         formRef.current?.requestSubmit();
         return;
@@ -240,7 +250,7 @@ export const ShortagesPanel: React.FC<ShortagesPanelProps> = ({
   }, [handleExportExcel, focusFirstFormInput, filtered, activeRowIdx, onUpdateShortage]);
 
   return (
-    <div className="space-y-2.5">
+    <div ref={rootRef} className="space-y-2.5">
       {/* Header */}
       <div className="rounded-xl border border-amber-200 border-r-4 border-r-amber-600 bg-white p-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">

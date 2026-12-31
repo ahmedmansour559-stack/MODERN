@@ -145,14 +145,180 @@ function matchesAny(text: string, keywords: string[]): boolean {
 }
 
 /**
- * Classifies a product into its natural tech-store category based on name, specs, brand, and optional explicit category text.
+ * Bilingual Arabic <-> English tech concept dictionary used to intelligently match
+ * products (in Arabic or English) to any user-created Custom Categories FIRST
+ * (e.g. "Battery HP HT03XL" -> custom category "بطاريات", "Charger Dell 65W" -> "شواحن").
+ */
+const BILINGUAL_CONCEPT_GROUPS: readonly string[][] = [
+  ['بطاري', 'بطاريه', 'بطاريات', 'battery', 'batteries', 'batt', 'cmos', 'li-ion', 'lithium', 'ups battery'],
+  ['شاحن', 'شواحن', 'محول طاقه', 'ادابتر', 'charger', 'chargers', 'adapter', 'adaptor', 'ac adapter', 'power adapter'],
+  ['كابل', 'كابلات', 'كيبل', 'كيبلات', 'سلك', 'اسلاك', 'وصله', 'وصلات', 'cable', 'cables', 'cord', 'wire', 'hdmi', 'vga', 'displayport', 'patch cord', 'power cable', 'usb cable', 'coaxial', 'utp', 'cat6', 'cat5'],
+  ['ماوس', 'ماوسات', 'فاره', 'mouse', 'mice', 'wireless mouse', 'gaming mouse'],
+  ['كيبورد', 'كيبوردات', 'لوحه مفاتيح', 'keyboard', 'keyboards', 'keypad'],
+  ['سماعه', 'سماعات', 'مكبر صوت', 'صوتيات', 'مايك', 'headset', 'headphone', 'headphones', 'earphone', 'earbuds', 'speaker', 'speakers', 'microphone', 'mic', 'audio'],
+  ['هارد', 'هاردات', 'قرص صلب', 'اقراص', 'تخزين', 'ssd', 'nvme', 'hdd', 'hard disk', 'hard drive', 'm.2', 'external ssd', 'external hdd'],
+  ['فلاش', 'فلاشات', 'فلاشه', 'ميموري', 'كارت ميموري', 'flash', 'flash drive', 'pendrive', 'usb drive', 'sd card', 'microsd', 'memory card'],
+  ['رام', 'رامات', 'ذاكره عشوائيه', 'ram', 'ddr3', 'ddr4', 'ddr5', 'sodimm', 'dimm'],
+  ['حبر', 'احبار', 'تونر', 'خرطوشه', 'خراطيش', 'كارتريدج', 'ink', 'toner', 'cartridge', 'drum unit', 'ribbon'],
+  ['طابعه', 'طابعات', 'برنتر', 'سكانر', 'ماسح ضوئي', 'باركود', 'printer', 'printers', 'laserjet', 'ecotank', 'pixma', 'scanner', 'thermal', 'barcode'],
+  ['كاميرا', 'كاميرات', 'مراقبه', 'امني', 'بصمه', 'انتركم', 'camera', 'cameras', 'cctv', 'dvr', 'nvr', 'xvr', 'hikvision', 'dahua', 'ezviz', 'imou', 'webcam', 'biometric', 'zkteco'],
+  ['راوتر', 'راوترات', 'مودم', 'شبكات', 'شبكه', 'سويتش', 'واي فاي', 'مقوي', 'router', 'modem', 'switch', 'access point', 'wifi', 'wi-fi', 'mesh', 'repeater', 'extender', 'tp-link', 'mikrotik', 'unifi'],
+  ['شاشه', 'شاشات', 'monitor', 'monitors', 'screen', 'lcd', 'led panel', 'display'],
+  ['بروجكتور', 'بروجكتر', 'عارض ضوئي', 'projector', 'projectors'],
+  ['حقيبه', 'حقائب', 'شنطه', 'شنط', 'bag', 'bags', 'backpack', 'sleeve'],
+  ['يو بي اس', 'باور سبلاي', 'مانع انقطاع', 'طاقه', 'ups', 'psu', 'power supply', 'inverter', 'surge'],
+  ['مروحه', 'مراوح', 'تبريد', 'معجون حراري', 'fan', 'fans', 'cooler', 'cooling pad', 'heatsink', 'thermal paste'],
+  ['موزع', 'هاب', 'تحويله', 'hub', 'dock', 'dongle', 'converter', 'splitter', 'otg'],
+  ['ورق', 'رول', 'رولات', 'ملصقات', 'استيكر', 'paper', 'roll', 'label', 'sticker'],
+  ['مذربورد', 'لوحه ام', 'معالج', 'كرت شاشه', 'motherboard', 'cpu', 'processor', 'gpu', 'graphics card', 'rtx', 'gtx'],
+  ['صيانه', 'خدمات', 'خدمه', 'فورمات', 'تركيب', 'برمجه', 'maintenance', 'repair', 'service', 'format', 'install'],
+  ['لابتوب', 'لابتوبات', 'لاب توب', 'محمول', 'laptop', 'laptops', 'notebook', 'macbook'],
+  ['مكتبي', 'كمبيوتر', 'تجميعه', 'سيرفر', 'desktop', 'workstation', 'server', 'all-in-one', 'mini pc'],
+];
+
+function stripArabicAffixes(word: string): string {
+  let w = word.trim();
+  if (w.startsWith('ال') && w.length >= 4) w = w.slice(2);
+  if (w.endsWith('ات') && w.length >= 5) w = w.slice(0, -2);
+  else if (w.endsWith('ه') && w.length >= 4) w = w.slice(0, -1);
+  return w;
+}
+
+function tokenMatchesText(text: string, token: string): boolean {
+  if (!token || token.length < 2) return false;
+  if (/^[a-z0-9.\-+]+$/i.test(token)) {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Match whole word or plural/prefix nicely (e.g. "battery" matches "battery"/"batteries")
+    if (token.length <= 3) {
+      return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(text);
+    }
+    return new RegExp(`(?:^|[^a-z0-9])${escaped}`, 'i').test(text);
+  }
+  return text.includes(token);
+}
+
+/**
+ * Matches a product against user-created custom categories using BOTH:
+ * 1) Bilingual Arabic/English tech concept groups (e.g. "بطاريات" <-> "battery")
+ * 2) Direct normalized tokens from the custom category label itself
+ * Prioritizes product NAME matches strongly over specs so a laptop mentioning "battery"
+ * in its specs won't be stolen into "بطاريات", while "Battery HP ..." scores immediately!
+ */
+export function matchCustomCategory(
+  name: string,
+  specs = '',
+  brand = '',
+  customCategories: StoreCategory[] = [],
+  explicitCategory = '',
+): ProductCategory | null {
+  if (!customCategories || customCategories.length === 0) return null;
+
+  const normName = normalizeArabicText(name);
+  const normBrand = normalizeArabicText(brand);
+  const normSpecs = normalizeArabicText(specs);
+  const normExp = normalizeArabicText(explicitCategory);
+
+  let bestSlug: string | null = null;
+  let bestScore = 0;
+
+  for (const cat of customCategories) {
+    const normLabel = normalizeArabicText(cat.label);
+    if (!normLabel) continue;
+
+    // 1. Direct match on explicitCategory text
+    if (normExp && (normExp === normLabel || normExp.includes(normLabel) || normLabel.includes(normExp))) {
+      return cat.slug;
+    }
+
+    let score = 0;
+
+    // 2. Direct tokens from the custom category label (Arabic + English)
+    const labelTokens = normLabel
+      .split(/[\s/\-_،,&+()]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2 && !['و', 'من', 'في', 'مع', 'قسم', 'فئه', 'تصنيف'].includes(t));
+
+    for (const rawTok of labelTokens) {
+      const rootTok = stripArabicAffixes(rawTok);
+      const variants = Array.from(new Set([rawTok, rootTok].filter((v) => v.length >= 2)));
+      for (const v of variants) {
+        if (tokenMatchesText(normName, v)) {
+          score += 12;
+          break;
+        }
+        if (tokenMatchesText(normBrand, v)) {
+          score += 5;
+          break;
+        }
+        if (tokenMatchesText(normSpecs, v)) {
+          score += 2;
+          break;
+        }
+      }
+    }
+
+    // 3. Bilingual concept group matching (e.g. category label "بطاريات" -> matches "battery" in product name!)
+    for (const group of BILINGUAL_CONCEPT_GROUPS) {
+      const labelInGroup = group.some((kw) => {
+        const nk = normalizeArabicText(kw);
+        return (
+          tokenMatchesText(normLabel, nk) ||
+          labelTokens.some((lt) => {
+            const rl = stripArabicAffixes(lt);
+            const rk = stripArabicAffixes(nk);
+            return lt === nk || (rl.length >= 3 && rk.length >= 3 && (rl.includes(rk) || rk.includes(rl)));
+          })
+        );
+      });
+      if (!labelInGroup) continue;
+
+      let nameMatched = false;
+      let secondaryMatched = false;
+      for (const kw of group) {
+        const nk = normalizeArabicText(kw);
+        if (!nameMatched && tokenMatchesText(normName, nk)) {
+          nameMatched = true;
+          break;
+        }
+        if (!secondaryMatched && (tokenMatchesText(normBrand, nk) || tokenMatchesText(normSpecs, nk))) {
+          secondaryMatched = true;
+        }
+      }
+
+      if (nameMatched) {
+        // Strong match in product name!
+        score += 14;
+      } else if (secondaryMatched) {
+        // Weak signal from specs alone (won't override a main device unless nothing else matches)
+        score += 3;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestSlug = cat.slug;
+    }
+  }
+
+  // Require at least a clear name/brand match (score >= 8) so specs-only incidental words don't misclassify
+  return bestScore >= 8 ? bestSlug : null;
+}
+
+/**
+ * Classifies a product into its natural tech-store category based on name, specs, brand,
+ * optional explicit category text, AND user-created custom categories (checked FIRST!).
  */
 export function classifyProductNature(
   name: string,
   specs = '',
   brand = '',
   explicitCategory = '',
+  customCategories: StoreCategory[] = [],
 ): ProductCategory {
+  // 0. Check user-created custom categories FIRST (bilingual Arabic <-> English smart matching!)
+  const customMatch = matchCustomCategory(name, specs, brand, customCategories, explicitCategory);
+  if (customMatch) return customMatch;
+
   const exp = normalizeArabicText(explicitCategory);
   if (exp) {
     if (matchesAny(exp, ['ink', 'toner', 'حبر', 'احبار', 'تونر', 'مستهلك'])) return 'inks';
@@ -166,7 +332,73 @@ export function classifyProductNature(
     if (matchesAny(exp, ['laptop', 'لابتوب', 'لاب توب', 'محمول'])) return 'laptops';
   }
 
+  const normName = normalizeArabicText(name);
   const hay = normalizeArabicText(`${name} ${brand} ${specs}`);
+
+  // 0.5 Guard: Specific part/accessory explicitly in the product NAME (e.g. "Dell Latitude Battery" or "شاحن لابتوب HP")
+  // must NOT be hijacked by "Dell Latitude" / "لابتوب" below!
+  if (
+    matchesAny(normName, [
+      'battery',
+      'batteries',
+      'batt ',
+      'cmos',
+      'بطاري',
+      'بطاريه',
+      'charger',
+      'adapter',
+      'adaptor',
+      'شاحن',
+      'محول لابتوب',
+      'ssd',
+      'nvme',
+      'hdd',
+      'هارد',
+      'ram ',
+      'ddr3',
+      'ddr4',
+      'ddr5',
+      'رام',
+      'fan ',
+      'cooler',
+      'مروح',
+      'hinge',
+      'مفصل',
+      'dc jack',
+      'power supply',
+      'psu',
+      'ups',
+    ]) &&
+    !matchesAny(normName, ['لابتوب ', 'لاب توب ', 'laptop ', 'macbook '])
+  ) {
+    return 'components';
+  }
+  if (
+    matchesAny(normName, [
+      'mouse',
+      'ماوس',
+      'فاره',
+      'keyboard',
+      'كيبورد',
+      'headset',
+      'headphone',
+      'سماع',
+      'bag',
+      'backpack',
+      'شنط',
+      'حقيب',
+      'cable',
+      'كابل',
+      'كيبل',
+      'usb hub',
+      'موزع',
+      'stand',
+      'ستاند',
+    ]) &&
+    !matchesAny(normName, ['لابتوب ', 'لاب توب ', 'laptop ', 'macbook '])
+  ) {
+    return 'accessories';
+  }
 
   // 1. Inks & Toners first (so "حبر طابعة HP 85A" goes to inks, not printers)
   if (
@@ -732,7 +964,7 @@ export function resolveProductCategory(
   }
 
   const validBuiltIn: string[] = BUILT_IN_CATEGORY_KEYS;
-  const detected = classifyProductNature(product.name, product.specs, product.brand);
+  const detected = classifyProductNature(product.name, product.specs, product.brand, '', customCategories);
 
   // If the stored category isn't valid, use detected
   if (!validBuiltIn.includes(product.category)) {

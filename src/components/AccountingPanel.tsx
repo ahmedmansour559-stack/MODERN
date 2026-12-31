@@ -879,7 +879,13 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
         dateMs: getTsMs(inv.createdAt),
         dateLabel: formatShortDate(inv.createdAt),
         amount: amt,
-        summary: isCredit ? 'آجل' : 'نقدي',
+        summary: [
+          isCredit ? 'آجل' : 'نقدي',
+          inv.items?.length ? `${inv.items.length} صنف` : '',
+          inv.notes ? inv.notes.trim().slice(0, 60) : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
         items: (inv.items || []).map((it) => {
           const matchedProd =
             (it.productId ? productById.get(it.productId) : undefined) ||
@@ -958,7 +964,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
           paidReceipts,
           receiptCount,
           netDebt: Number(netDebt.toFixed(3)),
-          recentDealings: allDealings.slice(0, 3),
+          recentDealings: allDealings.slice(0, 2),
         };
       },
     );
@@ -2723,11 +2729,11 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                   );
                                 })()}
                               </td>
-                              <td className="py-1.5 px-2 text-[11px] min-w-[250px]" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+                              <td className="py-1.5 px-2 text-[11px] whitespace-normal break-words align-top" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
                                 {recentDealings.length === 0 ? (
                                   <span className="text-slate-400 text-[10.5px]">لا توجد تعاملات مسجلة بعد</span>
                                 ) : (
-                                  <div className="space-y-1">
+                                  <div className="space-y-1.5">
                                     {recentDealings.map((dl) => {
                                       const tagCls =
                                         dl.kind === 'purchase'
@@ -2736,7 +2742,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                             ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                             : 'bg-amber-50 text-amber-800 border-amber-200';
                                       return (
-                                        <div key={dl.id} className="flex flex-wrap items-center gap-1 leading-tight">
+                                        <div key={dl.id} className="flex flex-wrap items-center gap-x-1.5 gap-y-1 leading-relaxed whitespace-normal break-words">
                                           <span className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${tagCls}`}>
                                             {dl.docCode}
                                           </span>
@@ -4446,12 +4452,11 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                           </th>
                           <th className="py-2 px-2 text-start max-w-[230px]">اسم العميل</th>
                           <th className="py-2 px-2.5 text-end whitespace-nowrap w-40">الرصيد والحالة</th>
-                          <th className="py-2 px-2 text-start">آخر 3 فواتير / تعاملات ورموز الأصناف</th>
-                          <th className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap">إجمالي تعاملاته</th>
+                          <th className="py-2 px-2 text-start">آخر فاتورتين / تعاملات وتفاصيلها ورموز الأصناف</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {pagedCustomers.map(({ ledger, totalDealings, invoicesCount, netDebt, recentDealings }, cIdx) => {
+                        {pagedCustomers.map(({ ledger, netDebt, recentDealings }, cIdx) => {
                           const statusLabel = netDebt > 0 ? 'مدين' : netDebt < 0 ? 'دائن' : 'متزن';
                           const statusCls =
                             netDebt > 0
@@ -4550,11 +4555,15 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                   );
                                 })()}
                               </td>
-                              <td className="py-1.5 px-2 text-[11px] min-w-[250px]" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+                              <td
+                                className="py-1.5 px-2 text-[11px] whitespace-normal break-words align-top"
+                                onClick={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                              >
                                 {recentDealings.length === 0 ? (
-                                  <span className="text-slate-400 text-[10.5px]">لا توجد تعاملات مسجلة بعد</span>
+                                  <span className="text-slate-400 text-[10.5px]">لا توجد فواتير أو تعاملات مسجلة بعد</span>
                                 ) : (
-                                  <div className="space-y-1">
+                                  <div className="space-y-1.5">
                                     {recentDealings.map((dl) => {
                                       const tagCls =
                                         dl.kind === 'invoice_credit'
@@ -4565,19 +4574,22 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                               ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                               : 'bg-amber-50 text-amber-800 border-amber-200';
                                       return (
-                                        <div key={dl.id} className="flex flex-wrap items-center gap-1 leading-tight">
-                                          <span className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${tagCls}`}>
+                                        <div
+                                          key={dl.id}
+                                          className="flex flex-wrap items-center gap-x-1.5 gap-y-1 leading-relaxed whitespace-normal break-words"
+                                        >
+                                          <span className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-extrabold shrink-0 ${tagCls}`}>
                                             {dl.docCode}
                                           </span>
-                                          <span className="font-extrabold text-slate-800 tabular-nums text-[10.5px]">
+                                          <span className="font-extrabold text-slate-900 tabular-nums text-[10.5px] shrink-0">
                                             {formatOMR(dl.amount)}
                                           </span>
-                                          <span className="text-[10px] text-slate-500">
+                                          <span className="text-[10px] text-slate-600 whitespace-normal break-words">
                                             ({dl.summary} · {dl.dateLabel})
                                           </span>
                                           {dl.items.length > 0 && (
                                             <span className="inline-flex flex-wrap items-center gap-1">
-                                              {dl.items.slice(0, 5).map((it, iIdx) => (
+                                              {dl.items.map((it, iIdx) => (
                                                 <button
                                                   key={`${dl.id}-${iIdx}`}
                                                   type="button"
@@ -4625,27 +4637,12 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                                   {it.code}
                                                 </button>
                                               ))}
-                                              {dl.items.length > 5 && (
-                                                <span className="text-[9.5px] font-bold text-slate-400">
-                                                  +{dl.items.length - 5}
-                                                </span>
-                                              )}
                                             </span>
                                           )}
                                         </div>
                                       );
                                     })}
                                   </div>
-                                )}
-                              </td>
-                              <td className="hidden md:table-cell py-1.5 px-2 text-end text-[11px] tabular-nums whitespace-nowrap">
-                                <span className="font-extrabold text-sky-900">
-                                  {formatOMR(totalDealings)}
-                                </span>
-                                {invoicesCount > 0 && (
-                                  <span className="mr-1.5 inline-flex items-center rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
-                                    {invoicesCount} فاتورة
-                                  </span>
                                 )}
                               </td>
                             </tr>

@@ -1775,19 +1775,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     rows: ImportedProductRow[],
     onProgress: BulkImportProgressCb,
   ): Promise<BulkSaveResult> => {
-    const payloads: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>[] = rows.map((row) => ({
-      name: row.name,
-      brand: row.brand,
-      category: row.category,
-      price: row.price,
-      costPrice: row.costPrice,
-      stockQty: row.stockQty,
-      status: row.stockQty === 0 ? 'out_of_stock' : row.stockQty <= 3 ? 'low_stock' : 'in_stock',
-      warranty: row.warranty,
-      specs: row.specs,
-      imageUrl: getCategoryDefaultImage(row.category, row.name, row.specs, customCategories),
-      featured: false,
-    }));
+    const payloads: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>[] = rows.map((row) => {
+      const smartCategory = classifyProductNature(
+        row.name,
+        row.specs,
+        row.brand,
+        row.category,
+        customCategories,
+      );
+      return {
+        name: row.name,
+        brand: row.brand,
+        category: smartCategory,
+        price: row.price,
+        costPrice: row.costPrice,
+        stockQty: row.stockQty,
+        status: row.stockQty === 0 ? 'out_of_stock' : row.stockQty <= 3 ? 'low_stock' : 'in_stock',
+        warranty: row.warranty,
+        specs: row.specs,
+        imageUrl: getCategoryDefaultImage(smartCategory, row.name, row.specs, customCategories),
+        featured: false,
+      };
+    });
 
     let result: BulkSaveResult = { saved: 0, failed: 0 };
     if (onBulkImportProducts) {
@@ -1823,15 +1832,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setAutoClassifying(true);
     try {
       let updated = 0;
+      let matchedCustomCount = 0;
       for (const p of products) {
         if (p.isDemo) continue;
-        // Preserve products explicitly placed in a user-created custom store category
-        const isCustomCategory =
-          customCategories.some((c) => c.slug === p.category) ||
-          p.category.startsWith('cat_');
-        if (isCustomCategory) continue;
+        // Preserve products explicitly placed in an existing user-created custom store category
+        const isExistingCustomCategory = customCategories.some((c) => c.slug === p.category);
+        if (isExistingCustomCategory) continue;
 
-        const detectedCategory = classifyProductNature(p.name, p.specs, p.brand);
+        const detectedCategory = classifyProductNature(
+          p.name,
+          p.specs,
+          p.brand,
+          '',
+          customCategories,
+        );
+        const isNowCustom = customCategories.some((c) => c.slug === detectedCategory);
         const suggestedImage = getCategoryDefaultImage(detectedCategory, p.name, p.specs, customCategories);
         const needsCategoryChange = p.category !== detectedCategory;
         const needsImageChange =
@@ -1849,6 +1864,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               price: p.price,
               costPrice: p.costPrice ?? 0,
               stockQty: p.stockQty,
+              isService: isServiceProduct(p),
               status: p.status,
               warranty: p.warranty,
               specs: p.specs,
@@ -1858,10 +1874,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             p.id,
           );
           updated++;
+          if (needsCategoryChange && isNowCustom) matchedCustomCount++;
         }
       }
       if (updated > 0) {
-        onNotify(`تم توزيع ${updated} صنف على أقسامها الطبيعية وتحديث صورها تلقائياً.`, 'success');
+        const extra =
+          matchedCustomCount > 0 ? ` (منها ${matchedCustomCount} صنف طابق تصنيفاتك المخصصة)` : '';
+        onNotify(`تم توزيع ${updated} صنف على أقسامها الطبيعية بذكاء${extra}.`, 'success');
       } else {
         onNotify('جميع الأصناف مصنّفة وصورها محدثة بالفعل.', 'info');
       }

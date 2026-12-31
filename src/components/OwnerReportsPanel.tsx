@@ -1829,7 +1829,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     [supplierDebtRows],
   );
 
-  // Desktop keyboard navigation for Debts & Receivables tab (↑↓, Space, PgUp/PgDn, ←/→ to switch pane)
+  // Desktop keyboard navigation for Debts & Receivables tab (↑↓ rows, ←→ pages, Shift+←→ switch pane, Space select)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (subTab !== 'debts') return;
@@ -1843,17 +1843,20 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
           target.isContentEditable);
       if (inEditable) return;
 
-      if (e.key === 'ArrowLeft' && !e.altKey) {
-        e.preventDefault();
-        setActiveDebtPane('suppliers');
-        if (activeSupDebtIdx < 0 && pagedSupplierDebts.length > 0) setActiveSupDebtIdx(0);
-        return;
-      }
-      if (e.key === 'ArrowRight' && !e.altKey) {
-        e.preventDefault();
-        setActiveDebtPane('customers');
-        if (activeCustDebtIdx < 0 && pagedCustomerDebts.length > 0) setActiveCustDebtIdx(0);
-        return;
+      // Shift+ArrowLeft/Right explicitly switches between Customers and Suppliers debt panes
+      if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setActiveDebtPane('suppliers');
+          if (activeSupDebtIdx < 0 && pagedSupplierDebts.length > 0) setActiveSupDebtIdx(0);
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setActiveDebtPane('customers');
+          if (activeCustDebtIdx < 0 && pagedCustomerDebts.length > 0) setActiveCustDebtIdx(0);
+          return;
+        }
       }
 
       if (activeDebtPane === 'customers' && pagedCustomerDebts.length > 0) {
@@ -1869,13 +1872,23 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
           setActiveCustDebtIdx((prev) => (prev <= 0 ? 0 : prev - 1));
           return;
         }
-        if (e.key === 'PageDown' && safeCustDebtPage < custDebtTotalPages) {
+        if (
+          (e.key === 'PageDown' ||
+            (e.key === 'ArrowLeft' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          custDebtTotalPages > 1 &&
+          safeCustDebtPage < custDebtTotalPages
+        ) {
           e.preventDefault();
           setCustDebtPage((p) => Math.min(custDebtTotalPages, p + 1));
           setActiveCustDebtIdx(0);
           return;
         }
-        if (e.key === 'PageUp' && safeCustDebtPage > 1) {
+        if (
+          (e.key === 'PageUp' ||
+            (e.key === 'ArrowRight' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          custDebtTotalPages > 1 &&
+          safeCustDebtPage > 1
+        ) {
           e.preventDefault();
           setCustDebtPage((p) => Math.max(1, p - 1));
           setActiveCustDebtIdx(0);
@@ -1899,13 +1912,23 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
           setActiveSupDebtIdx((prev) => (prev <= 0 ? 0 : prev - 1));
           return;
         }
-        if (e.key === 'PageDown' && safeSupDebtPage < supDebtTotalPages) {
+        if (
+          (e.key === 'PageDown' ||
+            (e.key === 'ArrowLeft' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          supDebtTotalPages > 1 &&
+          safeSupDebtPage < supDebtTotalPages
+        ) {
           e.preventDefault();
           setSupDebtPage((p) => Math.min(supDebtTotalPages, p + 1));
           setActiveSupDebtIdx(0);
           return;
         }
-        if (e.key === 'PageUp' && safeSupDebtPage > 1) {
+        if (
+          (e.key === 'PageUp' ||
+            (e.key === 'ArrowRight' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          supDebtTotalPages > 1 &&
+          safeSupDebtPage > 1
+        ) {
           e.preventDefault();
           setSupDebtPage((p) => Math.max(1, p - 1));
           setActiveSupDebtIdx(0);

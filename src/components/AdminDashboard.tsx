@@ -60,6 +60,7 @@ import {
   getCategoryDefaultImage,
   getCategoryLabel,
   IMAGES,
+  isLegacyProductImageUrl,
   resolveProductCategory,
 } from '../data/catalog';
 import {
@@ -90,7 +91,9 @@ import {
   smartMatch,
 } from '../lib/smartSearch';
 import {
+  BUILT_IN_CATEGORY_KEYS,
   buildWhatsAppUrl,
+  CATEGORY_LABELS,
   formatOMR,
   formatShortDate,
   generateCode,
@@ -111,6 +114,7 @@ import {
   type OrderRecord,
   type OrderStatus,
   type Product,
+  type ProductCategory,
   type PurchaseRecord,
   type Quotation,
   type ReturnRecord,
@@ -583,6 +587,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [quickPriceId, setQuickPriceId] = useState<string | null>(null);
   const [quickPriceVal, setQuickPriceVal] = useState('');
   const [savingQuickPrice, setSavingQuickPrice] = useState(false);
+  const [savingCategoryId, setSavingCategoryId] = useState<string | null>(null);
+
+  const handleQuickCategoryChange = async (p: Product, nextCategory: ProductCategory) => {
+    if (!canEditProductPerm || p.isDemo) return;
+    const currentEffective = resolveProductCategory(p, customCategories);
+    if (nextCategory === p.category && nextCategory === currentEffective) return;
+    setSavingCategoryId(p.id);
+    try {
+      const defaultForOld = getCategoryDefaultImage(p.category, p.name, p.specs, customCategories);
+      const keepCustomImg =
+        Boolean(p.imageUrl) &&
+        !isLegacyProductImageUrl(p.imageUrl) &&
+        p.imageUrl !== defaultForOld;
+      const nextImage = keepCustomImg
+        ? p.imageUrl
+        : getCategoryDefaultImage(nextCategory, p.name, p.specs, customCategories);
+      await onSaveProduct(
+        {
+          name: p.name,
+          brand: p.brand || 'متنوع',
+          category: nextCategory,
+          price: p.price,
+          costPrice: Number(p.costPrice) || 0,
+          stockQty: Math.trunc(Number(p.stockQty) || 0),
+          isService: isServiceProduct(p),
+          status: p.status,
+          warranty: p.warranty || 'بدون ضمان',
+          specs: p.specs || 'لا توجد ملاحظات',
+          imageUrl: nextImage,
+          featured: Boolean(p.featured),
+        },
+        p.id,
+      );
+    } catch {
+      onNotify('تعذّر تحديث تصنيف الصنف، تحقق من الصلاحيات والاتصال.', 'error');
+    } finally {
+      setSavingCategoryId(null);
+    }
+  };
 
   const handleSaveQuickPrice = async (p: Product) => {
     const raw = Number(quickPriceVal);
@@ -1560,13 +1603,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           setActiveProductRowIdx((prev) => (prev <= 0 ? 0 : prev - 1));
           return;
         }
-        if (e.key === 'PageDown' && safeProdPage < prodTotalPages) {
+        if (
+          (e.key === 'PageDown' ||
+            (e.key === 'ArrowLeft' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          prodTotalPages > 1 &&
+          safeProdPage < prodTotalPages
+        ) {
           e.preventDefault();
           setProdPage((p) => Math.min(prodTotalPages, p + 1));
           setActiveProductRowIdx(0);
           return;
         }
-        if (e.key === 'PageUp' && safeProdPage > 1) {
+        if (
+          (e.key === 'PageUp' ||
+            (e.key === 'ArrowRight' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          prodTotalPages > 1 &&
+          safeProdPage > 1
+        ) {
           e.preventDefault();
           setProdPage((p) => Math.max(1, p - 1));
           setActiveProductRowIdx(0);
@@ -5363,6 +5416,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F2</kbd> صنف جديد</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F4</kbd> تعديل السعر</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">↑↓</kbd> تنقل</span>
+                <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">←→</kbd> الصفحات</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Space</kbd> اختيار</span>
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Alt+←→</kbd> التبويبات</span>
               </div>
@@ -5401,7 +5455,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <th className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap w-24">سعر الشراء</th>
                         )}
                         <th className="py-2 px-2 text-center whitespace-nowrap w-28">الكمية / الحالة</th>
-                        <th className="hidden sm:table-cell py-2 px-2 text-start">التصنيف</th>
+                        <th className="py-2 px-2 text-start whitespace-nowrap w-40">التصنيف</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -5497,8 +5551,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 </span>
                               </span>
                             </td>
-                            <td className="hidden sm:table-cell py-1.5 px-2 text-[11px] text-slate-500 whitespace-nowrap">
-                              {getCategoryLabel(effectiveCat, customCategories)}
+                            <td
+                              className="py-1 px-2 text-[11px] whitespace-nowrap"
+                              onClick={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                            >
+                              {canEditProductPerm && !p.isDemo ? (
+                                <select
+                                  aria-label={`تصنيف ${p.name}`}
+                                  value={effectiveCat}
+                                  disabled={savingCategoryId === p.id}
+                                  onChange={(e) =>
+                                    void handleQuickCategoryChange(
+                                      p,
+                                      e.target.value as ProductCategory,
+                                    )
+                                  }
+                                  className="w-full max-w-[160px] rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:border-sky-400 focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 focus:outline-none cursor-pointer disabled:opacity-50 transition-colors"
+                                >
+                                  {!(BUILT_IN_CATEGORY_KEYS as readonly string[]).includes(
+                                    effectiveCat,
+                                  ) &&
+                                    !customCategories.some((c) => c.slug === effectiveCat) && (
+                                      <option value={effectiveCat}>
+                                        {getCategoryLabel(effectiveCat, customCategories)}
+                                      </option>
+                                    )}
+                                  <optgroup label="التصنيفات الأساسية">
+                                    {BUILT_IN_CATEGORY_KEYS.map((catKey) => (
+                                      <option key={catKey} value={catKey}>
+                                        {CATEGORY_LABELS[catKey]}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                  {customCategories.length > 0 && (
+                                    <optgroup label="تصنيفات مخصصة">
+                                      {customCategories.map((cat) => (
+                                        <option key={cat.id} value={cat.slug}>
+                                          {cat.label}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                </select>
+                              ) : (
+                                <span className="text-slate-500">
+                                  {getCategoryLabel(effectiveCat, customCategories)}
+                                </span>
+                              )}
                             </td>
                           </tr>
                         );

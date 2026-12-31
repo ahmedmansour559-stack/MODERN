@@ -1128,11 +1128,11 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     [sortedCustomers, safeCustPage],
   );
 
-  // Desktop keyboard navigation for Suppliers & Customers (ArrowUp/Down, Enter, Space, F2, F4, PgUp/PgDn, Esc)
+  // Desktop keyboard navigation for Suppliers, Customers & Receipts (↑↓, ←→ pages, Enter, Space, F2, F4, PgUp/PgDn, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!rootRef.current || rootRef.current.offsetParent === null) return;
-      if (subTab !== 'suppliers' && subTab !== 'receivables') return;
+      if (subTab !== 'suppliers' && subTab !== 'receivables' && subTab !== 'receipts') return;
 
       if (e.key === 'Escape') {
         if (subTab === 'suppliers') {
@@ -1183,13 +1183,23 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
           setActiveSupplierRowIdx((prev) => (prev <= 0 ? 0 : prev - 1));
           return;
         }
-        if (e.key === 'PageDown' && safeSupPage < supTotalPages) {
+        if (
+          (e.key === 'PageDown' ||
+            (e.key === 'ArrowLeft' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          supTotalPages > 1 &&
+          safeSupPage < supTotalPages
+        ) {
           e.preventDefault();
           setSupPage((p) => Math.min(supTotalPages, p + 1));
           setActiveSupplierRowIdx(0);
           return;
         }
-        if (e.key === 'PageUp' && safeSupPage > 1) {
+        if (
+          (e.key === 'PageUp' ||
+            (e.key === 'ArrowRight' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          supTotalPages > 1 &&
+          safeSupPage > 1
+        ) {
           e.preventDefault();
           setSupPage((p) => Math.max(1, p - 1));
           setActiveSupplierRowIdx(0);
@@ -1241,13 +1251,23 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
           setActiveCustomerRowIdx((prev) => (prev <= 0 ? 0 : prev - 1));
           return;
         }
-        if (e.key === 'PageDown' && safeCustPage < custTotalPages) {
+        if (
+          (e.key === 'PageDown' ||
+            (e.key === 'ArrowLeft' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          custTotalPages > 1 &&
+          safeCustPage < custTotalPages
+        ) {
           e.preventDefault();
           setCustPage((p) => Math.min(custTotalPages, p + 1));
           setActiveCustomerRowIdx(0);
           return;
         }
-        if (e.key === 'PageUp' && safeCustPage > 1) {
+        if (
+          (e.key === 'PageUp' ||
+            (e.key === 'ArrowRight' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          custTotalPages > 1 &&
+          safeCustPage > 1
+        ) {
           e.preventDefault();
           setCustPage((p) => Math.max(1, p - 1));
           setActiveCustomerRowIdx(0);
@@ -1286,6 +1306,26 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
           }
         }
       }
+      if (subTab === 'receipts' && recTotalPages > 1) {
+        if (
+          (e.key === 'PageDown' ||
+            (e.key === 'ArrowLeft' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          safeRecPage < recTotalPages
+        ) {
+          e.preventDefault();
+          setRecPage((p) => Math.min(recTotalPages, p + 1));
+          return;
+        }
+        if (
+          (e.key === 'PageUp' ||
+            (e.key === 'ArrowRight' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)) &&
+          safeRecPage > 1
+        ) {
+          e.preventDefault();
+          setRecPage((p) => Math.max(1, p - 1));
+          return;
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -1301,6 +1341,8 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     supTotalPages,
     safeCustPage,
     custTotalPages,
+    safeRecPage,
+    recTotalPages,
     allowAddSupplier,
     allowAddCustomer,
     onUpdateSupplier,
@@ -2149,6 +2191,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F2</kbd> مورد جديد</span>
                   <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F4</kbd> سند صرف</span>
                   <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">↑↓</kbd> تنقل</span>
+                  <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">←→</kbd> الصفحات</span>
                   <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Space</kbd> اختيار</span>
                 </div>
 
@@ -3854,6 +3897,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F2</kbd> عميل جديد</span>
                   <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">F4</kbd> سند قبض</span>
                   <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">↑↓</kbd> تنقل</span>
+                  <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">←→</kbd> الصفحات</span>
                   <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Space</kbd> اختيار</span>
                 </div>
 

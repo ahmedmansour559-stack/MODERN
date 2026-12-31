@@ -853,6 +853,20 @@ export const InventoryAuditPanel: React.FC<InventoryAuditPanelProps> = ({
       }
       const tag = (e.target as HTMLElement | null)?.tagName;
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (!inInput && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && totalPagesRef.current > 1) {
+        if (e.key === 'ArrowLeft' && safePageRef.current < totalPagesRef.current) {
+          e.preventDefault();
+          setPage((p) => Math.min(totalPagesRef.current, p + 1));
+          setActiveRowIdx(0);
+          return;
+        }
+        if (e.key === 'ArrowRight' && safePageRef.current > 1) {
+          e.preventDefault();
+          setPage((p) => Math.max(1, p - 1));
+          setActiveRowIdx(0);
+          return;
+        }
+      }
       if (!inInput && e.key === '/') {
         e.preventDefault();
         searchInputRef.current?.focus();

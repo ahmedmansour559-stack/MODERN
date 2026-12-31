@@ -33,6 +33,7 @@ import {
   type LoadedExcelWorkbook,
 } from '../lib/excelUtils';
 import { smartMatch } from '../lib/smartSearch';
+import { scrollActiveRowIntoView, useViewportPageSize } from '../lib/useViewportPageSize';
 import {
   ExcelImportModal,
   type BulkImportProgressCb,
@@ -491,8 +492,8 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     workbook: LoadedExcelWorkbook;
   } | null>(null);
 
-  // Sorting, status filtering & 20-row pagination for Receivables, Debts (Suppliers), and Receipts
-  const PAGE_SIZE = 20;
+  // Sorting, status filtering & viewport-adaptive pagination for Receivables, Debts (Suppliers), and Receipts
+  const PAGE_SIZE = useViewportPageSize({ rowHeight: 38, chromeOffset: 380, minRows: 8, maxRows: 24 });
   const [supSearch, setSupSearch] = useState('');
   const [supSortBy, setSupSortBy] = useState<'name' | 'amount' | 'status'>('amount');
   const [supSortDir, setSupSortDir] = useState<'asc' | 'desc'>('desc');
@@ -1034,7 +1035,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const safeRecPage = Math.min(recPage, recTotalPages);
   const pagedReceipts = useMemo(
     () => filteredReceipts.slice((safeRecPage - 1) * PAGE_SIZE, safeRecPage * PAGE_SIZE),
-    [filteredReceipts, safeRecPage],
+    [filteredReceipts, safeRecPage, PAGE_SIZE],
   );
 
   const receiptsSummary = useMemo(() => {
@@ -1087,7 +1088,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const safeSupPage = Math.min(supPage, supTotalPages);
   const pagedSuppliers = useMemo(
     () => sortedSuppliers.slice((safeSupPage - 1) * PAGE_SIZE, safeSupPage * PAGE_SIZE),
-    [sortedSuppliers, safeSupPage],
+    [sortedSuppliers, safeSupPage, PAGE_SIZE],
   );
 
   const sortedCustomers = useMemo(() => {
@@ -1125,8 +1126,17 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const safeCustPage = Math.min(custPage, custTotalPages);
   const pagedCustomers = useMemo(
     () => sortedCustomers.slice((safeCustPage - 1) * PAGE_SIZE, safeCustPage * PAGE_SIZE),
-    [sortedCustomers, safeCustPage],
+    [sortedCustomers, safeCustPage, PAGE_SIZE],
   );
+
+  // Smoothly scroll highlighted supplier / customer row into view on arrow navigation or page flip
+  useEffect(() => {
+    if (subTab === 'suppliers' && activeSupplierRowIdx >= 0) {
+      scrollActiveRowIntoView(rootRef.current, 'suppliers');
+    } else if (subTab === 'receivables' && activeCustomerRowIdx >= 0) {
+      scrollActiveRowIntoView(rootRef.current, 'customers');
+    }
+  }, [subTab, activeSupplierRowIdx, safeSupPage, activeCustomerRowIdx, safeCustPage]);
 
   // Desktop keyboard navigation for Suppliers, Customers & Receipts (↑↓, ←→ pages, Enter, Space, F2, F4, PgUp/PgDn, Esc)
   useEffect(() => {
@@ -2234,6 +2244,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                           return (
                             <tr
                               key={supplier.id}
+                              data-kbd-active-row={isRowActive ? 'suppliers' : undefined}
                               title="ضغطة للتحديد · ضغطتان (أو Enter) لتعديل المورد · F4 لسند صرف مباشر"
                               onClick={() => setActiveSupplierRowIdx(sIdx)}
                               onDoubleClick={() => {
@@ -3940,6 +3951,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                           return (
                             <tr
                               key={ledger.id}
+                              data-kbd-active-row={isRowActive ? 'customers' : undefined}
                               title="ضغطة للتحديد · ضغطتان (أو Enter) لتعديل العميل · F4 لسند قبض مباشر"
                               onClick={() => setActiveCustomerRowIdx(cIdx)}
                               onDoubleClick={() => {

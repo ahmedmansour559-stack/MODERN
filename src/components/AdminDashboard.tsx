@@ -90,6 +90,7 @@ import {
   generateSmartProductCode,
   smartMatch,
 } from '../lib/smartSearch';
+import { scrollActiveRowIntoView, useViewportPageSize } from '../lib/useViewportPageSize';
 import {
   BUILT_IN_CATEGORY_KEYS,
   buildWhatsAppUrl,
@@ -577,8 +578,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     [feedbackList],
   );
 
-  // Products sorting, status filtering & 15-record pagination
-  const PRODUCTS_PAGE_SIZE = 15;
+  // Products sorting, status filtering & viewport-adaptive pagination
+  const PRODUCTS_PAGE_SIZE = useViewportPageSize({ rowHeight: 40, chromeOffset: 380, minRows: 8, maxRows: 24 });
+  const productsTableContainerRef = useRef<HTMLDivElement>(null);
   const [prodSearch, setProdSearch] = useState('');
   const [prodSortBy, setProdSortBy] = useState<'name' | 'amount' | 'status'>('name');
   const [prodSortDir, setProdSortDir] = useState<'asc' | 'desc'>('asc');
@@ -911,7 +913,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         (safeProdPage - 1) * PRODUCTS_PAGE_SIZE,
         safeProdPage * PRODUCTS_PAGE_SIZE,
       ),
-    [sortedProducts, safeProdPage],
+    [sortedProducts, safeProdPage, PRODUCTS_PAGE_SIZE],
   );
 
   // Lookup approved signature for any technician (from Technician record or Permissions usersList)
@@ -1676,6 +1678,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     prodTotalPages,
     onNotify,
   ]);
+
+  // Smoothly scroll highlighted product row into view on row navigation or page flip
+  useEffect(() => {
+    if (activeTab !== 'products' || activeProductRowIdx < 0) return;
+    scrollActiveRowIntoView(productsTableContainerRef.current, 'products');
+  }, [activeTab, activeProductRowIdx, safeProdPage]);
 
   const handleImportProductsExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -5421,7 +5429,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <span><kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] border border-slate-200">Alt+←→</kbd> التبويبات</span>
               </div>
 
-              <div className="rounded-xl bg-white border border-slate-200 overflow-x-auto">
+              <div ref={productsTableContainerRef} className="rounded-xl bg-white border border-slate-200 overflow-x-auto">
                 {pagedProducts.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-500">
                     {products.length === 0 ? 'لا توجد أصناف مسجلة حالياً.' : 'لا توجد أصناف مطابقة للفلتر.'}
@@ -5487,6 +5495,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         return (
                           <tr
                             key={p.id}
+                            data-kbd-active-row={isRowActive ? 'products' : undefined}
                             onClick={() => setActiveProductRowIdx(pIdx)}
                             onDoubleClick={() => {
                               setActiveProductRowIdx(pIdx);

@@ -38,6 +38,7 @@ import {
   ItemMovementReport,
   ServiceItemsCatalogBox,
 } from './SmartCategoryAndItemReports';
+import { CustomerStatementReport } from './CustomerStatementReport';
 import {
   buildPeriodWindow,
   formatMonthLabel,
@@ -47,6 +48,7 @@ import {
 } from '../lib/reportDateUtils';
 import { exportTableToExcel } from '../lib/excelUtils';
 import { smartMatch } from '../lib/smartSearch';
+import { scrollActiveRowIntoView, useViewportPageSize } from '../lib/useViewportPageSize';
 import {
   formatOMR,
   formatShortDate,
@@ -94,6 +96,7 @@ interface OwnerReportsPanelProps {
 
 type ReportTab =
   | 'overview'
+  | 'customer_statement'
   | 'categories'
   | 'item_movement'
   | 'services'
@@ -174,6 +177,14 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   );
 
   const [subTab, setSubTab] = useState<ReportTab>('overview');
+  const [statementCustomerKey, setStatementCustomerKey] = useState<string>('');
+  const openCustomerStatement = (customerKey: string) => {
+    setStatementCustomerKey(customerKey);
+    setSubTab('customer_statement');
+    window.requestAnimationFrame(() => {
+      reportsRootRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    });
+  };
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [copiedAll, setCopiedAll] = useState(false);
@@ -324,8 +335,8 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   const [filterToDate, setFilterToDate] = useState('');
   const [filterMinQty, setFilterMinQty] = useState('');
 
-  // Debts & Receivables tab: search, sort, balance filter & strict 20-record pagination
-  const DEBTS_PAGE_SIZE = 20;
+  // Debts & Receivables tab: search, sort, balance filter & viewport-adaptive pagination
+  const DEBTS_PAGE_SIZE = useViewportPageSize({ rowHeight: 36, chromeOffset: 420, minRows: 8, maxRows: 22 });
   const [custDebtSearch, setCustDebtSearch] = useState('');
   const [custDebtSortBy, setCustDebtSortBy] = useState<'amount' | 'name' | 'status'>('amount');
   const [custDebtSortDir, setCustDebtSortDir] = useState<'asc' | 'desc'>('desc');
@@ -1403,7 +1414,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
         (safeCustDebtPage - 1) * DEBTS_PAGE_SIZE,
         safeCustDebtPage * DEBTS_PAGE_SIZE,
       ),
-    [customerDebtRows, safeCustDebtPage],
+    [customerDebtRows, safeCustDebtPage, DEBTS_PAGE_SIZE],
   );
   const filteredCustDebtSum = useMemo(
     () => customerDebtRows.reduce((s, r) => s + r.netDebt, 0),
@@ -1822,7 +1833,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
         (safeSupDebtPage - 1) * DEBTS_PAGE_SIZE,
         safeSupDebtPage * DEBTS_PAGE_SIZE,
       ),
-    [supplierDebtRows, safeSupDebtPage],
+    [supplierDebtRows, safeSupDebtPage, DEBTS_PAGE_SIZE],
   );
   const filteredSupDebtSum = useMemo(
     () => supplierDebtRows.reduce((s, r) => s + r.netPayable, 0),
@@ -1899,6 +1910,11 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
           toggleRowSelect('debts_customers', pagedCustomerDebts[activeCustDebtIdx].ledger.id);
           return;
         }
+        if (e.key === 'Enter' && activeCustDebtIdx >= 0 && pagedCustomerDebts[activeCustDebtIdx]) {
+          e.preventDefault();
+          openCustomerStatement(`ledger:${pagedCustomerDebts[activeCustDebtIdx].ledger.id}`);
+          return;
+        }
       } else if (activeDebtPane === 'suppliers' && pagedSupplierDebts.length > 0) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
@@ -1955,6 +1971,16 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     safeSupDebtPage,
     supDebtTotalPages,
   ]);
+
+  // Keep active debt cursor row smoothly visible on screen when moving rows or flipping pages
+  useEffect(() => {
+    if (subTab !== 'debts') return;
+    if (activeDebtPane === 'customers' && activeCustDebtIdx >= 0) {
+      scrollActiveRowIntoView(reportsRootRef.current, 'debts_customers');
+    } else if (activeDebtPane === 'suppliers' && activeSupDebtIdx >= 0) {
+      scrollActiveRowIntoView(reportsRootRef.current, 'debts_suppliers');
+    }
+  }, [subTab, activeDebtPane, activeCustDebtIdx, safeCustDebtPage, activeSupDebtIdx, safeSupDebtPage]);
 
   const handleCopyAllNumbers = async () => {
     const { rows: target } = pickSelectedOrAll('marketing', filteredCustomers, (c) => c.key);
@@ -2481,6 +2507,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
       icon: <Landmark className="h-3.5 w-3.5" />,
     },
     { id: 'debts', label: 'المديونيات والديون', icon: <Wallet className="h-3.5 w-3.5" /> },
+    { id: 'customer_statement', label: 'كشف حساب عميل', icon: <FileText className="h-3.5 w-3.5" /> },
     { id: 'maintenance', label: `الصيانة (${tickets.length})`, icon: <Wrench className="h-3.5 w-3.5" /> },
     { id: 'custom', label: 'تقرير مخصص', icon: <Filter className="h-3.5 w-3.5" /> },
     { id: 'marketing', label: `العملاء (${financial.customers.length})`, icon: <Users className="h-3.5 w-3.5" /> },
@@ -4269,6 +4296,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                       <th className="py-1.5 px-2 text-start max-w-[200px]">العميل</th>
                       <th className="py-1.5 px-2 text-end whitespace-nowrap">الرصيد والحالة</th>
                       <th className="hidden sm:table-cell py-1.5 px-2 text-start whitespace-nowrap">الهاتف</th>
+                      <th className="py-1.5 px-1.5 text-center whitespace-nowrap w-16">كشف</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -4286,10 +4314,13 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                       return (
                         <tr
                           key={c.id}
+                          data-kbd-active-row={isRowActive ? 'debts_customers' : undefined}
+                          title="ضغطتان أو Enter لفتح كشف حساب العميل التفصيلي"
                           onClick={() => {
                             setActiveDebtPane('customers');
                             setActiveCustDebtIdx(idx);
                           }}
+                          onDoubleClick={() => openCustomerStatement(`ledger:${c.id}`)}
                           className={`cursor-pointer select-none transition-colors ${
                             isRowActive
                               ? 'bg-emerald-50 ring-2 ring-inset ring-emerald-400/80'
@@ -4330,6 +4361,16 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                           </td>
                           <td dir="ltr" className="hidden sm:table-cell py-1.5 px-2 text-[11px] font-mono text-slate-500 whitespace-nowrap text-right">
                             {c.phone || '—'}
+                          </td>
+                          <td className="py-1 px-1.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => openCustomerStatement(`ledger:${c.id}`)}
+                              className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-extrabold text-sky-800 hover:bg-sky-600 hover:text-white transition-colors"
+                            >
+                              <FileText className="h-3 w-3" />
+                              كشف
+                            </button>
                           </td>
                         </tr>
                       );
@@ -4514,6 +4555,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                       return (
                         <tr
                           key={s.id}
+                          data-kbd-active-row={isRowActive ? 'debts_suppliers' : undefined}
                           onClick={() => {
                             setActiveDebtPane('suppliers');
                             setActiveSupDebtIdx(idx);
@@ -5440,6 +5482,23 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
             );
           })()}
         </div>
+      )}
+
+      {subTab === 'customer_statement' && (
+        <CustomerStatementReport
+          customersLedger={customersLedger}
+          invoices={invoices}
+          receipts={receipts}
+          returnsLedger={returnsLedger}
+          tickets={tickets}
+          quotations={quotations}
+          orders={orders}
+          dateWindow={dateWindow}
+          selectedCustomerKey={statementCustomerKey}
+          onSelectCustomerKey={setStatementCustomerKey}
+          onOpenVoucherPrint={(v) => setPrintableVoucher(v)}
+          onNotify={onNotify}
+        />
       )}
 
       <VoucherPrintModal

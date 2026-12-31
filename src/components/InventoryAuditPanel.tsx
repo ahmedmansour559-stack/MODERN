@@ -526,6 +526,19 @@ export const InventoryAuditPanel: React.FC<InventoryAuditPanelProps> = ({
     rowRefs.current.length = pageItems.length;
   }, [pageItems.length]);
 
+  // Keep highlighted audit row smoothly visible when flipping pages or moving rows
+  useEffect(() => {
+    if (activeRowIdx < 0) return;
+    window.requestAnimationFrame(() => {
+      const tr = rowRefs.current[activeRowIdx];
+      if (!tr) return;
+      const rect = tr.getBoundingClientRect();
+      if (rect.top < 110 || rect.bottom > window.innerHeight - 70) {
+        tr.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    });
+  }, [safePage, activeRowIdx]);
+
   const registerRowRef = useCallback((idx: number, el: HTMLTableRowElement | null) => {
     rowRefs.current[idx] = el;
   }, []);

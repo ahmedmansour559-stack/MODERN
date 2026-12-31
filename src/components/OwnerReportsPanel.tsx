@@ -50,6 +50,7 @@ import { smartMatch } from '../lib/smartSearch';
 import {
   formatOMR,
   formatShortDate,
+  getExpenseDetails,
   INVOICE_STATUS_LABELS,
   isServiceProduct,
   QUOTATION_STATUS_LABELS,
@@ -753,6 +754,8 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
           ex.title,
           ex.category,
           ex.supplierName,
+          ex.referenceNumber,
+          ex.beneficiary,
           ex.createdByName,
           ex.notes,
         )
@@ -2110,16 +2113,44 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     exportTableToExcel({
       fileName: `expenses-report-${todayIso()}.xlsx`,
       sheetName: 'سندات الصرف',
-      headers: ['رقم السند', 'البيان', 'التصنيف / المورد', 'الحساب', 'التاريخ', 'المبلغ (ر.ع.)'],
-      rows: target.map((ex) => [
-        ex.voucherCode || `PAY-${ex.id.slice(0, 6).toUpperCase()}`,
-        ex.title,
-        ex.isSupplierPayment ? `سداد مورد: ${ex.supplierName || ''}` : ex.category,
-        TREASURY_ACCOUNT_LABELS[ex.paymentAccount || 'cash'].ar,
-        formatShortDate(ex.createdAt),
-        Number((Number(ex.amount) || 0).toFixed(3)),
-      ]),
-      totalsRow: ['الإجمالي', `${target.length} سند`, '', '', '', Number(sumAmt.toFixed(3))],
+      headers: [
+        'رقم السند',
+        'رقم الفاتورة / المعاملة',
+        'المستفيد / الجهة',
+        'البيان',
+        'التصنيف / المورد',
+        'الحساب',
+        'التاريخ',
+        'ضريبة VAT (ر.ع.)',
+        'المبلغ (ر.ع.)',
+      ],
+      rows: target.map((ex) => {
+        const det = getExpenseDetails(ex);
+        return [
+          ex.voucherCode || `PAY-${ex.id.slice(0, 6).toUpperCase()}`,
+          det.referenceNumber || '—',
+          det.beneficiary || '—',
+          ex.title,
+          ex.isSupplierPayment ? `سداد مورد: ${ex.supplierName || ''}` : ex.category,
+          TREASURY_ACCOUNT_LABELS[ex.paymentAccount || 'cash'].ar,
+          det.expenseDate || formatShortDate(ex.createdAt),
+          det.taxAmount > 0 ? Number(det.taxAmount.toFixed(3)) : 0,
+          Number((Number(ex.amount) || 0).toFixed(3)),
+        ];
+      }),
+      totalsRow: [
+        'الإجمالي',
+        '',
+        '',
+        `${target.length} سند`,
+        '',
+        '',
+        '',
+        Number(
+          target.reduce((s, ex) => s + getExpenseDetails(ex).taxAmount, 0).toFixed(3),
+        ),
+        Number(sumAmt.toFixed(3)),
+      ],
     });
     onNotify(
       isPartial
@@ -3895,6 +3926,8 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                             />
                           </th>
                           <th className="py-2.5 px-2 text-start">رقم السند</th>
+                          <th className="py-2.5 px-2 text-start">رقم الفاتورة / المعاملة</th>
+                          <th className="py-2.5 px-2 text-start">المستفيد</th>
                           <th className="py-2.5 px-2 text-start">البيان</th>
                           <th className="py-2.5 px-2 text-start">التصنيف / المورد</th>
                           <th className="py-2.5 px-2 text-start">الحساب المخصوم منه</th>
@@ -3906,6 +3939,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                       <tbody className="divide-y divide-slate-100">
                         {filteredExpenses.map((ex) => {
                           const checked = isRowSelected('expenses', ex.id);
+                          const det = getExpenseDetails(ex);
                           return (
                             <tr
                               key={ex.id}
@@ -3923,7 +3957,20 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                               <td className="py-2 px-2 font-mono font-bold text-rose-700 whitespace-nowrap">
                                 {ex.voucherCode || `PAY-${ex.id.slice(0, 6).toUpperCase()}`}
                               </td>
-                              <td className="py-2 px-2 font-bold text-slate-900">{ex.title}</td>
+                              <td className="py-2 px-2 font-mono font-bold text-sky-800 whitespace-nowrap">
+                                {det.referenceNumber || '—'}
+                              </td>
+                              <td className="py-2 px-2 font-semibold text-slate-800 whitespace-nowrap">
+                                {det.beneficiary || '—'}
+                              </td>
+                              <td className="py-2 px-2 font-bold text-slate-900">
+                                {ex.title}
+                                {det.taxAmount > 0 && (
+                                  <span className="mr-1.5 rounded bg-emerald-50 px-1 py-0.5 text-[10px] font-bold text-emerald-700">
+                                    ضريبة {formatOMR(det.taxAmount)}
+                                  </span>
+                                )}
+                              </td>
                               <td className="py-2 px-2 text-slate-600">
                                 {ex.isSupplierPayment ? (
                                   <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">

@@ -26,6 +26,11 @@ export interface ScannedExpenseResult {
   title: string;
   category: string;
   amount: number;
+  referenceNumber?: string;
+  beneficiary?: string;
+  expenseDate?: string;
+  taxAmount?: number;
+  taxNumber?: string;
   matchedSupplierId?: string;
   supplierName?: string;
   notes?: string;

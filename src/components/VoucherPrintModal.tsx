@@ -7,6 +7,7 @@ import { printDocumentReliably } from '../lib/printDocument';
 import {
   formatOMR,
   formatShortDate,
+  getExpenseDetails,
   TREASURY_ACCOUNT_LABELS,
   type CustomerReceiptRecord,
   type ExpenseRecord,
@@ -135,11 +136,14 @@ export const VoucherPrintModal: React.FC<VoucherPrintModalProps> = ({
   // =========================================================================
   const renderPaymentVoucher = (exp: ExpenseRecord) => {
     const code = exp.voucherCode || `PAY-${exp.id.slice(0, 6).toUpperCase()}`;
+    const det = getExpenseDetails(exp);
     const accountLabel = TREASURY_ACCOUNT_LABELS[exp.paymentAccount || 'cash'].ar;
-    const dateText = formatShortDate(exp.createdAt);
+    const dateText = det.expenseDate || formatShortDate(exp.createdAt);
     const amountWords = amountToArabicOMR(exp.amount);
     const payeeLabel =
-      exp.isSupplierPayment && exp.supplierName ? exp.supplierName : exp.title;
+      exp.isSupplierPayment && exp.supplierName
+        ? exp.supplierName
+        : det.beneficiary || exp.title;
 
     // DESIGN 1: CLASSIC OFFICIAL MTC STATIONERY
     if (designId === 'classic') {
@@ -225,9 +229,25 @@ export const VoucherPrintModal: React.FC<VoucherPrintModalProps> = ({
               <span className="col-span-4 font-bold text-slate-600">وذلك عن / Description:</span>
               <span className="col-span-8 font-semibold text-slate-800">
                 {exp.title}
-                {exp.notes ? ` — ${exp.notes}` : ''}
+                {det.cleanNotes ? ` — ${det.cleanNotes}` : ''}
               </span>
             </div>
+            {(det.referenceNumber || det.taxAmount > 0 || det.taxNumber) && (
+              <div className="grid grid-cols-12 px-4 py-2 text-xs bg-sky-50/40">
+                <span className="col-span-4 font-bold text-slate-600">تفاصيل الفاتورة / Ref & VAT:</span>
+                <span className="col-span-8 font-bold text-slate-900 flex flex-wrap gap-x-4 gap-y-1">
+                  {det.referenceNumber && (
+                    <span>رقم الفاتورة/المعاملة: <strong className="font-mono text-sky-900">{det.referenceNumber}</strong></span>
+                  )}
+                  {det.taxAmount > 0 && (
+                    <span>ضريبة VAT: <strong className="font-mono text-emerald-800">{formatOMR(det.taxAmount)}</strong></span>
+                  )}
+                  {det.taxNumber && (
+                    <span>الرقم الضريبي: <strong className="font-mono">{det.taxNumber}</strong></span>
+                  )}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Signatures + Optional Stamp */}
@@ -308,7 +328,15 @@ export const VoucherPrintModal: React.FC<VoucherPrintModalProps> = ({
                 <strong className="text-slate-900">{accountLabel}</strong> · التاريخ:{' '}
                 <strong className="tabular-nums text-slate-900">{dateText}</strong>
               </p>
-              {exp.notes && <p className="text-slate-600">ملاحظات: {exp.notes}</p>}
+              {(det.referenceNumber || det.taxAmount > 0 || det.taxNumber) && (
+                <p className="text-slate-700 font-semibold">
+                  {det.referenceNumber ? `رقم الفاتورة/المعاملة: ${det.referenceNumber}` : ''}
+                  {det.referenceNumber && det.taxAmount > 0 ? ' · ' : ''}
+                  {det.taxAmount > 0 ? `ضريبة VAT: ${formatOMR(det.taxAmount)}` : ''}
+                  {det.taxNumber ? ` · ضريبي: ${det.taxNumber}` : ''}
+                </p>
+              )}
+              {det.cleanNotes && <p className="text-slate-600">ملاحظات: {det.cleanNotes}</p>}
             </div>
             <div className="col-span-4 rounded-lg bg-rose-700 text-white p-3 text-center">
               <span className="block text-[10px] text-rose-100 font-bold">المبلغ المصروف</span>
@@ -423,8 +451,20 @@ export const VoucherPrintModal: React.FC<VoucherPrintModalProps> = ({
                 </td>
                 <td className="py-3 px-3 font-semibold text-slate-800 align-top">
                   {exp.title}
-                  {exp.notes && (
-                    <p className="text-[11px] text-slate-500 mt-1">{exp.notes}</p>
+                  {(det.referenceNumber || det.beneficiary || det.taxAmount > 0) && (
+                    <p className="text-[11px] font-bold text-sky-900 mt-1">
+                      {[
+                        det.referenceNumber ? `رقم الفاتورة/المعاملة: ${det.referenceNumber}` : '',
+                        det.beneficiary && !exp.isSupplierPayment ? `المستفيد: ${det.beneficiary}` : '',
+                        det.taxAmount > 0 ? `ضريبة VAT: ${formatOMR(det.taxAmount)}` : '',
+                        det.taxNumber ? `الرقم الضريبي: ${det.taxNumber}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
+                  {det.cleanNotes && (
+                    <p className="text-[11px] text-slate-500 mt-1">{det.cleanNotes}</p>
                   )}
                 </td>
                 <td className="py-3 px-3 text-center font-mono text-sm font-black text-slate-950 tabular-nums align-top">

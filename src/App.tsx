@@ -4088,6 +4088,11 @@ export default function App() {
     };
     const cleanPayload: Record<string, unknown> = { ...legacyPayload };
     if (data.voucherCode) cleanPayload.voucherCode = data.voucherCode;
+    if (data.referenceNumber) cleanPayload.referenceNumber = data.referenceNumber.trim().slice(0, 60);
+    if (data.beneficiary) cleanPayload.beneficiary = data.beneficiary.trim().slice(0, 120);
+    if (data.expenseDate) cleanPayload.expenseDate = data.expenseDate.trim().slice(0, 20);
+    if (typeof data.taxAmount === 'number' && data.taxAmount > 0) cleanPayload.taxAmount = Number(data.taxAmount.toFixed(3));
+    if (data.taxNumber) cleanPayload.taxNumber = data.taxNumber.trim().slice(0, 40);
     if (data.supplierId) cleanPayload.supplierId = data.supplierId;
     if (data.supplierName) cleanPayload.supplierName = data.supplierName;
     if (data.isSupplierPayment) cleanPayload.isSupplierPayment = true;
@@ -4098,14 +4103,32 @@ export default function App() {
       const code = (err as { code?: string })?.code || '';
       if (code === 'permission-denied') {
         const extra = [
-          data.voucherCode ? `سند: ${data.voucherCode}` : '',
-          data.supplierName ? `مورد: ${data.supplierName}` : '',
+          data.referenceNumber ? `رقم الفاتورة/المعاملة: ${data.referenceNumber.trim()}` : '',
+          data.beneficiary ? `المستفيد: ${data.beneficiary.trim()}` : '',
+          data.expenseDate ? `تاريخ الفاتورة: ${data.expenseDate.trim()}` : '',
+          typeof data.taxAmount === 'number' && data.taxAmount > 0 ? `ضريبة VAT: ${Number(data.taxAmount.toFixed(3))}` : '',
+          data.taxNumber ? `الرقم الضريبي: ${data.taxNumber.trim()}` : '',
           data.notes ?? '',
         ]
           .filter(Boolean)
           .join(' | ')
           .slice(0, 300);
-        await addDoc(collection(db, 'expenses'), { ...legacyPayload, notes: extra });
+        // Retry 1: keep known core expense fields + pack new fields into notes
+        try {
+          const coreFallback: Record<string, unknown> = { ...legacyPayload, notes: extra };
+          if (data.voucherCode) coreFallback.voucherCode = data.voucherCode;
+          if (data.supplierId) coreFallback.supplierId = data.supplierId;
+          if (data.supplierName) coreFallback.supplierName = data.supplierName;
+          if (data.isSupplierPayment) coreFallback.isSupplierPayment = true;
+          await addDoc(collection(db, 'expenses'), coreFallback);
+        } catch (err2) {
+          const code2 = (err2 as { code?: string })?.code || '';
+          if (code2 === 'permission-denied') {
+            await addDoc(collection(db, 'expenses'), { ...legacyPayload, notes: extra });
+          } else {
+            throw err2;
+          }
+        }
       } else {
         throw err;
       }

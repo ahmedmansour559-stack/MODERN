@@ -606,6 +606,7 @@ service cloud.firestore {
       return data.keys().hasAll(['title', 'category', 'amount', 'paymentAccount', 'createdBy', 'createdByName', 'createdAt'])
         && data.keys().hasOnly([
           'voucherCode', 'title', 'category', 'amount', 'paymentAccount',
+          'referenceNumber', 'beneficiary', 'expenseDate', 'taxAmount', 'taxNumber',
           'supplierId', 'supplierName', 'isSupplierPayment',
           'notes', 'createdBy', 'createdByName', 'createdAt'
         ])
@@ -614,6 +615,11 @@ service cloud.firestore {
         && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
         && data.amount is number && data.amount > 0 && data.amount <= 500000
         && data.paymentAccount in ['cash', 'bank_muscat', 'oman_arab_bank']
+        && (!('referenceNumber' in data) || (data.referenceNumber is string && data.referenceNumber.size() <= 60))
+        && (!('beneficiary' in data) || (data.beneficiary is string && data.beneficiary.size() <= 120))
+        && (!('expenseDate' in data) || (data.expenseDate is string && data.expenseDate.size() <= 20))
+        && (!('taxAmount' in data) || (data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 100000))
+        && (!('taxNumber' in data) || (data.taxNumber is string && data.taxNumber.size() <= 40))
         && (!('supplierId' in data) || (data.supplierId is string && data.supplierId.size() <= 128))
         && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 100))
         && (!('isSupplierPayment' in data) || data.isSupplierPayment is bool)

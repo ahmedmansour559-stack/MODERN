@@ -423,6 +423,11 @@ export interface ExpenseRecord {
   title: string;
   amount: number;
   paymentAccount: TreasuryAccount;
+  referenceNumber?: string;
+  beneficiary?: string;
+  expenseDate?: string;
+  taxAmount?: number;
+  taxNumber?: string;
   supplierId?: string;
   supplierName?: string;
   isSupplierPayment?: boolean;
@@ -430,6 +435,39 @@ export interface ExpenseRecord {
   createdBy: string;
   createdByName: string;
   createdAt?: Timestamp | null;
+}
+
+export function getExpenseDetails(exp: ExpenseRecord): {
+  referenceNumber: string;
+  beneficiary: string;
+  expenseDate: string;
+  taxAmount: number;
+  taxNumber: string;
+  cleanNotes: string;
+} {
+  const rawNotes = exp.notes || '';
+  const extractTag = (prefix: string) => {
+    const m = rawNotes.match(new RegExp(`(?:^|\\|\\s*)${prefix}:\\s*([^|]+)`));
+    return m ? m[1].trim() : '';
+  };
+  const referenceNumber = (exp.referenceNumber || extractTag('رقم الفاتورة/المعاملة') || '').trim();
+  const beneficiary = (exp.beneficiary || exp.supplierName || extractTag('المستفيد') || '').trim();
+  const expenseDate = (exp.expenseDate || extractTag('تاريخ الفاتورة') || '').trim();
+  const taxNumParsed = Number(extractTag('ضريبة VAT')) || 0;
+  const taxAmount = typeof exp.taxAmount === 'number' && exp.taxAmount > 0 ? exp.taxAmount : taxNumParsed;
+  const taxNumber = (exp.taxNumber || extractTag('الرقم الضريبي') || '').trim();
+  const cleanNotes = rawNotes
+    .split('|')
+    .map((p) => p.trim())
+    .filter(
+      (p) =>
+        p &&
+        !/^(رقم الفاتورة\/المعاملة|المستفيد|تاريخ الفاتورة|ضريبة VAT|الرقم الضريبي|سند|مورد):/.test(
+          p,
+        ),
+    )
+    .join(' | ');
+  return { referenceNumber, beneficiary, expenseDate, taxAmount, taxNumber, cleanNotes };
 }
 
 export interface CustomerReceiptRecord {

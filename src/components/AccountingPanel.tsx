@@ -47,6 +47,7 @@ import {
   formatOMR,
   formatShortDate,
   generateCode,
+  getExpenseDetails,
   TREASURY_ACCOUNT_LABELS,
   type CustomerLedger,
   type CustomerReceiptRecord,
@@ -647,6 +648,11 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const [expTitle, setExpTitle] = useState('');
   const [expAmount, setExpAmount] = useState('');
   const [expAccount, setExpAccount] = useState<TreasuryAccount>('cash');
+  const [expRefNumber, setExpRefNumber] = useState('');
+  const [expBeneficiary, setExpBeneficiary] = useState('');
+  const [expDate, setExpDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [expTaxAmount, setExpTaxAmount] = useState('');
+  const [expTaxNumber, setExpTaxNumber] = useState('');
   const [expNotes, setExpNotes] = useState('');
   const [expSearch, setExpSearch] = useState('');
   const [expAccountFilter, setExpAccountFilter] = useState<'all' | TreasuryAccount>('all');
@@ -2102,12 +2108,18 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 return;
               }
               const voucherCode = generateCode('PAY');
+              const parsedTaxAmt = Math.max(0, Number(expTaxAmount) || 0);
               const payload: Omit<ExpenseRecord, 'id' | 'createdAt'> = {
                 voucherCode,
                 category: expIsSupplierPayment ? 'سداد دين مورد' : expCategory,
                 title: effectiveTitle,
                 amount: amt,
                 paymentAccount: expAccount,
+                ...(expRefNumber.trim() ? { referenceNumber: expRefNumber.trim().slice(0, 60) } : {}),
+                ...(expBeneficiary.trim() ? { beneficiary: expBeneficiary.trim().slice(0, 120) } : {}),
+                ...(expDate.trim() ? { expenseDate: expDate.trim().slice(0, 20) } : {}),
+                ...(parsedTaxAmt > 0 ? { taxAmount: Number(parsedTaxAmt.toFixed(3)) } : {}),
+                ...(expTaxNumber.trim() ? { taxNumber: expTaxNumber.trim().slice(0, 40) } : {}),
                 notes: expNotes.trim().slice(0, 250),
                 createdBy: actorUid,
                 createdByName: actorName,
@@ -2130,6 +2142,10 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 }
                 setExpTitle('');
                 setExpAmount('');
+                setExpRefNumber('');
+                setExpBeneficiary('');
+                setExpTaxAmount('');
+                setExpTaxNumber('');
                 setExpNotes('');
                 if (expIsSupplierPayment) {
                   setExpSupplierId('');
@@ -2166,6 +2182,23 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                         if (data.title) setExpTitle(data.title.trim().slice(0, 140));
                         if (typeof data.amount === 'number' && data.amount > 0) {
                           setExpAmount(String(Number(data.amount.toFixed(3))));
+                        }
+                        if (data.referenceNumber) {
+                          setExpRefNumber(data.referenceNumber.trim().slice(0, 60));
+                        }
+                        if (data.beneficiary) {
+                          setExpBeneficiary(data.beneficiary.trim().slice(0, 120));
+                        } else if (data.supplierName) {
+                          setExpBeneficiary(data.supplierName.trim().slice(0, 120));
+                        }
+                        if (data.expenseDate && /^\d{4}-\d{2}-\d{2}$/.test(data.expenseDate.trim())) {
+                          setExpDate(data.expenseDate.trim());
+                        }
+                        if (typeof data.taxAmount === 'number' && data.taxAmount > 0) {
+                          setExpTaxAmount(String(Number(data.taxAmount.toFixed(3))));
+                        }
+                        if (data.taxNumber) {
+                          setExpTaxNumber(data.taxNumber.trim().slice(0, 40));
                         }
                         if (data.category) {
                           const matchedCat = allExpenseCategories.find(
@@ -2402,6 +2435,73 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   </select>
                 </div>
 
+                {/* Row 2b: Rich Voucher Details (Invoice/Tx #, Beneficiary, Date, VAT, Tax #) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 rounded-xl border border-rose-200/70 bg-white/80 p-3">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-1">
+                      رقم الفاتورة / المعاملة
+                    </label>
+                    <input
+                      type="text"
+                      dir="auto"
+                      placeholder="مثال: INV-445 / رقم التحويل"
+                      value={expRefNumber}
+                      onChange={(e) => setExpRefNumber(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-1">
+                      المستفيد / الجهة المستلمة
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="اسم الجهة / الشركة / المستلم"
+                      value={expBeneficiary}
+                      onChange={(e) => setExpBeneficiary(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-1">
+                      تاريخ الفاتورة / المصروف
+                    </label>
+                    <input
+                      type="date"
+                      value={expDate}
+                      onChange={(e) => setExpDate(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-1">
+                      مبلغ الضريبة VAT (ر.ع.)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      min={0}
+                      placeholder="0.000 (اختياري)"
+                      value={expTaxAmount}
+                      onChange={(e) => setExpTaxAmount(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-1">
+                      الرقم الضريبي للجهة
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      placeholder="OM1100... (اختياري)"
+                      value={expTaxNumber}
+                      onChange={(e) => setExpTaxNumber(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
                 {/* Row 3: Notes + Save + Save & Print */}
                 <div className="flex flex-col sm:flex-row gap-2.5">
                   <input
@@ -2437,6 +2537,11 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                           category: expCategory || 'مصروفات عامة',
                           amount: amt,
                           paymentAccount: expAccount,
+                          referenceNumber: expRefNumber.trim(),
+                          beneficiary: expBeneficiary.trim(),
+                          expenseDate: expDate.trim(),
+                          taxAmount: Math.max(0, Number(expTaxAmount) || 0),
+                          taxNumber: expTaxNumber.trim(),
                           isSupplierPayment: expIsSupplierPayment,
                           supplierId: chosenSup?.id || '',
                           supplierName: chosenSup?.name || '',
@@ -2528,20 +2633,37 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
               </p>
             ) : (
               <div className="divide-y divide-slate-100">
-                {filteredExpenses.map((exp) => (
+                {filteredExpenses.map((exp) => {
+                  const det = getExpenseDetails(exp);
+                  return (
                   <div
                     key={exp.id}
                     onClick={() => setPrintableVoucher({ kind: 'payment', record: exp })}
                     title="اضغط لفتح ومعاينة سند الصرف"
                     className="py-2 px-1.5 -mx-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-rose-50/50 transition-colors"
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
                       {exp.voucherCode && (
                         <span className="font-mono font-bold text-rose-700 shrink-0">
                           {exp.voucherCode}
                         </span>
                       )}
                       <span className="font-bold text-slate-900 truncate">{exp.title}</span>
+                      {det.referenceNumber && (
+                        <span className="rounded-md bg-sky-50 border border-sky-200 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-900 shrink-0">
+                          فاتورة/معاملة: {det.referenceNumber}
+                        </span>
+                      )}
+                      {det.beneficiary && !exp.isSupplierPayment && (
+                        <span className="rounded-md bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900 shrink-0">
+                          المستفيد: {det.beneficiary}
+                        </span>
+                      )}
+                      {det.taxAmount > 0 && (
+                        <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 tabular-nums shrink-0">
+                          ضريبة: {formatOMR(det.taxAmount)}
+                        </span>
+                      )}
                       {exp.isSupplierPayment ? (
                         <span className="rounded-md bg-amber-100 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 shrink-0">
                           سداد مورد: {exp.supplierName || 'مورد'}
@@ -2553,7 +2675,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       )}
                       <span className="hidden sm:inline text-slate-500 truncate">
                         · {TREASURY_ACCOUNT_LABELS[exp.paymentAccount || 'cash'].ar} ·{' '}
-                        {exp.createdByName} · {formatShortDate(exp.createdAt)}
+                        {exp.createdByName} · {det.expenseDate || formatShortDate(exp.createdAt)}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
@@ -2603,7 +2725,8 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

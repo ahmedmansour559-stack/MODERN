@@ -324,6 +324,11 @@ export default function App() {
   const [savingCat, setSavingCat] = useState(false);
   const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
   const [catalogLoaded, setCatalogLoaded] = useState(false);
+  const [pendingImportProgress, setPendingImportProgress] = useState<{
+    done: number;
+    total: number;
+    label: string;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<ProductCategory | 'all'>('all');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -936,7 +941,7 @@ export default function App() {
       if (lastMirroredRefsRef.current[col] === arr) continue;
       dirtyEntries.push([col, arr]);
     }
-    if (dirtyEntries.length === 0) return;
+    if (dirtyEntries.length === 0 || pendingImportProgress) return;
 
     let idleHandle: number | null = null;
     const runMirror = () => {
@@ -1015,6 +1020,7 @@ export default function App() {
     technicians,
     shortages,
     feedbackList,
+    pendingImportProgress,
   ]);
 
   // When running on the Local LAN Server without internet, bootstrap locally stored SQLite records
@@ -2593,407 +2599,121 @@ export default function App() {
     }
   };
 
-  const handleRefreshAllStoreImages = async (options?: {
-    silent?: boolean;
-    sizePreset?: 'compact' | 'balanced' | 'sharp';
-    liveWebSearch?: boolean;
-  }): Promise<number> => {
-    if (!auth.currentUser || !(isOwner || permissions.manageProducts)) {
-      if (!options?.silent) {
-        showToast('لا تملك صلاحية تحديث صور أصناف المتجر.', 'warning');
-      }
-      return 0;
-    }
+  // Permanently purge the 10 legacy demo/test tickets & store orders (MTC-7101..7105, ORD-8101..8105) if still present
+  const demoOpsCleanupDoneRef = useRef(false);
+  useEffect(() => {
+    if (demoOpsCleanupDoneRef.current) return;
+    if (!auth.currentUser || !isOwner) return;
+    const sampleTicketIds = new Set([
+      'sample-ticket-7101',
+      'sample-ticket-7102',
+      'sample-ticket-7103',
+      'sample-ticket-7104',
+      'sample-ticket-7105',
+    ]);
+    const sampleTicketCodes = new Set(['MTC-7101', 'MTC-7102', 'MTC-7103', 'MTC-7104', 'MTC-7105']);
+    const sampleOrderIds = new Set([
+      'sample-order-8101',
+      'sample-order-8102',
+      'sample-order-8103',
+      'sample-order-8104',
+      'sample-order-8105',
+    ]);
+    const sampleOrderCodes = new Set(['ORD-8101', 'ORD-8102', 'ORD-8103', 'ORD-8104', 'ORD-8105']);
 
-    let resolveWebFn:
-      | ((
-          p: Product,
-          cats: StoreCategory[],
-          opts: { sizePreset?: 'compact' | 'balanced' | 'sharp'; liveWebSearch?: boolean },
-        ) => Promise<string>)
-      | null = null;
-    if (options?.liveWebSearch) {
-      const mod = await import('./lib/webProductImages');
-      resolveWebFn = mod.resolveBestWebPhotoForProduct;
-    }
+    const demoTickets = tickets.filter(
+      (tk) => sampleTicketIds.has(tk.id) || sampleTicketCodes.has(tk.ticketCode),
+    );
+    const demoOrders = orders.filter(
+      (ord) => sampleOrderIds.has(ord.id) || sampleOrderCodes.has(ord.orderCode),
+    );
+    if (demoTickets.length === 0 && demoOrders.length === 0) return;
 
-    const updates: Array<{ id: string; imageUrl: string }> = [];
-    for (const p of remoteProducts) {
-      const nextImg = resolveWebFn
-        ? await resolveWebFn(p, storeCategories, {
-            sizePreset: options?.sizePreset || 'balanced',
-            liveWebSearch: true,
-          })
-        : resolveProductImage({ ...p, imageUrl: '' }, storeCategories);
-      if (nextImg && nextImg.length <= 295 && p.imageUrl !== nextImg) {
-        updates.push({ id: p.id, imageUrl: nextImg });
-      }
-    }
-
-    if (updates.length === 0) {
-      if (!options?.silent) {
-        showToast('جميع صور أصناف المتجر محدثة بالفعل بصور واقعية مضغوطة.', 'info');
-      }
-      return 0;
-    }
-    try {
-      const chunkSize = 350;
-      for (let i = 0; i < updates.length; i += chunkSize) {
-        const slice = updates.slice(i, i + chunkSize);
-        const batch = writeBatch(db);
-        slice.forEach((item) => {
-          batch.update(doc(db, 'products', item.id), {
-            imageUrl: item.imageUrl,
-            updatedAt: serverTimestamp(),
-          });
-        });
-        await batch.commit();
-      }
-      await loadProducts();
-      if (!options?.silent) {
-        showToast(
-          `تم استبدال وتحديث صور ${updates.length} صنفاً بصور واقعية مضغوطة من الويب`,
-          'success',
-        );
-      }
-      return updates.length;
-    } catch (error) {
-      if (!options?.silent) {
-        showToast('تعذّر تحديث بعض صور الأصناف، حاول مرة أخرى.', 'error');
-      }
-      console.warn('Refresh store images warning:', error);
-      return 0;
-    }
-  };
-
-  const handleSeedSampleOperations = async (options?: { silent?: boolean }): Promise<number> => {
-    const uid = auth.currentUser?.uid;
-    if (!uid || !(isOwner || permissions.manageMaintenance || permissions.manageOrders)) {
-      if (!options?.silent) {
-        showToast('لا تملك صلاحية إضافة كروت الصيانة أو طلبات المتجر.', 'warning');
-      }
-      return 0;
-    }
-
-    const canSeedTickets = isOwner || permissions.manageMaintenance;
-    const canSeedOrders = isOwner || permissions.manageOrders;
-    const existingTicketCodes = new Set(tickets.map((tk) => tk.ticketCode));
-    const existingOrderCodes = new Set(orders.map((o) => o.orderCode));
-
-    const sampleTickets = [
-      {
-        docId: 'sample-ticket-7101',
-        ticketCode: 'MTC-7101',
-        customerName: 'سالم بن سعيد الشنفري',
-        customerPhone: '99412830',
-        serviceMode: 'in_shop' as ServiceMode,
-        source: 'online' as const,
-        deviceType: 'لابتوب',
-        deviceBrand: 'Dell Latitude 5430',
-        issueSummary: 'توقف الشاشة فجأة عند التشغيل مع وميض في مؤشر الشحن',
-        area: 'السعادة',
-        address: 'تسليم داخل المركز — شارع 23 يوليو',
-        preferredSlot: 'اليوم مساءً (5:00 - 8:00 م)',
-        status: 'diagnosing' as TicketStatus,
-        quoteAmount: 0,
-        quoteNote: 'قيد الفحص الكهربائي لدائرة الشاشة واللوحة الأم',
-      },
-      {
-        docId: 'sample-ticket-7102',
-        ticketCode: 'MTC-7102',
-        customerName: 'فاطمة بنت علي الرواس',
-        customerPhone: '98234510',
-        serviceMode: 'in_shop' as ServiceMode,
-        source: 'admin' as const,
-        deviceType: 'طابعة / سكانر',
-        deviceBrand: 'HP LaserJet Pro M404',
-        issueSummary: 'سحب ورق مزدوج وتجعد الأوراق مع خطوط سوداء خفيفة بالطباعة',
-        area: 'صلالة الوسطى',
-        address: 'مكتب المحاسبة — وسط المدينة',
-        preferredSlot: 'غداً صباحاً (10:00 ص)',
-        status: 'quoted' as TicketStatus,
-        quoteAmount: 18,
-        quoteNote: 'تبديل رول السحب وتنظيف وحدة السخان بالكامل',
-      },
-      {
-        docId: 'sample-ticket-7103',
-        ticketCode: 'MTC-7103',
-        customerName: 'خالد بن محمد الكثيري',
-        customerPhone: '97156204',
-        serviceMode: 'in_shop' as ServiceMode,
-        source: 'online' as const,
-        deviceType: 'لابتوب',
-        deviceBrand: 'Lenovo ThinkPad T14',
-        issueSummary: 'ارتفاع حرارة الجهاز وصوت مرتفع من المروحة مع ضعف البطارية',
-        area: 'عوقد الشمالية',
-        address: 'تسليم في المركز',
-        preferredSlot: 'اليوم (4:00 - 6:00 م)',
-        status: 'in_progress' as TicketStatus,
-        quoteAmount: 24,
-        quoteNote: 'تبديل بطارية أصلية + تنظيف المروحة وتغيير المعجون الحراري',
-      },
-      {
-        docId: 'sample-ticket-7104',
-        ticketCode: 'MTC-7104',
-        customerName: 'مريم بنت حمد المرهون',
-        customerPhone: '96380912',
-        serviceMode: 'in_shop' as ServiceMode,
-        source: 'admin' as const,
-        deviceType: 'كمبيوتر مكتبي',
-        deviceBrand: 'ASUS Studio PC',
-        issueSummary: 'بطء شديد في إقلاع النظام والحاجة لترقية القرص الصلب إلى NVMe',
-        area: 'الدهاريز',
-        address: 'تسليم داخل المركز',
-        preferredSlot: 'جاهز للاستلام اليوم',
-        status: 'ready' as TicketStatus,
-        quoteAmount: 35,
-        quoteNote: 'تم تركيب قرص 1TB NVMe وتثبيت ويندوز 11 والبرامج الأساسية',
-      },
-      {
-        docId: 'sample-ticket-7105',
-        ticketCode: 'MTC-7105',
-        customerName: 'طارق بن ناصر باعمر',
-        customerPhone: '95812467',
-        serviceMode: 'on_site' as ServiceMode,
-        source: 'online' as const,
-        deviceType: 'شبكة وراوتر',
-        deviceBrand: 'TP-Link Deco Mesh',
-        issueSummary: 'ضعف تغطية الواي فاي في الطابق العلوي والحاجة لربط نقاط توزيع جديدة',
-        area: 'صلالة الجديدة',
-        address: 'فيلا رقم 14 بالقرب من مسجد الشنفري',
-        preferredSlot: 'غداً عصراً (5:00 م)',
-        status: 'received' as TicketStatus,
-        quoteAmount: 0,
-        quoteNote: '',
-      },
-    ];
-
-    const catalogPool = products.length > 0 ? products : STARTER_PRODUCTS.map((p, idx) => ({
-      ...p,
-      id: `starter-${idx + 1}`,
-      createdAt: null,
-      updatedAt: null,
-    }));
-    const pickItem = (idx: number, qty = 1) => {
-      const p = catalogPool[idx % catalogPool.length] || STARTER_PRODUCTS[0];
-      const img = resolveProductImage(p, storeCategories);
-      return {
-        productId: 'id' in p && p.id ? p.id : `starter-${idx + 1}`,
-        name: p.name.slice(0, 120),
-        price: Number(p.price) || 15,
-        costPrice: Number(p.costPrice) || 10,
-        qty,
-        imageUrl: img.slice(0, 300),
-      };
-    };
-
-    const sampleOrders = [
-      {
-        docId: 'sample-order-8101',
-        orderCode: 'ORD-8101',
-        customerName: 'عبدالله بن سالم الهنائي',
-        customerPhone: '99184520',
-        deliveryMethod: 'delivery' as DeliveryMethod,
-        deliveryArea: 'السعادة',
-        deliverySlot: 'اليوم مساءً (6:00 - 9:00 م)',
-        deliveryFee: 2,
-        paymentMethod: 'cod' as const,
-        paymentReference: '',
-        address: 'حي السعادة الجنوبية — شارع المجمع الرياضي',
-        items: [pickItem(0, 1)],
-        notes: 'يرجى التواصل قبل وصول المندوب بـ 15 دقيقة',
-        status: 'new' as OrderStatus,
-      },
-      {
-        docId: 'sample-order-8102',
-        orderCode: 'ORD-8102',
-        customerName: 'نورة بنت سعيد المعشني',
-        customerPhone: '98541209',
-        deliveryMethod: 'pickup' as DeliveryMethod,
-        deliveryArea: 'صلالة الوسطى',
-        deliverySlot: 'استلام من المحل اليوم',
-        deliveryFee: 0,
-        paymentMethod: 'bank_muscat' as const,
-        paymentReference: 'BM-774920',
-        address: 'استلام مباشر من المعرض — شارع 23 يوليو',
-        items: [pickItem(3, 1)],
-        notes: 'تم التحويل عبر تطبيق بنك مسقط',
-        status: 'confirmed' as OrderStatus,
-      },
-      {
-        docId: 'sample-order-8103',
-        orderCode: 'ORD-8103',
-        customerName: 'ياسر بن خلفان البلوشي',
-        customerPhone: '97423180',
-        deliveryMethod: 'delivery' as DeliveryMethod,
-        deliveryArea: 'عوقد الشمالية',
-        deliverySlot: 'غداً صباحاً (10:00 ص - 1:00 م)',
-        deliveryFee: 2,
-        paymentMethod: 'online_card' as const,
-        paymentReference: 'CARD-5581',
-        address: 'عوقد الشمالية — مربع ج — بناية 8',
-        items: [pickItem(1, 1)],
-        notes: 'طلب تغليف محكم مع الفاتورة الضريبية',
-        status: 'preparing' as OrderStatus,
-      },
-      {
-        docId: 'sample-order-8104',
-        orderCode: 'ORD-8104',
-        customerName: 'أمل بنت راشد الحارثي',
-        customerPhone: '96198430',
-        deliveryMethod: 'pickup' as DeliveryMethod,
-        deliveryArea: 'صلالة الجديدة',
-        deliverySlot: 'جاهز للاستلام من المركز',
-        deliveryFee: 0,
-        paymentMethod: 'oman_arab_bank' as const,
-        paymentReference: 'OAB-33910',
-        address: 'استلام من المحل',
-        items: [pickItem(4, 2)],
-        notes: 'تجهيز ضمان المركز مع الطلب',
-        status: 'ready' as OrderStatus,
-      },
-      {
-        docId: 'sample-order-8105',
-        orderCode: 'ORD-8105',
-        customerName: 'هيثم بن عوض المشيخي',
-        customerPhone: '95309142',
-        deliveryMethod: 'delivery' as DeliveryMethod,
-        deliveryArea: 'الدهاريز',
-        deliverySlot: 'تم التسليم',
-        deliveryFee: 1.5,
-        paymentMethod: 'cod' as const,
-        paymentReference: '',
-        address: 'الدهاريز الشمالية — مقابل الحديقة',
-        items: [pickItem(2, 1)],
-        notes: 'تم التسليم والتحصيل بنجاح',
-        status: 'completed' as OrderStatus,
-      },
-    ];
-
-    try {
-      const batch = writeBatch(db);
-      let addedCount = 0;
-
-      if (canSeedTickets) {
-        sampleTickets.forEach((tk) => {
-          if (existingTicketCodes.has(tk.ticketCode)) return;
-          const ref = doc(db, 'maintenance', tk.docId);
-          batch.set(ref, {
-            ticketCode: tk.ticketCode,
-            ownerId: uid,
-            customerName: tk.customerName,
-            customerPhone: tk.customerPhone,
-            serviceMode: tk.serviceMode,
-            source: tk.source,
-            deviceType: tk.deviceType,
-            deviceBrand: tk.deviceBrand,
-            issueSummary: tk.issueSummary,
-            area: tk.area,
-            address: tk.address,
-            preferredSlot: tk.preferredSlot,
-            status: tk.status,
-            quoteAmount: tk.quoteAmount,
-            quoteNote: tk.quoteNote,
-            assignedTechId: '',
-            assignedTechName: '',
-            partsUsed: [],
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          addedCount += 1;
-        });
-      }
-
-      if (canSeedOrders) {
-        sampleOrders.forEach((ord) => {
-          if (existingOrderCodes.has(ord.orderCode)) return;
-          const itemsTotal = ord.items.reduce(
-            (sum, it) => sum + Number(it.price || 0) * Number(it.qty || 1),
-            0,
-          );
-          const ref = doc(db, 'orders', ord.docId);
-          batch.set(ref, {
-            orderCode: ord.orderCode,
-            ownerId: uid,
-            customerName: ord.customerName,
-            customerPhone: ord.customerPhone,
-            deliveryMethod: ord.deliveryMethod,
-            deliveryArea: ord.deliveryArea,
-            deliverySlot: ord.deliverySlot,
-            deliveryFee: ord.deliveryFee,
-            paymentMethod: ord.paymentMethod,
-            paymentReference: ord.paymentReference,
-            address: ord.address,
-            items: ord.items,
-            totalAmount: Number((itemsTotal + ord.deliveryFee).toFixed(3)),
-            notes: ord.notes,
-            status: ord.status,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          addedCount += 1;
-        });
-      }
-
-      if (addedCount === 0) {
-        if (!options?.silent) {
-          showToast('الكروت التجريبية للصيانة والمتجر مسجّلة بالفعل.', 'info');
-        }
-        return 0;
-      }
-
-      await batch.commit();
+    demoOpsCleanupDoneRef.current = true;
+    void (async () => {
       try {
-        localStorage.setItem('mtc_sample_ops_seeded_v1', '1');
-      } catch {
-        // ignore storage restrictions
+        const batch = writeBatch(db);
+        demoTickets.forEach((tk) => batch.delete(doc(db, 'maintenance', tk.id)));
+        demoOrders.forEach((ord) => batch.delete(doc(db, 'orders', ord.id)));
+        await batch.commit();
+        showToast(
+          `تم تنظيف ${demoTickets.length + demoOrders.length} كروت تجريبية قديمة (صيانة/متجر) نهائياً`,
+          'info',
+        );
+      } catch (err) {
+        demoOpsCleanupDoneRef.current = false;
+        console.warn('Demo sample ops cleanup warning:', err);
       }
-      if (!options?.silent) {
-        showToast(`تم تسجيل ${addedCount} كروت تجريبية (صيانة + متجر) بنجاح`, 'success');
-      }
-      return addedCount;
-    } catch (error) {
-      if (!options?.silent) {
-        showToast('تعذّر إضافة الكروت التجريبية، تحقق من الاتصال والصلاحيات.', 'error');
-      }
-      console.warn('Seed sample operations warning:', error);
-      return 0;
-    }
-  };
+    })();
+  }, [isOwner, tickets, orders]);
 
-  // Auto-clean legacy deleted product_* URLs in Firestore once for authorized staff/owner
-  const autoImageSyncDoneRef = useRef(false);
+  // Automatic staged Sahl Excel products import (Owner session on local server -> Cloud Firestore + Local SQLite)
+  const pendingSahlImportStartedRef = useRef(false);
   useEffect(() => {
-    if (autoImageSyncDoneRef.current) return;
-    if (!auth.currentUser || !(isOwner || permissions.manageProducts)) return;
-    if (remoteProducts.length === 0) return;
-    const hasLegacy = remoteProducts.some((p) => isLegacyProductImageUrl(p.imageUrl) && p.imageUrl.includes('/assets/images/product_'));
-    if (!hasLegacy) return;
-    autoImageSyncDoneRef.current = true;
-    handleRefreshAllStoreImages({ silent: true });
-  }, [remoteProducts, isOwner, permissions.manageProducts]);
+    if (pendingSahlImportStartedRef.current) return;
+    if (!isLocalLanOrigin() || !isOwner || !auth.currentUser || !catalogLoaded) return;
+    pendingSahlImportStartedRef.current = true;
 
-  // One-time guarded seed of sample Maintenance tickets & Store orders for owner/admin
-  const autoSampleOpsSeedDoneRef = useRef(false);
-  useEffect(() => {
-    if (autoSampleOpsSeedDoneRef.current) return;
-    if (!auth.currentUser || !canAccessAdmin) return;
-    if (!(isOwner || (permissions.manageMaintenance && permissions.manageOrders))) return;
-    try {
-      if (localStorage.getItem('mtc_sample_ops_seeded_v1') === '1') {
-        autoSampleOpsSeedDoneRef.current = true;
-        return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`${window.location.origin}/api/local/pending-import`, {
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          ok?: boolean;
+          pending?: {
+            items?: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>[];
+            source?: string;
+          } | null;
+        };
+        const items = json?.pending?.items;
+        if (!Array.isArray(items) || items.length === 0 || cancelled) return;
+
+        setPendingImportProgress({
+          done: 0,
+          total: items.length,
+          label: 'جاري مزامنة واستيراد أصناف سهل بالكامل بدون تكرار...',
+        });
+
+        const result = await handleBulkImportProducts(items, (done, total) => {
+          if (!cancelled) {
+            setPendingImportProgress({
+              done,
+              total,
+              label: 'جاري مزامنة واستيراد أصناف سهل بالكامل بدون تكرار...',
+            });
+          }
+        });
+
+        if (result.saved > 0 && result.failed < items.length) {
+          await fetch(`${window.location.origin}/api/local/pending-import/done`, {
+            method: 'POST',
+          }).catch(() => {});
+          showToast(
+            `تم استيراد أصناف سهل بنجاح: تحديث ${result.updated ?? 0} صنف موجود وإضافة ${result.added ?? 0} صنف جديد (الإجمالي ${result.saved} صنف بدون تكرار)`,
+            'success',
+          );
+        } else {
+          pendingSahlImportStartedRef.current = false;
+          showToast(
+            `تعذّر إكمال استيراد الأصناف: ${result.firstError || 'تحقق من اتصال الإنترنت'}`,
+            'error',
+          );
+        }
+      } catch (err) {
+        pendingSahlImportStartedRef.current = false;
+        console.warn('Pending Sahl import error:', err);
+      } finally {
+        if (!cancelled) setPendingImportProgress(null);
       }
-    } catch {
-      // continue
-    }
-    const timer = window.setTimeout(() => {
-      if (autoSampleOpsSeedDoneRef.current) return;
-      autoSampleOpsSeedDoneRef.current = true;
-      handleSeedSampleOperations({ silent: true });
-    }, 1500);
-    return () => window.clearTimeout(timer);
-  }, [canAccessAdmin, isOwner, permissions.manageMaintenance, permissions.manageOrders]);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOwner, catalogLoaded, user]);
 
   const handleSaveProduct = async (
     data: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
@@ -3086,23 +2806,27 @@ export default function App() {
   const handleBulkImportProducts = async (
     items: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>[],
     onProgress?: (savedSoFar: number, total: number) => void,
-  ): Promise<{ saved: number; failed: number; firstError?: string }> => {
+  ): Promise<{ saved: number; updated: number; added: number; failed: number; firstError?: string }> => {
     if (!auth.currentUser || !emailVerifiedOrStaff) {
       showToast('يرجى تسجيل الدخول بحساب مفعّل أولاً لحفظ المنتجات', 'warning');
       return {
         saved: 0,
+        updated: 0,
+        added: 0,
         failed: items.length,
         firstError: 'يجب تسجيل الدخول بحساب مصرح له ومفعّل أولاً.',
       };
     }
 
+    const normKey = (name: string) => name.replace(/\s+/g, ' ').trim().toLowerCase();
+
     const sanitizeProduct = (data: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>) => {
-      const rawName = (data.name || '').trim();
+      const rawName = (data.name || '').replace(/\s+/g, ' ').trim();
       const cleanName = (rawName.length === 1 ? `صنف ${rawName}` : rawName).slice(0, 120);
       const cleanBrand = ((data.brand || '').trim() || 'متنوع').slice(0, 60);
-      const rawSpecs = (data.specs || '').trim().slice(0, 400);
-      const cleanSpecs =
-        rawSpecs.length >= 2 ? rawSpecs : `${cleanBrand} — ${cleanName}`.slice(0, 400);
+      const rawSpecs = stripNegStockTag((data.specs || '').trim()).slice(0, 360);
+      const baseSpecs =
+        rawSpecs.length >= 2 ? rawSpecs : `${cleanBrand} — ${cleanName}`.slice(0, 360);
       const cleanCat = /^[a-z0-9_-]{2,40}$/.test(String(data.category || ''))
         ? data.category
         : 'accessories';
@@ -3111,6 +2835,18 @@ export default function App() {
         category: cleanCat,
         name: cleanName,
       });
+      const resolvedQty = detectedService
+        ? 0
+        : Number.isFinite(data.stockQty)
+          ? Math.max(-9999, Math.min(9999, Math.round(Number(data.stockQty))))
+          : 0;
+      const resolvedStatus: Product['status'] = detectedService
+        ? 'in_stock'
+        : resolvedQty <= 0
+          ? 'out_of_stock'
+          : resolvedQty <= 3
+            ? 'low_stock'
+            : 'in_stock';
       return {
         name: cleanName,
         category: cleanCat,
@@ -3119,43 +2855,112 @@ export default function App() {
         costPrice: Number.isFinite(data.costPrice)
           ? Math.max(0, Math.min(50000, Number(data.costPrice)))
           : 0,
-        stockQty: detectedService
-          ? 0
-          : Number.isFinite(data.stockQty)
-            ? Math.max(0, Math.min(9999, Math.trunc(Number(data.stockQty))))
-            : 0,
+        stockQty: resolvedQty,
         isService: detectedService,
-        status: detectedService ? 'in_stock' : data.status,
+        status: resolvedStatus,
         warranty: ((data.warranty || '').trim() || 'ضمان المركز').slice(0, 80),
-        specs: cleanSpecs,
+        specs: encodeNegStockSpecs(baseSpecs, resolvedQty),
         imageUrl: ((data.imageUrl || '').trim() || IMAGES.laptopPro).slice(0, 300),
         featured: Boolean(data.featured),
       };
     };
 
-    let saved = 0;
+    // Map existing products by normalized name to UPDATE instead of creating duplicates
+    const existingByName = new Map<string, Product>();
+    for (const p of remoteProducts) {
+      const k = normKey(p.name || '');
+      if (k && !existingByName.has(k)) existingByName.set(k, p);
+    }
+
+    // Deduplicate incoming items by normalized name
+    const dedupedIncoming: ReturnType<typeof sanitizeProduct>[] = [];
+    const seenIncoming = new Set<string>();
     let failed = 0;
     let firstError: string | undefined;
-    // Keep batch size moderate (50 for owner, 10 for staff) to avoid Firestore rule lookup limits and mobile write throttling
-    const CHUNK_SIZE = isOwner ? 50 : 10;
+    for (const raw of items) {
+      const clean = sanitizeProduct(raw);
+      if (clean.name.length < 2 || clean.specs.length < 2) {
+        failed += 1;
+        if (!firstError) firstError = 'بعض الصفوف تحتوي على اسم صنف أقل من حرفين.';
+        continue;
+      }
+      const k = normKey(clean.name);
+      if (seenIncoming.has(k)) continue;
+      seenIncoming.add(k);
+      dedupedIncoming.push(clean);
+    }
+
+    let saved = 0;
+    let updated = 0;
+    let added = 0;
+    const CHUNK_SIZE = isOwner ? 80 : 15;
     const colRef = collection(db, 'products');
-    const total = items.length;
+    const total = dedupedIncoming.length;
     onProgress?.(0, total);
 
-    const commitWithRetry = async (docsToSave: ReturnType<typeof sanitizeProduct>[]) => {
+    const buildOpPayload = (
+      docData: ReturnType<typeof sanitizeProduct>,
+      forceNonNegStock: boolean,
+    ) => {
+      const safeQty = forceNonNegStock && docData.stockQty < 0 ? 0 : docData.stockQty;
+      const safeSpecs = encodeNegStockSpecs(stripNegStockTag(docData.specs), docData.stockQty);
+      const existing = existingByName.get(normKey(docData.name));
+      if (existing) {
+        return {
+          mode: 'update' as const,
+          id: existing.id,
+          data: {
+            name: docData.name,
+            category: docData.category || existing.category,
+            brand: docData.brand || existing.brand || 'متنوع',
+            price: docData.price > 0 ? docData.price : Number(existing.price || 0),
+            costPrice: docData.costPrice > 0 ? docData.costPrice : Number(existing.costPrice || 0),
+            stockQty: safeQty,
+            isService: docData.isService,
+            status: docData.status,
+            warranty: existing.warranty || docData.warranty,
+            specs: safeSpecs,
+            imageUrl: existing.imageUrl || docData.imageUrl,
+            featured: Boolean(existing.featured),
+            updatedAt: serverTimestamp(),
+          },
+        };
+      }
+      return {
+        mode: 'create' as const,
+        id: '',
+        data: {
+          ...docData,
+          stockQty: safeQty,
+          specs: safeSpecs,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      };
+    };
+
+    const commitChunk = async (
+      chunkDocs: ReturnType<typeof sanitizeProduct>[],
+      forceNonNegStock: boolean,
+    ) => {
       let lastErr: unknown;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const batch = writeBatch(db);
-          docsToSave.forEach((docData) => {
-            batch.set(doc(colRef), {
-              ...docData,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+          let chunkUpdated = 0;
+          let chunkAdded = 0;
+          chunkDocs.forEach((docData) => {
+            const op = buildOpPayload(docData, forceNonNegStock);
+            if (op.mode === 'update') {
+              batch.update(doc(db, 'products', op.id), op.data);
+              chunkUpdated += 1;
+            } else {
+              batch.set(doc(colRef), op.data);
+              chunkAdded += 1;
+            }
           });
           await batch.commit();
-          return;
+          return { chunkUpdated, chunkAdded };
         } catch (err) {
           lastErr = err;
           const code = (err as { code?: string })?.code || '';
@@ -3166,42 +2971,69 @@ export default function App() {
       throw lastErr;
     };
 
-    for (let i = 0; i < total; i += CHUNK_SIZE) {
-      const chunk = items.slice(i, i + CHUNK_SIZE);
-      const validDocs = chunk
-        .map(sanitizeProduct)
-        .filter((d) => d.name.length >= 2 && d.specs.length >= 2);
-      const skippedInChunk = chunk.length - validDocs.length;
-      failed += skippedInChunk;
-      if (skippedInChunk > 0 && !firstError) {
-        firstError = 'بعض الصفوف تحتوي على اسم صنف أقل من حرفين.';
-      }
-      if (validDocs.length === 0) {
-        onProgress?.(saved, total);
-        continue;
-      }
+    let useNonNegFallback = false;
 
+    for (let i = 0; i < total; i += CHUNK_SIZE) {
+      const chunk = dedupedIncoming.slice(i, i + CHUNK_SIZE);
       try {
-        await commitWithRetry(validDocs);
-        saved += validDocs.length;
+        const { chunkUpdated, chunkAdded } = await commitChunk(chunk, useNonNegFallback);
+        saved += chunk.length;
+        updated += chunkUpdated;
+        added += chunkAdded;
         onProgress?.(saved, total);
         if (i + CHUNK_SIZE < total) {
-          await new Promise((r) => window.setTimeout(r, 50));
+          await new Promise((r) => window.setTimeout(r, 40));
         }
       } catch (batchErr) {
+        const code = (batchErr as { code?: string })?.code || '';
+        const hasNegInChunk = chunk.some((d) => d.stockQty < 0);
+        if (code === 'permission-denied' && hasNegInChunk && !useNonNegFallback) {
+          try {
+            useNonNegFallback = true;
+            const { chunkUpdated, chunkAdded } = await commitChunk(chunk, true);
+            saved += chunk.length;
+            updated += chunkUpdated;
+            added += chunkAdded;
+            onProgress?.(saved, total);
+            continue;
+          } catch {
+            // fall through to row-by-row
+          }
+        }
         if (!firstError) {
           firstError = batchErr instanceof Error ? batchErr.message : String(batchErr);
         }
-        // Fallback row-by-row for this chunk so 1 rejected row never aborts valid rows
-        for (const docData of validDocs) {
+        for (const docData of chunk) {
           try {
-            await addDoc(colRef, {
-              ...docData,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            const op = buildOpPayload(docData, useNonNegFallback);
+            if (op.mode === 'update') {
+              await updateDoc(doc(db, 'products', op.id), op.data);
+              updated += 1;
+            } else {
+              await addDoc(colRef, op.data);
+              added += 1;
+            }
             saved += 1;
           } catch (rowErr) {
+            const rowCode = (rowErr as { code?: string })?.code || '';
+            if (rowCode === 'permission-denied' && docData.stockQty < 0 && !useNonNegFallback) {
+              try {
+                useNonNegFallback = true;
+                const op = buildOpPayload(docData, true);
+                if (op.mode === 'update') {
+                  await updateDoc(doc(db, 'products', op.id), op.data);
+                  updated += 1;
+                } else {
+                  await addDoc(colRef, op.data);
+                  added += 1;
+                }
+                saved += 1;
+                onProgress?.(saved, total);
+                continue;
+              } catch {
+                // count failed below
+              }
+            }
             failed += 1;
             if (!firstError) {
               firstError = rowErr instanceof Error ? rowErr.message : String(rowErr);
@@ -3213,7 +3045,7 @@ export default function App() {
     }
 
     await loadProducts();
-    return { saved, failed, firstError };
+    return { saved, updated, added, failed, firstError };
   };
 
   const handleDeleteProduct = async (id: string) => {
@@ -5505,8 +5337,6 @@ export default function App() {
                 hasRemoteProducts={remoteProducts.length > 0}
                 onNotify={showToast}
                 onSeedCatalog={handleSeedCatalog}
-                onSeedSampleOperations={handleSeedSampleOperations}
-                onRefreshStoreImages={handleRefreshAllStoreImages}
                 onClearRecords={handleClearRecords}
                 onSaveProduct={handleSaveProduct}
                 onUpdateProductStock={handleUpdateProductStock}
@@ -5743,6 +5573,32 @@ export default function App() {
       )}
 
       {/* Modals & Drawers */}
+      {pendingImportProgress && (
+        <div
+          dir="rtl"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-[120] w-[min(92vw,460px)] rounded-2xl border border-emerald-300 bg-white/95 backdrop-blur-md px-4 py-3 shadow-2xl"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-emerald-900">
+            <span>{pendingImportProgress.label}</span>
+            <span className="tabular-nums text-emerald-700">
+              {pendingImportProgress.done} / {pendingImportProgress.total}
+            </span>
+          </div>
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-emerald-100">
+            <div
+              className="h-full rounded-full bg-emerald-600 transition-all duration-200"
+              style={{
+                width: `${Math.min(
+                  100,
+                  Math.round(
+                    (pendingImportProgress.done / Math.max(1, pendingImportProgress.total)) * 100,
+                  ),
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
       <AuthModal
         open={authModalOpen}
         purpose={authModalPurpose}

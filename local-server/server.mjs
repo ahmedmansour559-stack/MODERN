@@ -403,6 +403,30 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, collections, stats: storage.getStats() }, req);
     }
 
+    // 2d. Staged Sahl Products Import queue (consumed once by authenticated Owner session -> Firestore + SQLite)
+    if (pathname === '/api/local/pending-import' && req.method === 'GET') {
+      const pendingPath = path.join(DATA_DIR, 'pending-sahl-products-import.json');
+      if (!fs.existsSync(pendingPath)) {
+        return sendJson(res, 200, { ok: true, pending: null }, req);
+      }
+      try {
+        const parsed = JSON.parse(fs.readFileSync(pendingPath, 'utf8'));
+        return sendJson(res, 200, { ok: true, pending: parsed }, req);
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, message: String(err) }, req);
+      }
+    }
+
+    if (pathname === '/api/local/pending-import/done' && req.method === 'POST') {
+      const pendingPath = path.join(DATA_DIR, 'pending-sahl-products-import.json');
+      try {
+        if (fs.existsSync(pendingPath)) fs.unlinkSync(pendingPath);
+      } catch {
+        // ignore
+      }
+      return sendJson(res, 200, { ok: true }, req);
+    }
+
     // 3. Receive fresh Firebase Auth ID token from Owner/Admin browser to power background Delta Sync
     if (pathname === '/api/local/auth-token' && req.method === 'POST') {
       const body = await readJsonBody(req);

@@ -66,11 +66,6 @@ import {
   resolveProductCategory,
 } from '../data/catalog';
 import {
-  WEB_IMAGE_SIZE_PRESETS,
-  type WebImageSizePreset,
-} from '../lib/webProductImages';
-import {
-  downloadExcelTemplate,
   exportTableToExcel,
   loadExcelWorkbook,
   type ImportedProductRow,
@@ -218,12 +213,6 @@ interface AdminDashboardProps {
   hasRemoteProducts: boolean;
   onNotify: (msg: string, tone?: ToastTone) => void;
   onSeedCatalog: () => Promise<void>;
-  onSeedSampleOperations?: () => Promise<number>;
-  onRefreshStoreImages?: (options?: {
-    silent?: boolean;
-    sizePreset?: WebImageSizePreset;
-    liveWebSearch?: boolean;
-  }) => Promise<number>;
   onClearRecords?: (collections: string[]) => Promise<number>;
   onSaveProduct: (
     data: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
@@ -395,8 +384,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   hasRemoteProducts,
   onNotify,
   onSeedCatalog,
-  onSeedSampleOperations,
-  onRefreshStoreImages,
   onClearRecords,
   onSaveProduct,
   onUpdateProductStock,
@@ -1264,9 +1251,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [convertingOrderId, setConvertingOrderId] = useState<string | null>(null);
   const [initialEditInvoiceId, setInitialEditInvoiceId] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
-  const [seedingSampleOps, setSeedingSampleOps] = useState(false);
-  const [refreshingImages, setRefreshingImages] = useState(false);
-  const [storeImageSizePreset, setStoreImageSizePreset] = useState<WebImageSizePreset>('balanced');
   const [activeProductRowIdx, setActiveProductRowIdx] = useState<number>(-1);
   const [splitOpsMode, setSplitOpsMode] = useState<'split' | 'tickets' | 'orders'>('split');
   const [clearModalOpen, setClearModalOpen] = useState(false);
@@ -5220,41 +5204,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     التصنيفات (+ جديد)
                   </button>
                 )}
-                {onRefreshStoreImages && (
-                  <div className="inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50/80 p-0.5 gap-1">
-                    <select
-                      aria-label="حجم صور الويب"
-                      value={storeImageSizePreset}
-                      onChange={(e) => setStoreImageSizePreset(e.target.value as WebImageSizePreset)}
-                      className="h-7 rounded-md border border-emerald-200 bg-white px-1.5 text-[11px] font-bold text-emerald-900 focus:outline-none"
-                    >
-                      {Object.values(WEB_IMAGE_SIZE_PRESETS).map((preset) => (
-                        <option key={preset.id} value={preset.id}>
-                          {preset.labelAr}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={refreshingImages}
-                      onClick={async () => {
-                        setRefreshingImages(true);
-                        try {
-                          await onRefreshStoreImages({
-                            sizePreset: storeImageSizePreset,
-                            liveWebSearch: false,
-                          });
-                        } finally {
-                          setRefreshingImages(false);
-                        }
-                      }}
-                      className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-600 px-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      <Globe className="h-3.5 w-3.5" />
-                      {refreshingImages ? 'جارٍ التحديث...' : 'تحديث صور المتجر من الويب'}
-                    </button>
-                  </div>
-                )}
                 {canEditProductPerm && (
                   <button
                     type="button"
@@ -5266,14 +5215,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {autoClassifying ? 'جاري التوزيع...' : 'تصنيف تلقائي'}
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => downloadExcelTemplate('products')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700"
-                >
-                  <Download className="h-3.5 w-3.5 text-sky-600" />
-                  قالب Excel
-                </button>
                 {canAddProductPerm && (
                   <button
                     type="button"

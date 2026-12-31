@@ -6,6 +6,7 @@ import {
   doc,
   getDoc,
   serverTimestamp,
+  Timestamp,
   updateDoc,
 } from 'firebase/firestore';
 import {
@@ -153,6 +154,31 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+function getTodayIsoLocal(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function extractIsoFromTimestamp(ts: unknown): string {
+  if (!ts) return getTodayIsoLocal();
+  let d: Date | null = null;
+  if (ts instanceof Date) d = ts;
+  else if (typeof ts === 'string' || typeof ts === 'number') d = new Date(ts);
+  else if (typeof (ts as { toDate?: () => Date }).toDate === 'function') {
+    d = (ts as { toDate: () => Date }).toDate();
+  }
+  if (!d || Number.isNaN(d.getTime())) return getTodayIsoLocal();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function isoDateToLocalDate(iso: string): Date {
+  const today = getTodayIsoLocal();
+  if (!iso || iso === today) return new Date();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!m) return new Date();
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+}
+
 function round3(n: number): number {
   return Number((Number.isFinite(n) ? n : 0).toFixed(3));
 }
@@ -228,9 +254,10 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
   } | null>(null);
   const [saveErrorDiag, setSaveErrorDiag] = useState<string | null>(null);
 
-  // Active saved invoice & editable invoice number
+  // Active saved invoice, editable invoice number & editable invoice date (defaults to today)
   const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(initialInvoiceId);
   const [invoiceCode, setInvoiceCode] = useState<string>(() => generateCode('INV'));
+  const [invoiceDate, setInvoiceDate] = useState<string>(() => getTodayIsoLocal());
   const [nowClock] = useState<Date>(() => new Date());
 
   // Linked source (optional import from maintenance/order/quotation)
@@ -324,6 +351,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     (inv: Invoice) => {
       setActiveInvoiceId(inv.id);
       setInvoiceCode(inv.invoiceCode);
+      setInvoiceDate(extractIsoFromTimestamp(inv.createdAt));
       setLinkedType(inv.linkedType || 'none');
       setLinkedId(inv.linkedId || '');
       setLinkedCode(inv.linkedCode || '');
@@ -398,6 +426,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
   const handleNewInvoice = useCallback(() => {
     setActiveInvoiceId(null);
     setInvoiceCode(generateCode('INV'));
+    setInvoiceDate(getTodayIsoLocal());
     setLinkedType('none');
     setLinkedId('');
     setLinkedCode('');
@@ -1335,6 +1364,8 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           }
           onNotify(`تم تحديث فاتورة البيع ${existingInv.invoiceCode} بنجاح.`, 'success');
         } else {
+          const chosenDateObj = isoDateToLocalDate(invoiceDate);
+          const createdAtField = Timestamp.fromDate(chosenDateObj);
           const baseCreatePayload: Record<string, unknown> = {
             invoiceCode: safeInvoiceCode,
             linkedType: linkedId ? linkedType : 'none',
@@ -1359,7 +1390,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             lastPrintedBy: '',
             createdBy: effectiveActorId,
             createdByName: cleanStaffName,
-            createdAt: serverTimestamp(),
+            createdAt: createdAtField,
             updatedAt: serverTimestamp(),
           };
           if (hasValidSig) {
@@ -1407,7 +1438,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
                 notes: notesWithTax,
                 createdBy: effectiveActorId,
                 createdByName: cleanStaffName,
-                createdAt: serverTimestamp(),
+                createdAt: createdAtField,
                 updatedAt: serverTimestamp(),
               });
             }
@@ -1451,7 +1482,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             staffSignedName: cleanStaffName,
             createdBy: effectiveActorId,
             createdByName: cleanStaffName,
-            createdAt: new Date(),
+            createdAt: chosenDateObj,
             updatedAt: new Date(),
           });
           onNotify(`تم حفظ فاتورة البيع ${safeInvoiceCode} بنجاح.`, 'success');
@@ -1615,6 +1646,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       notes,
       additionType,
       invoiceCode,
+      invoiceDate,
       paymentChoice,
       approvedStaffSignature,
       actorName,
@@ -1970,7 +2002,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       customerSignedName: saved?.customerSignedName,
       createdBy: saved?.createdBy || actorId,
       createdByName: saved?.createdByName || actorName || 'إدارة المركز',
-      createdAt: saved?.createdAt ?? null,
+      createdAt: saved?.createdAt ?? isoDateToLocalDate(invoiceDate),
       updatedAt: saved?.updatedAt ?? null,
     };
   }, [
@@ -1981,6 +2013,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     taxInclusive,
     computed,
     invoiceCode,
+    invoiceDate,
     linkedId,
     linkedType,
     linkedCode,
@@ -2913,9 +2946,20 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
                   />
                 </div>
 
-                {/* Mobile Quick Import Action inside Extra Details */}
+                {/* Mobile Quick Import Action + Editable Invoice Date inside Extra Details */}
                 {mobileExtraMetaOpen && (
-                  <div className="lg:hidden col-span-12 order-6 flex items-center gap-2 pt-0.5">
+                  <div className="lg:hidden col-span-12 order-6 flex flex-wrap items-center gap-2 pt-0.5">
+                    <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2 py-1">
+                      <span className="text-[11px] font-bold text-emerald-800">التاريخ:</span>
+                      <input
+                        type="date"
+                        value={invoiceDate}
+                        disabled={Boolean(activeInvoiceId)}
+                        onChange={(e) => setInvoiceDate(e.target.value || getTodayIsoLocal())}
+                        aria-label="تاريخ فاتورة البيع"
+                        className="bg-transparent font-mono text-xs font-bold text-slate-900 focus:outline-none disabled:opacity-60"
+                      />
+                    </div>
                     <button
                       type="button"
                       onClick={() => setImportModalOpen(true)}
@@ -2929,8 +2973,8 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
               </div>
             </div>
 
-            {/* Compact Left Total Card with Inline Editable Invoice Number (Desktop lg+ only — mobile has top bar) */}
-            <div className="hidden lg:flex lg:w-[188px] shrink-0 rounded-lg border border-emerald-200 bg-emerald-50/50 px-2 py-1.5 flex-col justify-between gap-0.5">
+            {/* Compact Left Total Card with Inline Editable Invoice Number & Date (Desktop lg+ only — mobile has top bar) */}
+            <div className="hidden lg:flex lg:w-[202px] shrink-0 rounded-lg border border-emerald-200 bg-emerald-50/50 px-2 py-1.5 flex-col justify-between gap-0.5">
               <div className="flex items-center justify-between gap-1 border-b border-emerald-200/80 pb-0.5">
                 <span className="text-[11px] font-bold text-emerald-800 shrink-0">ف رقم:</span>
                 <input
@@ -2942,11 +2986,21 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
                   className="w-full min-w-0 bg-transparent text-left font-mono text-xs font-extrabold text-slate-950 border-b border-dashed border-emerald-300 focus:border-emerald-700 focus:bg-white focus:px-1 rounded-xs focus:outline-none"
                 />
               </div>
-              <div className="flex items-center justify-between text-[10.5px] text-slate-600 tabular-nums">
-                <span dir="ltr" className="font-mono">
-                  {dateStr}
-                </span>
-                <span dir="ltr" className="font-mono">
+              <div className="flex items-center justify-between gap-1 text-[10.5px] text-slate-600 tabular-nums">
+                <input
+                  type="date"
+                  value={invoiceDate}
+                  disabled={Boolean(activeInvoiceId)}
+                  onChange={(e) => setInvoiceDate(e.target.value || getTodayIsoLocal())}
+                  title={
+                    activeInvoiceId
+                      ? 'التاريخ محفوظ للفاتورة'
+                      : 'تاريخ فاتورة البيع (الافتراضي اليوم — قابل للتغيير)'
+                  }
+                  aria-label="تاريخ فاتورة البيع"
+                  className="min-w-0 flex-1 bg-white/80 rounded border border-emerald-200/90 px-1 py-0.5 font-mono text-[11px] font-bold text-slate-800 focus:border-emerald-600 focus:outline-none disabled:opacity-70"
+                />
+                <span dir="ltr" className="font-mono shrink-0 text-[10px] text-slate-500">
                   {timeStr}
                 </span>
               </div>

@@ -83,6 +83,7 @@ interface QuotationsPanelProps {
   onSaveQuotation: (
     payload: Omit<Quotation, 'id' | 'createdAt' | 'updatedAt'>,
     editingId?: string,
+    customDate?: Date | null,
   ) => Promise<void>;
   onDeleteQuotation: (id: string) => Promise<void>;
   onRecordQuotationPrint: (quotation: Quotation) => Promise<boolean>;
@@ -111,6 +112,35 @@ function round3(n: number): number {
 
 function makeUid(): string {
   return `qrow-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function pad2Q(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function getTodayIsoQuote(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2Q(d.getMonth() + 1)}-${pad2Q(d.getDate())}`;
+}
+
+function extractIsoFromQuoteTs(ts: unknown): string {
+  if (!ts) return getTodayIsoQuote();
+  let d: Date | null = null;
+  if (ts instanceof Date) d = ts;
+  else if (typeof ts === 'string' || typeof ts === 'number') d = new Date(ts);
+  else if (typeof (ts as { toDate?: () => Date }).toDate === 'function') {
+    d = (ts as { toDate: () => Date }).toDate();
+  }
+  if (!d || Number.isNaN(d.getTime())) return getTodayIsoQuote();
+  return `${d.getFullYear()}-${pad2Q(d.getMonth() + 1)}-${pad2Q(d.getDate())}`;
+}
+
+function isoDateToLocalQuoteDate(iso: string): Date {
+  const today = getTodayIsoQuote();
+  if (!iso || iso === today) return new Date();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!m) return new Date();
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
 }
 
 function normalizeQuotationCode(raw: string): string {
@@ -167,6 +197,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   // Editor state
   const [activeQuoteId, setActiveQuoteId] = useState<string | null>(null);
   const [quotationCode, setQuotationCode] = useState<string>(() => generateCode('QUO'));
+  const [quotationDate, setQuotationDate] = useState<string>(() => getTodayIsoQuote());
   const [nowClock] = useState<Date>(() => new Date());
   const [saveErrorDiag, setSaveErrorDiag] = useState<string | null>(null);
   const [customerName, setCustomerName] = useState('');
@@ -309,6 +340,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     (q: Quotation) => {
       setActiveQuoteId(q.id);
       setQuotationCode(q.quotationCode);
+      setQuotationDate(extractIsoFromQuoteTs(q.createdAt));
       setCustomerName(q.customerName);
       setCustomerPhone(q.customerPhone || '');
       setCustomerCompany(q.customerCompany || '');
@@ -350,6 +382,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   const handleNewQuotation = useCallback(() => {
     setActiveQuoteId(null);
     setQuotationCode(generateCode('QUO'));
+    setQuotationDate(getTodayIsoQuote());
     setCustomerName('');
     setCustomerPhone('');
     setCustomerCompany('');
@@ -611,7 +644,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       lastPrintedBy: existing?.lastPrintedBy || '',
       createdBy: existing?.createdBy || actorUid,
       createdByName: existing?.createdByName || actorName,
-      createdAt: existing?.createdAt || null,
+      createdAt: existing?.createdAt || isoDateToLocalQuoteDate(quotationDate),
       updatedAt: existing?.updatedAt || null,
     };
   }, [
@@ -619,6 +652,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     quotations,
     rows,
     quotationCode,
+    quotationDate,
     customerName,
     customerPhone,
     customerCompany,
@@ -701,6 +735,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
             createdByName: (existing?.createdByName || actorName || 'إدارة المركز').slice(0, 100),
           },
           activeQuoteId || undefined,
+          activeQuoteId ? null : isoDateToLocalQuoteDate(quotationDate),
         );
         if (startNewAfter) handleNewQuotation();
       } catch (err) {
@@ -745,6 +780,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       notes,
       quotations,
       quotationCode,
+      quotationDate,
       approvedStaffSignature,
       actorName,
       actorUid,
@@ -1563,6 +1599,17 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                       placeholder="الشركة / الجهة"
                       className="col-span-6 sm:col-span-2 h-9 rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold focus:border-sky-600 focus:outline-none"
                     />
+                    <div className="lg:hidden col-span-6 flex items-center gap-1 rounded-lg border border-sky-200 bg-white px-2 h-9">
+                      <span className="text-[10.5px] font-bold text-sky-800 shrink-0">التاريخ:</span>
+                      <input
+                        type="date"
+                        value={quotationDate}
+                        disabled={Boolean(activeQuoteId)}
+                        onChange={(e) => setQuotationDate(e.target.value || getTodayIsoQuote())}
+                        aria-label="تاريخ عرض السعر"
+                        className="w-full min-w-0 bg-transparent font-mono text-[11px] font-bold text-slate-800 focus:outline-none disabled:opacity-70"
+                      />
+                    </div>
                     <input
                       type="date"
                       value={validUntil}
@@ -1585,7 +1632,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                 </div>
 
                 {/* Left Summary Card in Top Bar */}
-                <div className="hidden lg:flex w-[190px] shrink-0 rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2 flex-col justify-between">
+                <div className="hidden lg:flex w-[205px] shrink-0 rounded-xl border border-sky-200 bg-sky-50/80 px-2.5 py-2 flex-col justify-between gap-1">
                   <div className="flex items-center justify-between gap-1 text-[11px]">
                     <span className="font-bold text-sky-900">رقم العرض:</span>
                     <input
@@ -1596,9 +1643,21 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                       className="w-24 bg-transparent font-mono text-xs font-extrabold text-sky-950 text-left focus:outline-none"
                     />
                   </div>
-                  <div className="flex items-center justify-between text-[10.5px] text-slate-600 tabular-nums">
-                    <span dir="ltr" className="font-mono">{dateStr}</span>
-                    <span dir="ltr" className="font-mono">{timeStr}</span>
+                  <div className="flex items-center justify-between gap-1 text-[10.5px] text-slate-600 tabular-nums">
+                    <input
+                      type="date"
+                      value={quotationDate}
+                      disabled={Boolean(activeQuoteId)}
+                      onChange={(e) => setQuotationDate(e.target.value || getTodayIsoQuote())}
+                      title={
+                        activeQuoteId
+                          ? 'التاريخ محفوظ لعرض السعر'
+                          : 'تاريخ عرض السعر (الافتراضي اليوم — قابل للتغيير)'
+                      }
+                      aria-label="تاريخ عرض السعر"
+                      className="min-w-0 flex-1 bg-white/90 rounded border border-sky-200 px-1 py-0.5 font-mono text-[11px] font-bold text-slate-800 focus:border-sky-600 focus:outline-none disabled:opacity-70"
+                    />
+                    <span dir="ltr" className="font-mono shrink-0 text-[10px] text-slate-500">{timeStr}</span>
                   </div>
                   <div className="flex items-baseline justify-between gap-1">
                     <span className="text-[11px] font-bold text-sky-900">الإجمالي</span>

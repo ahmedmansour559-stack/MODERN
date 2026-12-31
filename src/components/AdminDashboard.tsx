@@ -283,6 +283,7 @@ interface AdminDashboardProps {
   onSaveQuotation: (
     payload: Omit<Quotation, 'id' | 'createdAt' | 'updatedAt'>,
     editingId?: string,
+    customDate?: Date | null,
   ) => Promise<void>;
   onDeleteQuotation: (id: string) => Promise<void>;
   onRecordQuotationPrint: (quotation: Quotation) => Promise<boolean>;

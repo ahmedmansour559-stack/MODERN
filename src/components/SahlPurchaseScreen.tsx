@@ -114,6 +114,10 @@ function makeUid(): string {
   return `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function normalizePurchaseCodeKey(raw: string): string {
+  return String(raw || '').trim().replace(/[\s\-_/]+/g, '').toLowerCase();
+}
+
 export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(({
   purchases,
   products,
@@ -165,6 +169,23 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
   const [activePurchaseId, setActivePurchaseId] = useState<string | null>(initialPurchaseId);
   const [purchaseCode, setPurchaseCode] = useState<string>(() => generateCode('PUR'));
   const [nowClock] = useState<Date>(() => new Date());
+
+  // Live duplicate purchase invoice detector (blocks manual & camera duplicates immediately)
+  const duplicatePurchaseMatch = useMemo(() => {
+    const clean = purchaseCode.trim();
+    if (clean.length < 3) return null;
+    const norm = normalizePurchaseCodeKey(clean);
+    return (
+      purchases.find((p) => {
+        if (p.id === activePurchaseId) return false;
+        const existingClean = String(p.purchaseCode || '').trim();
+        return (
+          existingClean.toLowerCase() === clean.toLowerCase() ||
+          (norm.length >= 3 && normalizePurchaseCodeKey(existingClean) === norm)
+        );
+      }) || null
+    );
+  }, [purchaseCode, purchases, activePurchaseId]);
 
   // Supplier, Notes & Direct 4-Option Payment Method
   const [supplierId, setSupplierId] = useState('');
@@ -608,15 +629,19 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
       const cleanCodeRaw = purchaseCode.trim().slice(0, 24);
       const safePurchaseCode = cleanCodeRaw.length >= 3 ? cleanCodeRaw : generateCode('PUR');
 
-      // 1. Reject duplicate purchase invoice number
-      const dupPurNum = purchases.find(
-        (p) =>
-          p.id !== activePurchaseId &&
-          p.purchaseCode.trim().toLowerCase() === safePurchaseCode.trim().toLowerCase(),
-      );
+      // 1. Strictly reject duplicate purchase invoice number (exact or normalized without spaces/dashes)
+      const safeNorm = normalizePurchaseCodeKey(safePurchaseCode);
+      const dupPurNum = purchases.find((p) => {
+        if (p.id === activePurchaseId) return false;
+        const pClean = String(p.purchaseCode || '').trim();
+        return (
+          pClean.toLowerCase() === safePurchaseCode.trim().toLowerCase() ||
+          (safeNorm.length >= 3 && normalizePurchaseCodeKey(pClean) === safeNorm)
+        );
+      });
       if (dupPurNum) {
         onNotify(
-          `رقم فاتورة الشراء «${safePurchaseCode}» مسجّل مسبقاً — يرجى تغيير رقم الفاتورة قبل الحفظ.`,
+          `رقم فاتورة الشراء «${safePurchaseCode}» مسجّل مسبقاً (المورد: ${dupPurNum.supplierName}) — لا يُسمح بتكرار فواتير الشراء.`,
           'error',
         );
         return;
@@ -758,6 +783,9 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
           setPrintPreviewOpen(true);
         }
       } catch (err) {
+        if (err instanceof Error && err.message === 'DUPLICATE_PURCHASE_CODE') {
+          return;
+        }
         console.error('Sahl purchase save error:', err);
         onNotify('تعذّر حفظ فاتورة الشراء، تحقق من الصلاحيات والاتصال.', 'error');
       } finally {
@@ -796,6 +824,27 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
 
   const handleApplyScannedPurchase = useCallback(
     (data: ScannedPurchaseResult) => {
+      // Strictly reject duplicate purchase invoice numbers coming from camera/scanner BEFORE populating the form!
+      const scannedInvNum = String(data.invoiceNumber || '').trim().slice(0, 24);
+      if (scannedInvNum.length >= 3) {
+        const scannedNorm = normalizePurchaseCodeKey(scannedInvNum);
+        const dupScanned = purchases.find((p) => {
+          if (p.id === activePurchaseId) return false;
+          const pClean = String(p.purchaseCode || '').trim();
+          return (
+            pClean.toLowerCase() === scannedInvNum.toLowerCase() ||
+            (scannedNorm.length >= 3 && normalizePurchaseCodeKey(pClean) === scannedNorm)
+          );
+        });
+        if (dupScanned) {
+          onNotify(
+            `⛔ فاتورة الشراء رقم «${scannedInvNum}» مسجّلة مسبقاً (المورد: ${dupScanned.supplierName}) — تم رفضها لمنع تكرار فواتير الشراء!`,
+            'error',
+          );
+          return;
+        }
+      }
+
       const scannedSup = (data.supplierName || '').trim();
       let linkedSupplierLabel = '';
       if (scannedSup || data.matchedSupplierId) {
@@ -815,8 +864,8 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
           linkedSupplierLabel = scannedSup;
         }
       }
-      if (data.invoiceNumber && data.invoiceNumber.trim().length >= 3) {
-        setPurchaseCode(data.invoiceNumber.trim().slice(0, 24));
+      if (scannedInvNum.length >= 3) {
+        setPurchaseCode(scannedInvNum);
       }
       if (typeof data.taxPercent === 'number' && data.taxPercent > 0) {
         setVatEnabled(true);
@@ -907,7 +956,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
         'success',
       );
     },
-    [suppliers, products, vatEnabled, vatPercent, allowPurCash, allowPurCredit, onNotify],
+    [purchases, activePurchaseId, suppliers, products, vatEnabled, vatPercent, allowPurCash, allowPurCredit, onNotify],
   );
 
   useEffect(() => {
@@ -1377,8 +1426,17 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
             value={purchaseCode}
             onChange={(e) => setPurchaseCode(e.target.value)}
             aria-label="رقم فاتورة المشتريات"
-            className="w-24 bg-transparent font-mono text-xs font-extrabold text-slate-900 border-b border-dashed border-rose-300 focus:border-rose-700 focus:outline-none"
+            className={`w-24 bg-transparent font-mono text-xs font-extrabold border-b border-dashed focus:outline-none ${
+              duplicatePurchaseMatch
+                ? 'text-red-700 border-red-500 bg-red-50 px-1 rounded-xs'
+                : 'text-slate-900 border-rose-300 focus:border-rose-700'
+            }`}
           />
+          {duplicatePurchaseMatch && (
+            <span className="rounded bg-red-600 px-1.5 py-0.5 text-[9.5px] font-extrabold text-white whitespace-nowrap">
+              رقم مكرر!
+            </span>
+          )}
           <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-800 tabular-nums">
             {rows.length} صنف
           </span>
@@ -1817,7 +1875,13 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
             </div>
 
             {/* Compact Left Total Card with Inline Editable Invoice Number (Desktop lg+ only) */}
-            <div className="hidden lg:flex lg:w-[188px] shrink-0 rounded-lg border border-rose-200 bg-rose-50/50 px-2 py-1.5 flex-col justify-between gap-0.5">
+            <div
+              className={`hidden lg:flex lg:w-[188px] shrink-0 rounded-lg border px-2 py-1.5 flex-col justify-between gap-0.5 ${
+                duplicatePurchaseMatch
+                  ? 'border-red-500 bg-red-50/90'
+                  : 'border-rose-200 bg-rose-50/50'
+              }`}
+            >
               <div className="flex items-center justify-between gap-1 border-b border-rose-200/80 pb-0.5">
                 <span className="text-[11px] font-bold text-rose-800 shrink-0">ف رقم:</span>
                 <input
@@ -1826,9 +1890,18 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
                   value={purchaseCode}
                   onChange={(e) => setPurchaseCode(e.target.value)}
                   aria-label="رقم فاتورة الشراء"
-                  className="w-full min-w-0 bg-transparent text-left font-mono text-xs font-extrabold text-slate-950 border-b border-dashed border-rose-300 focus:border-rose-700 focus:bg-white focus:px-1 rounded-xs focus:outline-none"
+                  className={`w-full min-w-0 bg-transparent text-left font-mono text-xs font-extrabold border-b border-dashed focus:bg-white focus:px-1 rounded-xs focus:outline-none ${
+                    duplicatePurchaseMatch
+                      ? 'text-red-700 border-red-500'
+                      : 'text-slate-950 border-rose-300 focus:border-rose-700'
+                  }`}
                 />
               </div>
+              {duplicatePurchaseMatch && (
+                <div className="text-[10px] font-extrabold text-red-700 truncate">
+                  ⛔ رقم مكرر ({duplicatePurchaseMatch.supplierName})
+                </div>
+              )}
               <div className="flex items-center justify-between text-[10.5px] text-slate-600 tabular-nums">
                 <span dir="ltr" className="font-mono">
                   {dateStr}

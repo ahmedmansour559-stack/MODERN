@@ -13,6 +13,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -3539,6 +3540,7 @@ export default function App() {
   const handleSaveQuotation = async (
     payload: Omit<Quotation, 'id' | 'createdAt' | 'updatedAt'>,
     editingId?: string,
+    customDate?: Date | null,
   ) => {
     const isPermErr = (err: unknown) => {
       const code = (err as { code?: string })?.code || '';
@@ -3576,10 +3578,14 @@ export default function App() {
       }
       showToast(`تم تحديث عرض السعر ${payload.quotationCode}`, 'success');
     } else {
+      const createdAtVal =
+        customDate instanceof Date && !Number.isNaN(customDate.getTime())
+          ? Timestamp.fromDate(customDate)
+          : serverTimestamp();
       try {
         await addDoc(collection(db, 'quotations'), {
           ...payload,
-          createdAt: serverTimestamp(),
+          createdAt: createdAtVal,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
@@ -3598,7 +3604,7 @@ export default function App() {
           notes: payload.notes,
           createdBy: auth.currentUser?.uid || payload.createdBy,
           createdByName: payload.createdByName,
-          createdAt: serverTimestamp(),
+          createdAt: createdAtVal,
           updatedAt: serverTimestamp(),
         });
       }
@@ -3987,9 +3993,42 @@ export default function App() {
   };
 
   const handleRecordPurchase = async (data: Omit<PurchaseRecord, 'id' | 'createdAt'>) => {
+    const cleanCode = String(data.purchaseCode || '').trim();
+    const normCode = cleanCode.replace(/[\s\-_/]+/g, '').toLowerCase();
+    // Strict global guard against duplicate purchase invoice numbers (manual, camera, or voice)
+    const dupLocal = purchases.find((p) => {
+      const pClean = String(p.purchaseCode || '').trim();
+      return (
+        pClean.toLowerCase() === cleanCode.toLowerCase() ||
+        (normCode.length >= 3 && pClean.replace(/[\s\-_/]+/g, '').toLowerCase() === normCode)
+      );
+    });
+    if (dupLocal) {
+      showToast(
+        `رقم فاتورة الشراء «${cleanCode}» مسجّل مسبقاً (المورد: ${dupLocal.supplierName}) — لا يُسمح بتكرار فواتير الشراء.`,
+        'error',
+      );
+      throw new Error('DUPLICATE_PURCHASE_CODE');
+    }
+    try {
+      const dupSnap = await getDocs(
+        query(collection(db, 'purchases'), where('purchaseCode', '==', cleanCode), limit(1)),
+      );
+      if (!dupSnap.empty) {
+        showToast(
+          `رقم فاتورة الشراء «${cleanCode}» مسجّل مسبقاً في قاعدة البيانات — لا يُسمح بتكرار فواتير الشراء.`,
+          'error',
+        );
+        throw new Error('DUPLICATE_PURCHASE_CODE');
+      }
+    } catch (chkErr) {
+      if (chkErr instanceof Error && chkErr.message === 'DUPLICATE_PURCHASE_CODE') throw chkErr;
+    }
+
     try {
       await addDoc(collection(db, 'purchases'), {
         ...data,
+        purchaseCode: cleanCode,
         createdAt: serverTimestamp(),
       });
     } catch (err) {
@@ -4534,7 +4573,7 @@ export default function App() {
         className={`app-global-header no-print sticky top-0 z-30 border-b backdrop-blur-md pt-safe ${
           isLocalMode
             ? 'border-t-[3px] border-t-emerald-600 border-b-emerald-200/90 bg-emerald-50/95'
-            : 'border-b-slate-200/80 bg-white/95'
+            : 'border-t-[3px] border-t-sky-600 border-b-slate-200/80 bg-white/95'
         }`}
       >
         <div
@@ -4560,9 +4599,13 @@ export default function App() {
             >
               {t(SHOP_INFO.name, SHOP_INFO.nameEn)}
             </button>
-            {isLocalMode && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white whitespace-nowrap">
+            {isLocalMode ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-extrabold text-white whitespace-nowrap shadow-xs">
                 نسخة محلية
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky-600 px-2.5 py-0.5 text-[10px] font-extrabold text-white whitespace-nowrap shadow-xs">
+                نسخة سحابية
               </span>
             )}
           </div>

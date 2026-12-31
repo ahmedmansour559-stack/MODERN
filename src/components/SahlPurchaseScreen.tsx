@@ -22,6 +22,7 @@ import {
   type ScannedPurchaseResult,
 } from '../lib/documentScanner';
 import { CameraScanButton } from './CameraScanButton';
+import { subscribeGlobalVoiceCommand } from '../lib/globalVoiceBus';
 import {
   formatOMR,
   generateCode,
@@ -850,6 +851,12 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     },
     [suppliers, products, vatEnabled, vatPercent, allowPurCash, allowPurCredit, onNotify],
   );
+
+  useEffect(() => {
+    return subscribeGlobalVoiceCommand('purchase', (payload) => {
+      handleApplyScannedPurchase(payload as ScannedPurchaseResult);
+    });
+  }, [handleApplyScannedPurchase]);
 
   // Invoice Navigation (First, Prev, Next, Last)
   const currentPurchaseIdx = useMemo(

@@ -2,7 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Send, Square, X } from 'lucide-react';
 import { getSavedGeminiKey } from '../lib/documentScanner';
 
-export type VoiceCommandMode = 'ticket' | 'sales' | 'expense' | 'quotation';
+import type { ScannedPurchaseResult } from '../lib/documentScanner';
+
+export type VoiceCommandMode = 'ticket' | 'sales' | 'expense' | 'quotation' | 'global';
+
+export interface VoiceGlobalResult {
+  transcript?: string;
+  intent: 'navigate' | 'ticket' | 'sales' | 'quotation' | 'expense' | 'purchase';
+  targetTab: string;
+  summaryAr?: string;
+  ticket?: VoiceTicketResult;
+  sales?: VoiceSalesResult;
+  quotation?: VoiceQuotationResult;
+  expense?: VoiceExpenseResult;
+  purchase?: ScannedPurchaseResult;
+}
 
 export interface VoiceTicketResult {
   transcript?: string;
@@ -86,6 +100,8 @@ export interface VoiceContextHints {
 
 interface VoiceCommandButtonProps {
   mode: VoiceCommandMode;
+  variant?: 'button' | 'fab';
+  fabOffsetClass?: string;
   compact?: boolean;
   label?: string;
   context?: VoiceContextHints;
@@ -94,6 +110,7 @@ interface VoiceCommandButtonProps {
 }
 
 const MODE_EXAMPLES: Record<VoiceCommandMode, string> = {
+  global: 'تحدث بأي أمر من أي شاشة! مثال: «ادخل على المبيعات واعمل فاتورة لابتوب ديل 5420» أو «افتح عروض الأسعار واعمل عرض لـ 4 كاميرات» أو «سجل تيكت صيانة لأحمد 99123456» أو «افتح الخزينة»',
   ticket: 'مثال: «سجل كرت صيانة لمحمد البلوشي رقم 99123456 لابتوب ديل 5420 الشاشة مكسورة السعر المتوقع 25 ريال»',
   sales: 'مثال: «فاتورة بيع لأحمد لابتوب ديل 5420 كاش» (يضيف تلقائياً الموديل بدقة + ماوس ZM-03 + شاحن متوافق + كابل باور!)',
   expense: 'مثال: «سجل مصروف كهرباء المحل 42 ريال ونصف من الكاش»',
@@ -133,6 +150,8 @@ function blobToBase64(blob: Blob): Promise<string> {
 
 export const VoiceCommandButton: React.FC<VoiceCommandButtonProps> = ({
   mode,
+  variant = 'button',
+  fabOffsetClass = 'bottom-4 left-3 lg:bottom-6 lg:left-6',
   compact = false,
   label = 'تسجيل صوتي',
   context,
@@ -308,22 +327,38 @@ export const VoiceCommandButton: React.FC<VoiceCommandButtonProps> = ({
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => {
-          setModalOpen(true);
-          void startRecording();
-        }}
-        title="تسجيل صوتي ذكي بالذكاء الاصطناعي"
-        className={
-          compact
-            ? 'inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-gradient-to-l from-rose-600 to-pink-600 px-2 text-[11px] font-extrabold text-white shadow-xs hover:from-rose-700 hover:to-pink-700 whitespace-nowrap'
-            : 'inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-rose-600 to-pink-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-xs hover:from-rose-700 hover:to-pink-700 whitespace-nowrap'
-        }
-      >
-        <Mic className="h-3.5 w-3.5 shrink-0" />
-        <span>{label}</span>
-      </button>
+      {variant === 'fab' ? (
+        <button
+          type="button"
+          onClick={() => {
+            setModalOpen(true);
+            void startRecording();
+          }}
+          title="المساعد الصوتي الشامل — تنقل ونفّذ أي عملية بالصوت"
+          aria-label="المساعد الصوتي الشامل"
+          className={`no-print fixed ${fabOffsetClass} z-[45] inline-flex h-12 sm:h-13 items-center justify-center gap-2 rounded-full bg-gradient-to-l from-rose-600 via-pink-600 to-indigo-600 px-3.5 sm:px-4 text-xs font-extrabold text-white shadow-xl ring-4 ring-rose-500/20 hover:scale-105 active:scale-95 transition-transform`}
+        >
+          <Mic className="h-5 w-5 shrink-0" />
+          <span className="hidden sm:inline whitespace-nowrap">{label}</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            setModalOpen(true);
+            void startRecording();
+          }}
+          title="تسجيل صوتي ذكي بالذكاء الاصطناعي"
+          className={
+            compact
+              ? 'inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-gradient-to-l from-rose-600 to-pink-600 px-2 text-[11px] font-extrabold text-white shadow-xs hover:from-rose-700 hover:to-pink-700 whitespace-nowrap'
+              : 'inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-rose-600 to-pink-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-xs hover:from-rose-700 hover:to-pink-700 whitespace-nowrap'
+          }
+        >
+          <Mic className="h-3.5 w-3.5 shrink-0" />
+          <span>{label}</span>
+        </button>
+      )}
 
       {modalOpen && (
         <div

@@ -1,4 +1,4 @@
-type VoiceMode = 'ticket' | 'sales' | 'expense' | 'quotation';
+type VoiceMode = 'ticket' | 'sales' | 'expense' | 'quotation' | 'global';
 
 interface VercelReq {
   method?: string;
@@ -58,7 +58,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   const mode: VoiceMode =
-    body.mode === 'sales' || body.mode === 'expense' || body.mode === 'quotation'
+    body.mode === 'sales' ||
+    body.mode === 'expense' ||
+    body.mode === 'quotation' ||
+    body.mode === 'global'
       ? body.mode
       : 'ticket';
 
@@ -151,7 +154,154 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     '4) إذا ذكر المتحدث صراحةً "بدون ملحقات" أو "فقط"، ضع excludeAccessories: true ولا تضف ملحقات تلقائية. ولا تكرر أي ملحق ذكره المتحدث بنفسه.',
   ].join('\n');
 
-  if (mode === 'ticket') {
+  if (mode === 'global') {
+    prompt = [
+      'أنت المساعد الصوتي الشامل (Global AI Assistant) لبرنامج إدارة «مركز التقنية الحديثة - صلالة» بسلطنة عمان (الريال العماني OMR).',
+      'يمكن للمستخدم من أي مكان داخل أو خارج البرنامج أن يطلب منك التنقل لأي شاشة وتنفيذ عملية مباشرة!',
+      'استمع للأمر الصوتي (بالعربية أو الإنجليزية أو اللهجة العمانية/المصرية/الخليجية) وأعد JSON فقط يحدد النية (intent) والشاشة المستهدفة (targetTab) والبيانات المطلوبة:',
+      '',
+      'قائمة الشاشات المتاحة (targetTab):',
+      '- "sales": المبيعات / فاتورة بيع / كاشير',
+      '- "purchases": المشتريات / فاتورة شراء / توريد بضاعة',
+      '- "quotations": عروض الأسعار / عرض سعر',
+      '- "tickets": الصيانة / كرت صيانة / تيكت صيانة / تذكرة صيانة',
+      '- "payment_voucher": سندات الصرف / المصروفات / سداد مورد',
+      '- "receipt_voucher": سندات القبض / تحصيل من عميل',
+      '- "products": البضاعة / الأصناف / المخزن',
+      '- "stocktake": جرد المخزون',
+      '- "shortages": النواقص',
+      '- "customers_dir": العملاء / كشف حساب عميل',
+      '- "suppliers_dir": الموردين',
+      '- "treasury": الخزينة / الصندوق / البنوك',
+      '- "reports": التقارير / الأرباح',
+      '- "daily_report": التقرير اليومي',
+      '- "technicians": الفنيين',
+      '- "orders": طلبات المتجر',
+      '- "users": المستخدمين والصلاحيات',
+      '- "backup": النسخ الاحتياطي',
+      '',
+      'قواعد تحديد intent:',
+      '- إذا طلب فقط فتح/الذهاب لشاشة بدون تفاصيل عملية (مثلاً "افتح الخزينة" أو "ادخل على التقارير") -> intent: "navigate" مع targetTab المناسب.',
+      '- إذا طلب تسجيل تذكرة/تيكت صيانة -> intent: "ticket"، targetTab: "tickets"، وعبّئ كائن ticket (customerName, customerPhone, deviceType, deviceBrand بالموديل الدقيق، issueSummary, serviceMode, area, address, quoteAmount, quoteNote, matchedTechId).',
+      '- إذا طلب فاتورة مبيعات/بيع -> intent: "sales"، targetTab: "sales"، وعبّئ كائن sales (matchedCustomerId, customerName, customerPhone, paymentChoice, discount, notes, excludeAccessories, items) مع تطبيق قواعد الذكاء والملحقات أدناه!',
+      '- إذا طلب عرض سعر -> intent: "quotation"، targetTab: "quotations"، وعبّئ كائن quotation (matchedCustomerId, customerName, customerPhone, customerCompany, discount, validDays, notes, excludeAccessories, items) مع تطبيق قواعد الذكاء والملحقات أدناه!',
+      '- إذا طلب تسجيل مصروف / سند صرف -> intent: "expense"، targetTab: "payment_voucher"، وعبّئ كائن expense (title, category من القائمة المعتمدة، amount, paymentAccount, matchedSupplierId, supplierName, notes).',
+      '- إذا طلب فاتورة مشتريات / شراء من مورد -> intent: "purchase"، targetTab: "purchases"، وعبّئ كائن purchase (matchedSupplierId, supplierName, supplierPhone, paymentType: "cash"|"credit"|"bank", discount, notes, items: [{ matchedProductId, name, qty, unitCost }]).',
+      `- بنود المصروفات المعتمدة لـ expense.category: ${EXPENSE_CATEGORY_LIST.join(' ، ')}.`,
+      '- summaryAr: جملة عربية قصيرة وواضحة تصف ما سيتم فعله (مثلاً: "فتح المبيعات وتعبئة فاتورة لابتوب ديل 5420 مع ملحقاته").',
+      '',
+      smartBundleRules,
+      customersHint ? `\nقائمة العملاء (id|الاسم):\n${customersHint}` : '',
+      suppliersHint ? `\nقائمة الموردين (id|الاسم):\n${suppliersHint}` : '',
+      techHint ? `\nقائمة الفنيين (id|الاسم):\n${techHint}` : '',
+      productsHint ? `\nقائمة الأصناف المسجلة بالنظام (id|الاسم [الماركة] {القسم} (المواصفات) =السعر):\n${productsHint}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const bundleItemSchema = {
+      type: 'OBJECT',
+      properties: {
+        matchedProductId: { type: 'STRING' },
+        modelCode: { type: 'STRING' },
+        name: { type: 'STRING' },
+        qty: { type: 'NUMBER' },
+        unitPrice: { type: 'NUMBER' },
+        isAutoAccessory: { type: 'BOOLEAN' },
+      },
+      required: ['name', 'qty'],
+    };
+
+    responseSchema = {
+      type: 'OBJECT',
+      properties: {
+        transcript: { type: 'STRING' },
+        intent: { type: 'STRING' },
+        targetTab: { type: 'STRING' },
+        summaryAr: { type: 'STRING' },
+        ticket: {
+          type: 'OBJECT',
+          properties: {
+            customerName: { type: 'STRING' },
+            customerPhone: { type: 'STRING' },
+            deviceType: { type: 'STRING' },
+            deviceBrand: { type: 'STRING' },
+            issueSummary: { type: 'STRING' },
+            serviceMode: { type: 'STRING' },
+            area: { type: 'STRING' },
+            address: { type: 'STRING' },
+            quoteAmount: { type: 'NUMBER' },
+            quoteNote: { type: 'STRING' },
+            matchedTechId: { type: 'STRING' },
+          },
+        },
+        sales: {
+          type: 'OBJECT',
+          properties: {
+            matchedCustomerId: { type: 'STRING' },
+            customerName: { type: 'STRING' },
+            customerPhone: { type: 'STRING' },
+            paymentChoice: { type: 'STRING' },
+            discount: { type: 'NUMBER' },
+            notes: { type: 'STRING' },
+            excludeAccessories: { type: 'BOOLEAN' },
+            items: { type: 'ARRAY', items: bundleItemSchema },
+          },
+        },
+        quotation: {
+          type: 'OBJECT',
+          properties: {
+            matchedCustomerId: { type: 'STRING' },
+            customerName: { type: 'STRING' },
+            customerPhone: { type: 'STRING' },
+            customerCompany: { type: 'STRING' },
+            discount: { type: 'NUMBER' },
+            validDays: { type: 'NUMBER' },
+            notes: { type: 'STRING' },
+            excludeAccessories: { type: 'BOOLEAN' },
+            items: { type: 'ARRAY', items: bundleItemSchema },
+          },
+        },
+        expense: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING' },
+            category: { type: 'STRING' },
+            amount: { type: 'NUMBER' },
+            paymentAccount: { type: 'STRING' },
+            matchedSupplierId: { type: 'STRING' },
+            supplierName: { type: 'STRING' },
+            notes: { type: 'STRING' },
+          },
+        },
+        purchase: {
+          type: 'OBJECT',
+          properties: {
+            matchedSupplierId: { type: 'STRING' },
+            supplierName: { type: 'STRING' },
+            supplierPhone: { type: 'STRING' },
+            paymentType: { type: 'STRING' },
+            discount: { type: 'NUMBER' },
+            notes: { type: 'STRING' },
+            items: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  matchedProductId: { type: 'STRING' },
+                  name: { type: 'STRING' },
+                  qty: { type: 'NUMBER' },
+                  unitCost: { type: 'NUMBER' },
+                },
+                required: ['name', 'qty'],
+              },
+            },
+          },
+        },
+      },
+      required: ['transcript', 'intent', 'targetTab', 'summaryAr'],
+    };
+  } else if (mode === 'ticket') {
     prompt = [
       'أنت مساعد ذكي لمركز صيانة كمبيوتر وطابعات في صلالة بسلطنة عمان (الريال العماني OMR).',
       'استمع للتسجيل الصوتي (بالعربية أو الإنجليزية أو اللهجة العمانية/المصرية/الخليجية) واستخرج بيانات تذكرة الصيانة بدقة وبصيغة JSON فقط:',

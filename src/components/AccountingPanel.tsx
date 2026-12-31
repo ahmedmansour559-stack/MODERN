@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowUpDown,
@@ -42,6 +42,7 @@ import { VoucherPrintModal, type PrintableVoucher } from './VoucherPrintModal';
 import { CameraScanButton } from './CameraScanButton';
 import { findBestSupplier, type ScannedExpenseResult } from '../lib/documentScanner';
 import { VoiceCommandButton, type VoiceExpenseResult } from './VoiceCommandButton';
+import { subscribeGlobalVoiceCommand } from '../lib/globalVoiceBus';
 import {
   formatOMR,
   formatShortDate,
@@ -525,6 +526,53 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     });
     return merged;
   }, [customExpenseCategories]);
+
+  const handleApplyVoiceExpense = useCallback(
+    (raw: unknown) => {
+      const data = raw as VoiceExpenseResult;
+      if (data.title) setExpTitle(data.title.trim().slice(0, 140));
+      if (typeof data.amount === 'number' && data.amount > 0) {
+        setExpAmount(String(Number(data.amount.toFixed(3))));
+      }
+      if (data.category) {
+        const matchedCat = allExpenseCategories.find(
+          (c) => c.trim() === data.category.trim(),
+        );
+        if (matchedCat) setExpCategory(matchedCat);
+      }
+      if (
+        data.paymentAccount === 'bank_muscat' ||
+        data.paymentAccount === 'oman_arab_bank' ||
+        data.paymentAccount === 'cash'
+      ) {
+        setExpAccount(data.paymentAccount);
+      }
+      if (data.supplierName || data.matchedSupplierId) {
+        const matchedSup = findBestSupplier(
+          data.supplierName || '',
+          suppliers,
+          data.matchedSupplierId,
+        );
+        if (matchedSup) {
+          setExpIsSupplierPayment(true);
+          setExpSupplierId(matchedSup.id);
+          setExpSupplierName(matchedSup.name);
+        }
+      }
+      if (data.notes) setExpNotes(data.notes.trim().slice(0, 280));
+      onToast(
+        `تم تعبئة سند الصرف بالصوت (${data.title || 'مصروف'} — ${formatOMR(data.amount || 0)}) — راجع ثم اضغط حفظ.`,
+        'success',
+      );
+    },
+    [allExpenseCategories, suppliers, onToast],
+  );
+
+  useEffect(() => {
+    return subscribeGlobalVoiceCommand('expense', (payload) => {
+      handleApplyVoiceExpense(payload);
+    });
+  }, [handleApplyVoiceExpense]);
 
   const handleAddCustomExpenseCategory = () => {
     const cleaned = newExpenseCategoryInput.trim().slice(0, 60);
@@ -1926,43 +1974,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                       context={{
                         suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, company: s.company })),
                       }}
-                      onResult={(raw) => {
-                        const data = raw as VoiceExpenseResult;
-                        if (data.title) setExpTitle(data.title.trim().slice(0, 140));
-                        if (typeof data.amount === 'number' && data.amount > 0) {
-                          setExpAmount(String(Number(data.amount.toFixed(3))));
-                        }
-                        if (data.category) {
-                          const matchedCat = allExpenseCategories.find(
-                            (c) => c.trim() === data.category.trim(),
-                          );
-                          if (matchedCat) setExpCategory(matchedCat);
-                        }
-                        if (
-                          data.paymentAccount === 'bank_muscat' ||
-                          data.paymentAccount === 'oman_arab_bank' ||
-                          data.paymentAccount === 'cash'
-                        ) {
-                          setExpAccount(data.paymentAccount);
-                        }
-                        if (data.supplierName || data.matchedSupplierId) {
-                          const matchedSup = findBestSupplier(
-                            data.supplierName || '',
-                            suppliers,
-                            data.matchedSupplierId,
-                          );
-                          if (matchedSup) {
-                            setExpIsSupplierPayment(true);
-                            setExpSupplierId(matchedSup.id);
-                            setExpSupplierName(matchedSup.name);
-                          }
-                        }
-                        if (data.notes) setExpNotes(data.notes.trim().slice(0, 280));
-                        onToast(
-                          `تم تعبئة سند الصرف بالصوت (${data.title || 'مصروف'} — ${formatOMR(data.amount || 0)}) — راجع ثم اضغط حفظ.`,
-                          'success',
-                        );
-                      }}
+                      onResult={handleApplyVoiceExpense}
                       onNotify={onToast}
                     />
                     <CameraScanButton

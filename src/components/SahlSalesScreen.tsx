@@ -33,6 +33,7 @@ import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { buildSearchIndex, filterSearchIndex, generateSmartProductCode, smartMatch } from '../lib/smartSearch';
 import { VoiceCommandButton, type VoiceSalesResult } from './VoiceCommandButton';
 import { resolveSmartVoiceItems } from '../lib/voiceSmartBundle';
+import { subscribeGlobalVoiceCommand } from '../lib/globalVoiceBus';
 import {
   formatOMR,
   generateCode,
@@ -1584,6 +1585,12 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     },
     [customersLedger, products, allowSalesCash, allowSalesCredit, allowDiscount, vatEnabled, vatPercent, onNotify],
   );
+
+  useEffect(() => {
+    return subscribeGlobalVoiceCommand('sales', (payload) => {
+      handleApplyVoiceSales(payload);
+    });
+  }, [handleApplyVoiceSales]);
 
   // Invoice Navigation (First, Prev, Next, Last)
   const currentInvoiceIdx = useMemo(

@@ -64,6 +64,8 @@ const PublicSignPage = lazy(() =>
   import('./components/PublicSignPage').then((m) => ({ default: m.PublicSignPage })),
 );
 import { parseRemoteSignFromLocation, type RemoteSignPayload } from './lib/remoteSignLink';
+import { dispatchGlobalVoiceCommand } from './lib/globalVoiceBus';
+import { VoiceCommandButton, type VoiceGlobalResult } from './components/VoiceCommandButton';
 import { AuthModal, type AuthPortalPurpose } from './components/AuthModal';
 import { CartDrawer, type CheckoutPaymentMethod } from './components/CartDrawer';
 import { FeedbackSection } from './components/FeedbackSection';
@@ -4921,6 +4923,78 @@ export default function App() {
       />
 
       <OfflineIndicator />
+
+      {/* Global Floating Smart Voice Assistant (Available anywhere for logged-in staff/admin) */}
+      {user && canAccessAdmin && (
+        <VoiceCommandButton
+          mode="global"
+          variant="fab"
+          label="مساعد صوتي"
+          fabOffsetClass={
+            view === 'admin'
+              ? 'bottom-4 left-3 lg:bottom-6 lg:left-6'
+              : 'bottom-20 left-3 lg:bottom-6 lg:left-6'
+          }
+          context={{
+            customers: customersLedger.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
+            suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, company: s.company })),
+            technicians: technicians.map((tc) => ({ id: tc.id, name: tc.name })),
+            products: products.map((p) => ({
+              id: p.id,
+              name: p.name,
+              brand: p.brand,
+              category: p.category,
+              specs: p.specs ? p.specs.slice(0, 60) : '',
+              price: p.price,
+              stockQty: p.stockQty,
+            })),
+          }}
+          onResult={(raw) => {
+            const data = raw as VoiceGlobalResult;
+            const intent = data.intent || 'navigate';
+            const fallbackTabByIntent: Record<string, string> = {
+              ticket: 'tickets',
+              sales: 'sales',
+              quotation: 'quotations',
+              expense: 'payment_voucher',
+              purchase: 'purchases',
+              navigate: 'sales',
+            };
+            const targetTab = (data.targetTab || fallbackTabByIntent[intent] || 'sales').trim();
+
+            if (!dashboardUnlocked) setDashboardUnlocked(true);
+            if (view !== 'admin') setView('admin');
+            setInitialAdminTab(targetTab);
+
+            if (intent === 'ticket' && data.ticket) {
+              dispatchGlobalVoiceCommand('ticket', {
+                ...data.ticket,
+                transcript: data.transcript || data.ticket.transcript,
+              });
+            } else if (intent === 'sales' && data.sales) {
+              dispatchGlobalVoiceCommand('sales', {
+                ...data.sales,
+                transcript: data.transcript || data.sales.transcript,
+              });
+            } else if (intent === 'quotation' && data.quotation) {
+              dispatchGlobalVoiceCommand('quotation', {
+                ...data.quotation,
+                transcript: data.transcript || data.quotation.transcript,
+              });
+            } else if (intent === 'expense' && data.expense) {
+              dispatchGlobalVoiceCommand('expense', {
+                ...data.expense,
+                transcript: data.transcript || data.expense.transcript,
+              });
+            } else if (intent === 'purchase' && data.purchase) {
+              dispatchGlobalVoiceCommand('purchase', data.purchase);
+            } else {
+              showToast(data.summaryAr || 'تم الانتقال للشاشة المطلوبة بالصوت.', 'info');
+            }
+          }}
+          onNotify={(msg, tone) => showToast(msg, tone || 'info')}
+        />
+      )}
 
       {/* Semantic Multi-Color Notifications (Admin vs Customer, Green/Red/Amber/Blue/Indigo/Teal) */}
       {toast && (

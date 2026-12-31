@@ -32,6 +32,7 @@ import { A4PreviewViewport } from './A4PreviewViewport';
 import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
 import { VoiceCommandButton, type VoiceQuotationResult } from './VoiceCommandButton';
 import { resolveSmartVoiceItems } from '../lib/voiceSmartBundle';
+import { subscribeGlobalVoiceCommand } from '../lib/globalVoiceBus';
 import {
   formatOMR,
   formatShortDate,
@@ -823,6 +824,13 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     },
     [allSelectableCustomers, products, vatEnabled, vatPercent, onToast],
   );
+
+  useEffect(() => {
+    return subscribeGlobalVoiceCommand('quotation', (payload) => {
+      setViewMode('sahl');
+      handleApplyVoiceQuotation(payload);
+    });
+  }, [handleApplyVoiceQuotation]);
 
   // Navigation (First, Prev, Next, Last)
   const currentQuoteIdx = useMemo(

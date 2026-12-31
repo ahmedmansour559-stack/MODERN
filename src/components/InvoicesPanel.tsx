@@ -38,6 +38,7 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { exportTableToExcel } from '../lib/excelUtils';
 import { exportSalesInvoiceToExcel } from '../lib/invoiceExcelExport';
 import { smartMatch } from '../lib/smartSearch';
+import { observeGlobalVoiceTarget } from '../lib/globalVoiceBus';
 import {
   formatOMR,
   formatShortDate,
@@ -202,6 +203,15 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
   );
   const [purchaseViewMode, setPurchaseViewMode] = useState<'sahl' | 'list' | 'returns'>('sahl');
   const [sahlSelectedPurchaseId, setSahlSelectedPurchaseId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const offSales = observeGlobalVoiceTarget('sales', () => setSalesViewMode('sahl'));
+    const offPur = observeGlobalVoiceTarget('purchase', () => setPurchaseViewMode('sahl'));
+    return () => {
+      offSales();
+      offPur();
+    };
+  }, []);
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<Set<string>>(() => new Set());
   const [selectedPurchaseIds, setSelectedPurchaseIds] = useState<Set<string>>(() => new Set());
 

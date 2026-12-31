@@ -2287,52 +2287,52 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
               >
                 <div
                   id="printable-quotation"
-                  className="a4-sheet rounded-sm border border-slate-300 shadow-lg p-6 sm:p-[11mm] bg-white text-slate-900"
+                  className="a4-sheet rounded-sm border border-slate-300 shadow-lg pt-0 px-5 pb-5 sm:pt-0 sm:px-[8mm] sm:pb-[8mm] bg-white text-slate-900"
                 >
-                  <div className="space-y-5">
+                  <div className="space-y-3">
                     <div
-                      className={`overflow-hidden rounded-xl ${activeQuoteTheme.bannerBg} ${
+                      className={`overflow-hidden rounded-b-xl ${activeQuoteTheme.bannerBg} ${
                         activeQuoteTheme.isLightBanner ? 'border-2 border-neutral-900' : ''
                       }`}
                     >
-                      <div className={`h-1.5 w-full ${activeQuoteTheme.bannerAccentBar}`} />
-                      <div className="px-6 py-5 space-y-4">
-                        <div className="flex items-start justify-between gap-5">
-                          <div className="flex items-start gap-3.5">
+                      <div className={`h-1 w-full ${activeQuoteTheme.bannerAccentBar}`} />
+                      <div className="px-5 py-3 space-y-2.5">
+                        <div className="flex items-start justify-between gap-4">
+                          <div className="flex items-start gap-3">
                             <MtcBrandCrest
                               bg={activeQuoteTheme.crestBg}
                               stroke={activeQuoteTheme.crestStroke}
                               text={activeQuoteTheme.crestText}
-                              size={56}
+                              size={48}
                             />
                             <div className="space-y-0.5">
-                              <h1 className={`text-[21px] font-black leading-tight ${activeQuoteTheme.bannerTitle}`}>
+                              <h1 className={`text-[19px] font-black leading-tight ${activeQuoteTheme.bannerTitle}`}>
                                 {SHOP_INFO.name}
                               </h1>
-                              <p dir="ltr" className={`text-xs font-extrabold uppercase tracking-wider text-right ${activeQuoteTheme.bannerGoldText}`}>
+                              <p dir="ltr" className={`text-[11px] font-extrabold uppercase tracking-wider text-right ${activeQuoteTheme.bannerGoldText}`}>
                                 {SHOP_INFO.nameEn}
                               </p>
-                              <p className={`text-[10.5px] pt-0.5 ${activeQuoteTheme.bannerSub}`}>
+                              <p className={`text-[10px] ${activeQuoteTheme.bannerSub}`}>
                                 {SHOP_INFO.crLabelAr} · <span dir="ltr" className="font-mono">{SHOP_INFO.crLabelEn}</span>
                               </p>
                             </div>
                           </div>
                           <div dir="ltr" className="text-left shrink-0">
-                            <p className={`text-[10px] font-extrabold tracking-[0.22em] uppercase ${activeQuoteTheme.bannerGoldText}`}>
+                            <p className={`text-[9.5px] font-extrabold tracking-[0.2em] uppercase ${activeQuoteTheme.bannerGoldText}`}>
                               COMMERCIAL PROPOSAL
                             </p>
-                            <p className={`text-[22px] font-black tracking-tight leading-tight mt-0.5 ${activeQuoteTheme.bannerTitle}`}>
+                            <p className={`text-[20px] font-black tracking-tight leading-tight ${activeQuoteTheme.bannerTitle}`}>
                               QUOTATION
                             </p>
-                            <p dir="rtl" className={`text-xs font-bold mt-0.5 text-left ${activeQuoteTheme.bannerSub}`}>
+                            <p dir="rtl" className={`text-[11px] font-bold text-left ${activeQuoteTheme.bannerSub}`}>
                               عرض سعر فني ومالي معتمد
                             </p>
                           </div>
                         </div>
                         <div
-                          className={`pt-3 border-t ${
+                          className={`pt-2 border-t ${
                             activeQuoteTheme.isLightBanner ? 'border-neutral-200' : 'border-white/15'
-                          } flex flex-wrap items-center justify-between gap-3 text-[10.5px] ${activeQuoteTheme.bannerSub}`}
+                          } flex flex-wrap items-center justify-between gap-2 text-[10px] ${activeQuoteTheme.bannerSub}`}
                         >
                           <span>{SHOP_INFO.addressAr}</span>
                           <span dir="ltr" className="font-mono tabular-nums font-semibold">
@@ -2340,61 +2340,59 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                           </span>
                         </div>
                       </div>
-                      <div className={`h-1 w-full ${activeQuoteTheme.bannerAccentBar}`} />
+                      <div className={`h-0.5 w-full ${activeQuoteTheme.bannerAccentBar}`} />
                     </div>
 
-                    <div className={`grid grid-cols-4 divide-x divide-x-reverse rounded-xl border ${activeQuoteTheme.kpiStripBorder} ${activeQuoteTheme.kpiStripBg} overflow-hidden text-xs`}>
-                      <div className="px-3.5 py-2.5">
-                        <p className="text-[10px] font-bold text-slate-500">رقم العرض / Quote No</p>
-                        <p dir="ltr" className={`mt-0.5 font-mono text-sm font-black text-right ${activeQuoteTheme.kpiAccent}`}>
+                    <div className={`grid grid-cols-4 divide-x divide-x-reverse rounded-lg border ${activeQuoteTheme.kpiStripBorder} bg-white overflow-hidden text-[11px]`}>
+                      <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">رقم العرض:</span>
+                        <span dir="ltr" className={`font-mono text-xs font-black ${activeQuoteTheme.kpiAccent}`}>
                           {previewQuotation.quotationCode}
-                        </p>
+                        </span>
                       </div>
-                      <div className="px-3.5 py-2.5">
-                        <p className="text-[10px] font-bold text-slate-500">تاريخ الإصدار / Issued</p>
-                        <p className="mt-0.5 text-xs font-bold text-slate-900 tabular-nums">
+                      <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">التاريخ:</span>
+                        <span className="text-[11px] font-bold text-slate-900 tabular-nums whitespace-nowrap">
                           {formatShortDate(previewQuotation.createdAt)}
-                        </p>
+                        </span>
                       </div>
-                      <div className="px-3.5 py-2.5">
-                        <p className="text-[10px] font-bold text-slate-500">صالح حتى / Valid Until</p>
-                        <p className={`mt-0.5 text-xs font-extrabold tabular-nums ${activeQuoteTheme.kpiAccent}`}>
-                          {previewQuotation.validUntil || '7 أيام من الإصدار'}
-                        </p>
+                      <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">الصلاحية:</span>
+                        <span className={`text-[11px] font-extrabold tabular-nums truncate ${activeQuoteTheme.kpiAccent}`}>
+                          {previewQuotation.validUntil || '7 أيام'}
+                        </span>
                       </div>
-                      <div className="px-3.5 py-2.5">
-                        <p className="text-[10px] font-bold text-slate-500">إجمالي العرض / Total</p>
-                        <p className={`mt-0.5 font-mono text-sm font-black tabular-nums ${activeQuoteTheme.kpiAccent}`}>
+                      <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">الإجمالي:</span>
+                        <span className={`font-mono text-xs font-black tabular-nums whitespace-nowrap ${activeQuoteTheme.kpiAccent}`}>
                           {formatOMR(previewQuotation.totalAmount)}
-                        </p>
+                        </span>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-12 gap-4 text-xs">
-                      <div className={`col-span-7 rounded-xl border ${activeQuoteTheme.clientCardBorder} ${activeQuoteTheme.clientCardBg} p-4 space-y-1`}>
-                        <p className={`text-[10.5px] font-extrabold tracking-wide uppercase ${activeQuoteTheme.kpiAccent}`}>
-                          مقدّم إلى السادة / PREPARED FOR
-                        </p>
-                        <p className="text-[15px] font-black text-slate-950 leading-snug pt-0.5">
-                          {previewQuotation.customerName}
-                        </p>
-                        {previewQuotation.customerCompany && (
-                          <p className="text-xs font-semibold text-slate-700">{previewQuotation.customerCompany}</p>
-                        )}
-                        <p dir="ltr" className="font-mono text-xs font-semibold text-slate-600 text-right tabular-nums">
-                          {previewQuotation.customerPhone}
-                        </p>
+                    <div className="grid grid-cols-12 gap-3 text-[11px]">
+                      <div className={`col-span-7 rounded-lg border ${activeQuoteTheme.clientCardBorder} bg-white px-3 py-2 space-y-0.5`}>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap shrink-0">العميل / Customer:</span>
+                          <span className="text-[13px] font-black text-slate-950 truncate">{previewQuotation.customerName}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                          <span className="inline-flex items-center gap-1">
+                            <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">الهاتف / Tel:</span>
+                            <span dir="ltr" className="font-mono font-semibold text-slate-700 tabular-nums">{previewQuotation.customerPhone}</span>
+                          </span>
+                          {previewQuotation.customerCompany && (
+                            <span className="text-slate-600 font-semibold truncate">· {previewQuotation.customerCompany}</span>
+                          )}
+                        </div>
                       </div>
-                      <div className={`col-span-5 rounded-xl border ${activeQuoteTheme.clientCardBorder} ${activeQuoteTheme.kpiStripBg} p-4 space-y-1.5`}>
-                        <p className={`text-[10.5px] font-extrabold tracking-wide uppercase ${activeQuoteTheme.kpiAccent}`}>
-                          تفاصيل الإعداد / PROPOSAL INFO
-                        </p>
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="text-slate-500">حالة العرض:</span>
+                      <div className={`col-span-5 rounded-lg border ${activeQuoteTheme.clientCardBorder} bg-white px-3 py-2 space-y-0.5`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500 whitespace-nowrap">حالة العرض:</span>
                           <span className="font-bold text-slate-900">{QUOTATION_STATUS_LABELS[previewQuotation.status]}</span>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">معدّ العرض:</span>
+                          <span className="text-slate-500 whitespace-nowrap">معدّ العرض:</span>
                           <span className="font-bold text-slate-900 truncate">{previewQuotation.createdByName}</span>
                         </div>
                       </div>

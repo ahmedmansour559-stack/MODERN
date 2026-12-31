@@ -110,6 +110,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showOwnerEmailField, setShowOwnerEmailField] = useState(false);
   const [pinOwnerDevice, setPinOwnerDevice] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(OWNER_PINNED_DEVICE_KEY);
@@ -439,7 +440,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setErrorInfo(null);
     setInfoMessage(null);
 
-    const rawInput = email.trim();
+    const rawInput = email.trim() || (isOwnerPortal ? OWNER_PRIMARY_EMAIL : '');
     const resolvedEmail = usernameToEmail(rawInput);
 
     // Strict portal separation checks before calling Firebase
@@ -719,11 +720,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </h2>
 
             {isOwnerPortal && mode === 'signin' && (
-              <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                {t(
-                  'أدخل بريد المالك وكلمة المرور لفتح لوحة التحكم الكاملة وإدارة الصلاحيات.',
-                  'Enter the owner email and password to access full Dashboard controls.',
-                )}
+              <p className="mt-0.5 text-xs text-slate-500">
+                {isLocalLanHost
+                  ? t('أدخل كلمة مرور المالك للدخول مباشرة.', 'Enter Owner password to sign in.')
+                  : t('أدخل كلمة مرور المالك لفتح لوحة التحكم.', 'Enter Owner password to access Dashboard.')}
               </p>
             )}
 
@@ -1264,35 +1264,47 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
               ) : isOwnerPortal ? (
                 /* ============================================================
-                   PORTAL 3: OWNER DASHBOARD ACCESS (ghadmush@gmail.com + Password)
+                   PORTAL 3: STREAMLINED OWNER DASHBOARD ACCESS (Password-first)
                    ============================================================ */
-                <div className="space-y-4">
-                  <form onSubmit={handleEmailSubmit} className="space-y-3.5">
-                    <div>
-                      <label className="mb-1 block text-xs font-bold text-slate-700">
-                        {t('اسم مستخدم المالك (البريد الإلكتروني)', 'Owner Email')}
-                      </label>
-                      <div className="relative">
-                        <Mail className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-amber-600" />
-                        <input
-                          type="email"
-                          required
-                          autoComplete="username"
-                          maxLength={160}
-                          dir="ltr"
-                          value={email}
-                          onChange={(e) => setEmail(e.target.value)}
-                          placeholder={OWNER_PRIMARY_EMAIL}
-                          className="w-full rounded-xl border border-amber-200 bg-amber-50/30 pr-10 pl-3.5 py-2.5 text-sm font-semibold text-slate-900 text-end focus:border-amber-500 focus:bg-white focus:outline-none min-h-[46px]"
-                        />
+                <div className="space-y-3">
+                  <form onSubmit={handleEmailSubmit} className="space-y-3">
+                    {(showOwnerEmailField || mode === 'reset') && (
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          {t('البريد الإلكتروني للمالك', 'Owner Email')}
+                        </label>
+                        <div className="relative">
+                          <Mail className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-amber-600" />
+                          <input
+                            type="email"
+                            required
+                            autoComplete="username"
+                            maxLength={160}
+                            dir="ltr"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder={OWNER_PRIMARY_EMAIL}
+                            className="w-full rounded-xl border border-amber-200 bg-amber-50/30 pr-10 pl-3.5 py-2 text-sm font-semibold text-slate-900 text-end focus:border-amber-500 focus:bg-white focus:outline-none min-h-[42px]"
+                          />
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     {mode !== 'reset' && (
                       <div>
-                        <label className="mb-1 block text-xs font-bold text-slate-700">
-                          {t('كلمة مرور المالك', 'Owner Password')}
-                        </label>
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <label className="text-xs font-bold text-slate-700">
+                            {t('كلمة مرور المالك', 'Owner Password')}
+                          </label>
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => setShowOwnerEmailField((v) => !v)}
+                            className="text-[11px] font-semibold text-slate-400 hover:text-amber-700"
+                          >
+                            {showOwnerEmailField ? t('إخفاء البريد', 'Hide email') : t('تغيير البريد', 'Change email')}
+                          </button>
+                        </div>
                         <div className="relative">
                           <KeyRound className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                           <input
@@ -1305,7 +1317,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
                             placeholder="••••••••"
-                            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 pr-10 pl-10 py-2.5 text-sm text-slate-900 text-end focus:border-amber-500 focus:bg-white focus:outline-none min-h-[46px]"
+                            className="w-full rounded-xl border border-slate-300 bg-white pr-10 pl-10 py-2.5 text-sm text-slate-900 text-end focus:border-amber-500 focus:outline-none min-h-[46px]"
                           />
                           <button
                             type="button"
@@ -1324,152 +1336,69 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       </div>
                     )}
 
-                    {mode !== 'reset' && (
-                      <label className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5 cursor-pointer select-none">
+                    {mode !== 'reset' && !isLocalLanHost && (
+                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer select-none">
                         <input
                           type="checkbox"
                           checked={pinOwnerDevice}
                           onChange={(e) => setPinOwnerDevice(e.target.checked)}
-                          className="h-4 w-4 rounded border-amber-400 text-amber-700 focus:ring-amber-500"
+                          className="h-4 w-4 rounded border-slate-300 text-amber-700 focus:ring-amber-500"
                         />
-                        <span className="text-[11.5px] font-bold text-amber-950 leading-snug">
-                          {t(
-                            'تثبيت حساب المالك على هذا الهاتف فقط (يفتح التطبيق مباشرة على المالك بدون تسجيل دخول متكرر)',
-                            'Pin Owner account on this device only (auto-open directly into Owner Dashboard)',
-                          )}
-                        </span>
+                        <span>{t('تذكّر دخولي على هذا الجهاز', 'Keep me signed in on this device')}</span>
                       </label>
                     )}
 
                     <button
                       type="submit"
                       disabled={loading}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-l from-slate-900 via-slate-800 to-amber-800 py-3 text-sm font-bold text-white hover:from-slate-950 hover:to-amber-900 shadow-sm transition-all min-h-[48px] disabled:opacity-60"
+                      className={`w-full inline-flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-extrabold text-white shadow-sm transition-all min-h-[46px] disabled:opacity-60 ${
+                        isLocalLanHost
+                          ? 'bg-emerald-600 hover:bg-emerald-700'
+                          : 'bg-slate-900 hover:bg-slate-800'
+                      }`}
                     >
                       {loading ? (
                         <RefreshCw className="h-4 w-4 animate-spin" />
                       ) : (
-                        <ShieldCheck className="h-4 w-4 text-amber-300" />
+                        <ShieldCheck className="h-4 w-4" />
                       )}
                       {mode === 'reset'
-                        ? t('إرسال رابط إعادة تعيين كلمة المرور', 'Send Password Reset Link')
-                        : t('دخول المالك إلى لوحة التحكم', 'Owner Sign In to Dashboard')}
+                        ? t('إرسال رابط إعادة التعيين', 'Send Reset Link')
+                        : t('دخول المالك', 'Owner Sign In')}
                     </button>
-
-                    {isLocalLanHost && onOfflineLocalLogin && mode !== 'reset' && (
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={async () => {
-                          if (password.trim().length < 6) {
-                            setErrorInfo({
-                              channel: 'account',
-                              title: 'كلمة المرور مطلوبة',
-                              detail: 'أدخل كلمة مرور المالك في الخانة أعلاه أولاً للدخول بالوضع المحلي.',
-                            });
-                            return;
-                          }
-                          setLoading(true);
-                          setErrorInfo(null);
-                          try {
-                            applyOwnerPinPreference();
-                            const localRes = await onOfflineLocalLogin(
-                              email.trim() || OWNER_PRIMARY_EMAIL,
-                              password,
-                              'owner',
-                            );
-                            if (localRes.ok) onClose();
-                            else {
-                              setErrorInfo({
-                                channel: 'account',
-                                title: 'فشل الدخول المحلي',
-                                detail: localRes.message || 'كلمة مرور المالك غير صحيحة.',
-                              });
-                            }
-                          } finally {
-                            setLoading(false);
-                          }
-                        }}
-                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-extrabold text-white hover:bg-emerald-700 shadow-sm transition-all min-h-[46px] disabled:opacity-60"
-                      >
-                        <ShieldCheck className="h-4 w-4 shrink-0" />
-                        {t(
-                          'دخول المالك بالوضع المحلي (بكلمة المرور أعلاه)',
-                          'Owner Local Login (With Password Above)',
-                        )}
-                      </button>
-                    )}
                   </form>
 
-                  {mode !== 'reset' && (
-                    <>
-                      <div className="relative flex items-center py-0.5">
-                        <div className="flex-grow border-t border-slate-200" />
-                        <span className="mx-3 shrink-0 text-[11px] text-slate-400">
-                          {t('أو بحساب Google الموثّق للمالك', 'Or via verified Owner Google account')}
-                        </span>
-                        <div className="flex-grow border-t border-slate-200" />
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={handleActivateOwnerPassword}
-                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50/80 px-4 py-2.5 text-xs font-bold text-amber-950 hover:bg-amber-100 transition-all min-h-[42px] disabled:opacity-60"
-                      >
-                        <KeyRound className="h-4 w-4 text-amber-700 shrink-0" />
-                        <span>
-                          {t(
-                            'تفعيل أو تغيير كلمة المرور المكتوبة أعلاه لحساب المالك (تأكيد Google)',
-                            'Link or update the password above for Owner (Google verify)',
-                          )}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={handleGoogle}
-                        className="w-full inline-flex items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-800 hover:bg-amber-50/50 hover:border-amber-300 transition-all min-h-[44px] disabled:opacity-60"
-                      >
-                        <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                          <path
-                            fill="#4285F4"
-                            d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                          />
-                          <path
-                            fill="#34A853"
-                            d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                          />
-                          <path
-                            fill="#FBBC05"
-                            d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                          />
-                          <path
-                            fill="#EA4335"
-                            d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                          />
-                        </svg>
-                        <span>{t('الدخول بحساب Google للمالك', 'Sign In with Owner Google Account')}</span>
-                      </button>
-
-                      {isMobileDevice() && !inApp && (
-                        <button
-                          type="button"
-                          disabled={loading}
-                          onClick={handleGoogleRedirect}
-                          className="w-full text-center text-[11px] font-semibold text-amber-800 hover:underline py-0.5 disabled:opacity-50"
-                        >
-                          {t(
-                            'هل تعثّرت النافذة المنبثقة على الجوال؟ اضغط هنا للدخول عبر إعادة التوجيه',
-                            'Popup blocked on mobile? Tap here to sign in via redirect',
-                          )}
-                        </button>
-                      )}
-                    </>
+                  {mode !== 'reset' && !isLocalLanHost && (
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={handleGoogle}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-all min-h-[40px] disabled:opacity-60"
+                    >
+                      <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                        />
+                      </svg>
+                      <span>{t('الدخول بحساب Google', 'Sign In with Google')}</span>
+                    </button>
                   )}
 
-                  <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+                  {!isLocalLanHost && (
+                  <div className="flex items-center justify-between text-xs text-slate-500 pt-0.5">
                     {mode === 'signin' ? (
                       <button
                         type="button"
@@ -1499,6 +1428,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       {currentDomain}
                     </span>
                   </div>
+                  )}
                 </div>
               ) : (
                 /* ============================================================

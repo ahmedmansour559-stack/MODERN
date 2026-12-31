@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, X } from 'lucide-react';
 import { normalizeSmartText, smartMatch } from '../lib/smartSearch';
 
@@ -57,13 +57,16 @@ export const SearchableEntitySelect: React.FC<SearchableEntitySelectProps> = ({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
+  const deferredValue = useDeferredValue(value);
+
   const filtered = useMemo(() => {
-    const q = hasTyped ? value.trim() : '';
+    if (!open) return [];
+    const q = hasTyped ? deferredValue.trim() : '';
     if (!q) return options;
     return options.filter((opt) =>
       smartMatch(q, opt.label, opt.sublabel, opt.badge, opt.searchText),
     );
-  }, [options, value, hasTyped]);
+  }, [open, options, deferredValue, hasTyped]);
 
   useEffect(() => {
     setHighlightedIdx(0);
@@ -208,7 +211,7 @@ export const SearchableEntitySelect: React.FC<SearchableEntitySelectProps> = ({
                   : 'لا توجد نتيجة مطابقة'}
             </div>
           ) : (
-            filtered.slice(0, 120).map((opt, idx) => {
+            filtered.slice(0, 50).map((opt, idx) => {
               const isSelected = normCurrent !== '' && normalizeSmartText(opt.label) === normCurrent;
               const isHighlighted = idx === highlightedIdx;
               return (

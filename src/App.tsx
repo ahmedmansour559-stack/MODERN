@@ -988,11 +988,11 @@ export default function App() {
       const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
         .requestIdleCallback;
       if (typeof ric === 'function') {
-        idleHandle = ric(runMirror, { timeout: 2500 });
+        idleHandle = ric(runMirror, { timeout: 3500 });
       } else {
         runMirror();
       }
-    }, 1500);
+    }, 3000);
 
     return () => {
       window.clearTimeout(timer);

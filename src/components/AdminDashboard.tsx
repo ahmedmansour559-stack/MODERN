@@ -175,9 +175,6 @@ const QuotationsPanel = lazy(() =>
 const ShortagesPanel = lazy(() =>
   import('./ShortagesPanel').then((m) => ({ default: m.ShortagesPanel })),
 );
-const TechniciansPanel = lazy(() =>
-  import('./TechniciansPanel').then((m) => ({ default: m.TechniciansPanel })),
-);
 const UsersPermissionsPanel = lazy(() =>
   import('./UsersPermissionsPanel').then((m) => ({ default: m.UsersPermissionsPanel })),
 );
@@ -352,6 +349,9 @@ type AdminTab =
   | 'feedback'
   | 'users'
   | 'backup';
+
+const AR_COLLATOR = new Intl.Collator('ar');
+const EN_COLLATOR = new Intl.Collator('en');
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   user,
@@ -678,24 +678,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const deferredTicketSearch = useDeferredValue(ticketSearch);
   const deferredOrderSearch = useDeferredValue(orderSearch);
 
-  const productSearchIndex = useMemo(
-    () =>
-      buildSearchIndex(products, (p) => {
-        const effCat = resolveProductCategory(p, customCategories);
-        return [
-          p.name,
-          p.brand,
-          p.specs,
-          getCategoryLabel(effCat, customCategories),
-          generateSmartProductCode(p.name, p.brand),
-          p.warranty,
-          p.price,
-        ];
-      }),
-    [products, customCategories],
-  );
+  // Single-pass memoized category lookup + per-category counts (prevents O(categories * products) freeze when opening Categories modal or sorting)
+  const { productCategoryMap, categoryCountsMap } = useMemo(() => {
+    const map = new Map<string, ProductCategory>();
+    const counts = new Map<string, number>();
+    if (activeTab !== 'products') return { productCategoryMap: map, categoryCountsMap: counts };
+    for (let i = 0; i < products.length; i++) {
+      const p = products[i];
+      const eff = resolveProductCategory(p, customCategories);
+      map.set(p.id, eff);
+      counts.set(eff, (counts.get(eff) || 0) + 1);
+    }
+    return { productCategoryMap: map, categoryCountsMap: counts };
+  }, [activeTab, products, customCategories]);
+
+  const productSearchIndex = useMemo(() => {
+    if (activeTab !== 'products') return [];
+    return buildSearchIndex(products, (p) => {
+      const effCat = productCategoryMap.get(p.id) || p.category;
+      return [
+        p.name,
+        p.brand,
+        p.specs,
+        getCategoryLabel(effCat, customCategories),
+        generateSmartProductCode(p.name, p.brand),
+        p.warranty,
+        p.price,
+      ];
+    });
+  }, [activeTab, products, productCategoryMap, customCategories]);
 
   const sortedProducts = useMemo(() => {
+    if (activeTab !== 'products') return [];
     const matched = deferredProdSearch.trim()
       ? filterSearchIndex(productSearchIndex, deferredProdSearch)
       : products;
@@ -711,18 +725,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const filtered =
       prodCategoryFilter === 'all'
         ? statusFiltered
-        : statusFiltered.filter(
-            (p) => resolveProductCategory(p, customCategories) === prodCategoryFilter,
-          );
+        : statusFiltered.filter((p) => (productCategoryMap.get(p.id) || p.category) === prodCategoryFilter);
     const dir = prodSortDir === 'asc' ? 1 : -1;
+    const codeCache =
+      prodSortBy === 'code'
+        ? new Map(filtered.map((p) => [p.id, generateSmartProductCode(p.name, p.brand)]))
+        : null;
+    const catLabelCache =
+      prodSortBy === 'category'
+        ? new Map(
+            filtered.map((p) => [
+              p.id,
+              getCategoryLabel(productCategoryMap.get(p.id) || p.category, customCategories),
+            ]),
+          )
+        : null;
     return [...filtered].sort((a, b) => {
       if (prodSortBy === 'code') {
-        const ca = generateSmartProductCode(a.name, a.brand);
-        const cb = generateSmartProductCode(b.name, b.brand);
-        return ca.localeCompare(cb, 'en') * dir;
+        return EN_COLLATOR.compare(codeCache?.get(a.id) || '', codeCache?.get(b.id) || '') * dir;
       }
       if (prodSortBy === 'name') {
-        return a.name.localeCompare(b.name, 'ar') * dir;
+        return AR_COLLATOR.compare(a.name, b.name) * dir;
       }
       if (prodSortBy === 'amount') {
         return (a.price - b.price) * dir;
@@ -731,15 +754,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         return ((Number(a.costPrice) || 0) - (Number(b.costPrice) || 0)) * dir;
       }
       if (prodSortBy === 'category') {
-        const catA = getCategoryLabel(resolveProductCategory(a, customCategories), customCategories);
-        const catB = getCategoryLabel(resolveProductCategory(b, customCategories), customCategories);
-        const cmp = catA.localeCompare(catB, 'ar') * dir;
-        return cmp !== 0 ? cmp : a.name.localeCompare(b.name, 'ar');
+        const cmp =
+          AR_COLLATOR.compare(catLabelCache?.get(a.id) || '', catLabelCache?.get(b.id) || '') * dir;
+        return cmp !== 0 ? cmp : AR_COLLATOR.compare(a.name, b.name);
       }
-      // status / qty: sort by exact stockQty
       return ((Number(a.stockQty) || 0) - (Number(b.stockQty) || 0)) * dir;
     });
-  }, [products, productSearchIndex, deferredProdSearch, prodStatusFilter, prodCategoryFilter, prodSortBy, prodSortDir, customCategories]);
+  }, [activeTab, products, productCategoryMap, productSearchIndex, deferredProdSearch, prodStatusFilter, prodCategoryFilter, prodSortBy, prodSortDir, customCategories]);
 
   const filteredTickets = useMemo(() => {
     if (!deferredTicketSearch.trim()) return tickets;
@@ -1001,18 +1022,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         Boolean(permissions.viewDailyReport),
       ),
       icon: <BookOpenCheck className="h-3.5 w-3.5 shrink-0" />,
-    },
-    {
-      id: 'technicians',
-      label: t('الفنيين', 'Technicians'),
-      badge: technicians.length,
-      allowed: hasMenuPerm(
-        currentUserProfile,
-        isOwner,
-        'menu_technicians',
-        permissions.manageTechnicians,
-      ),
-      icon: <Navigation className="h-3.5 w-3.5 shrink-0" />,
     },
   ];
   const visibleTopBarItems = topBarItems.filter((i) => i.allowed);
@@ -3174,26 +3183,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
               )}
 
-              {allowedTabIds.includes('technicians') && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectTab('technicians')}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 min-h-[26px] text-[11px] font-bold whitespace-nowrap transition-colors ${
-                    activeTab === 'technicians'
-                      ? 'bg-sky-600 text-white border-sky-700'
-                      : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
-                  }`}
-                >
-                  <Navigation className="h-3 w-3 shrink-0" />
-                  <span>{t('الفنيين', 'Techs')}</span>
-                  {technicians.length > 0 && (
-                    <span className="rounded bg-sky-600 px-1 text-[9px] text-white tabular-nums">
-                      {technicians.length}
-                    </span>
-                  )}
-                </button>
-              )}
-
               {isOwner &&
                 onClearRecords &&
                 (products.length > 0 ||
@@ -5145,18 +5134,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         );
       })()}
 
-      {/* TECHNICIANS TAB */}
-      {activeTab === 'technicians' && allowedTabIds.includes('technicians') && (
-        <TechniciansPanel
-          technicians={technicians}
-          tickets={tickets}
-          users={usersList}
-          actorId={user.uid}
-          actorName={user.displayName || 'إدارة المركز'}
-          onNotify={onNotify}
-        />
-      )}
-
       {/* PRODUCTS TAB: No Product Images + Row Checkboxes + Top Selection Action Toolbar */}
       {activeTab === 'products' && allowedTabIds.includes('products') && (() => {
         const allPageSelected =
@@ -5654,7 +5631,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         const effectiveStockCls = prodIsService
                           ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
                           : stockCls;
-                        const effectiveCat = resolveProductCategory(p, customCategories);
+                        const effectiveCat = productCategoryMap.get(p.id) || p.category;
                         const smartCode = generateSmartProductCode(p.name, p.brand);
 
                         return (
@@ -5911,9 +5888,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           {customCategories.map((cat) => {
-                            const count = products.filter(
-                              (pr) => resolveProductCategory(pr, customCategories) === cat.slug,
-                            ).length;
+                            const count = categoryCountsMap.get(cat.slug) || 0;
                             return (
                               <div
                                 key={cat.id}
@@ -5966,9 +5941,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </h4>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                         {BUILT_IN_CATEGORY_KEYS.map((catKey) => {
-                          const count = products.filter(
-                            (pr) => resolveProductCategory(pr, customCategories) === catKey,
-                          ).length;
+                          const count = categoryCountsMap.get(catKey) || 0;
                           const isSelected = prodCategoryFilter === catKey;
                           return (
                             <button

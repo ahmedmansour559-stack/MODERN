@@ -47,44 +47,19 @@ export function isMobileDevice(): boolean {
 
 const app = initializeApp(firebaseConfig);
 function createDb() {
-  // iOS Safari, standalone PWAs, and Android mobile browsers frequently deadlock on
-  // IndexedDB multi-tab persistence; use clean memory cache + auto-detect long polling
-  // (fast native WebChannel streaming by default, falling back only behind restrictive proxies).
-  if (isMobileDevice()) {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          localCache: memoryLocalCache(),
-          experimentalAutoDetectLongPolling: true,
-        },
-        firebaseConfig.firestoreDatabaseId,
-      );
-    } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-    }
-  }
+  // Use fast in-memory cache on all devices to prevent IndexedDB multi-tab deadlocks & UI freezes
+  // with 3,500+ catalog/customer docs (offline storage on the Local Server is handled by SQLite WAL).
   try {
     return initializeFirestore(
       app,
       {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
         experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId,
     );
   } catch {
-    try {
-      return initializeFirestore(
-        app,
-        { localCache: memoryLocalCache(), experimentalAutoDetectLongPolling: true },
-        firebaseConfig.firestoreDatabaseId,
-      );
-    } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-    }
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
   }
 }
 export const db = createDb();

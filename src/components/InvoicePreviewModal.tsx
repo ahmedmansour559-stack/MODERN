@@ -379,30 +379,30 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   // =========================================================================
   const renderMtcSignatureInvoice = () => (
     <div className="flex flex-1 flex-col justify-between">
-      <div className="space-y-5">
-        {/* Clean White Stationery Letterhead (matching user's custom design) */}
-        <div className="flex items-start justify-between gap-6 pb-3">
+      <div className="space-y-3">
+        {/* Clean White Stationery Letterhead (zero top margin, compact height for larger items area) */}
+        <div className="flex items-start justify-between gap-4 pb-2 border-b border-slate-200">
           {/* Right / Brand Identity Block */}
-          <div className="space-y-1 max-w-[66%]">
-            <div className="flex items-center gap-3">
+          <div className="space-y-0.5 max-w-[68%]">
+            <div className="flex items-center gap-2.5">
               <MtcCircuitLogo
                 stroke="#1E293B"
                 accent="#0E4B8A"
                 bg="#FFFFFF"
                 textColor="#0E4B8A"
-                width={106}
+                width={92}
               />
-              <h1 className="text-[24px] font-black text-[#0E4B8A] leading-tight tracking-tight">
+              <h1 className="text-[21px] font-black text-[#0E4B8A] leading-tight tracking-tight">
                 {SHOP_INFO.legalNameAr}
               </h1>
             </div>
             <p
               dir="ltr"
-              className="text-[13.5px] font-black tracking-[0.07em] uppercase text-[#8B1D1D] text-right"
+              className="text-[12.5px] font-black tracking-[0.06em] uppercase text-[#8B1D1D] text-right"
             >
               {SHOP_INFO.legalNameEn}
             </p>
-            <div className="pt-1 space-y-0.5 text-[11px] text-slate-600 leading-snug">
+            <div className="pt-0.5 space-y-0.5 text-[10.5px] text-slate-600 leading-tight">
               <p className="font-semibold text-slate-700">العنوان : {SHOP_INFO.addressAr}</p>
               <p className="flex flex-wrap items-center gap-2">
                 <span>{SHOP_INFO.crLabelAr}</span>
@@ -410,105 +410,106 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                 <span dir="ltr" className="font-mono">
                   Email: {SHOP_INFO.email}
                 </span>
-              </p>
-              <p dir="ltr" className="font-mono text-[11px] font-semibold text-slate-700 text-right tabular-nums">
-                TEL: {SHOP_INFO.phonesLine} : هاتف
+                <span className="text-slate-300">|</span>
+                <span dir="ltr" className="font-mono font-semibold text-slate-700 tabular-nums">
+                  TEL: {SHOP_INFO.phonesLine}
+                </span>
               </p>
             </div>
           </div>
 
           {/* Left / Clean Bold Invoice Title */}
-          <div className="text-center shrink-0 pt-2 px-4">
-            <p className="text-[22px] font-black text-[#123A63] leading-tight">
+          <div className="text-center shrink-0 pt-0.5 px-3">
+            <p className="text-[20px] font-black text-[#123A63] leading-tight">
               {isPurchaseDoc ? 'فاتورة مشتريات' : 'فاتورة بيع'}
             </p>
             <p
               dir="ltr"
-              className="mt-1 text-[17px] font-extrabold tracking-[0.16em] text-[#123A63] uppercase"
+              className="mt-0.5 text-[15px] font-extrabold tracking-[0.14em] text-[#123A63] uppercase"
             >
               {isPurchaseDoc ? 'PURCHASE INVOICE' : 'INVOICE'}
             </p>
-            <div className="mx-auto mt-2 h-[2.5px] w-20 bg-gradient-to-l from-[#0E4B8A] to-[#991B1B]" />
+            <div className="mx-auto mt-1.5 h-[2px] w-18 bg-gradient-to-l from-[#0E4B8A] to-[#991B1B]" />
           </div>
         </div>
 
-        {/* Structured Two-Column Metadata Grid (matching user's exact fields: Date, Customer/Supplier, INV. No., Payment, VAT No., Bank AC.) */}
-        <div className="grid grid-cols-12 gap-6 pt-1 text-xs">
+        {/* Compact Single-Line Two-Column Metadata Grid (each field strictly on 1 crisp row with ultra-light shading) */}
+        <div className="grid grid-cols-12 gap-4 text-[11px]">
           {/* Customer / Supplier & Date Side */}
-          <div className="col-span-6 space-y-1.5">
-            <div className="grid grid-cols-12 items-center gap-2">
-              <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
-                Date / التاريخ
+          <div className="col-span-6 space-y-1">
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-0.5">
+              <span className="rounded-xs bg-slate-50/70 border border-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
+                التاريخ / Date
               </span>
-              <span className="col-span-8 font-bold text-slate-900 tabular-nums">
+              <span className="font-bold text-slate-900 tabular-nums truncate">
                 {formatShortDate(invoice.createdAt)}
               </span>
             </div>
-            <div className="grid grid-cols-12 items-center gap-2">
-              <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
-                {isPurchaseDoc ? 'Supplier / المورد' : 'Customer / العميل'}
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-0.5">
+              <span className="rounded-xs bg-slate-50/70 border border-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
+                {isPurchaseDoc ? 'المورد / Supplier' : 'العميل / Customer'}
               </span>
-              <span className="col-span-8 text-[14px] font-black text-[#0E4B8A]">
+              <span className="text-[13px] font-black text-[#0E4B8A] truncate">
                 {invoice.customerName}
               </span>
             </div>
-            <div className="grid grid-cols-12 items-center gap-2">
-              <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
-                Tel / الهاتف
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-0.5">
+              <span className="rounded-xs bg-slate-50/70 border border-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
+                الهاتف / Tel
               </span>
-              <span dir="ltr" className="col-span-8 font-mono font-semibold text-slate-800 text-right tabular-nums">
+              <span dir="ltr" className="font-mono font-semibold text-slate-800 tabular-nums truncate">
                 {invoice.customerPhone}
               </span>
             </div>
             {(!isPurchaseDoc || Boolean(customerVatOverride.trim())) && (
-              <div className="grid grid-cols-12 items-center gap-2">
-                <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
-                  الرقم الضريبي للعميل / Client VAT
+              <div className="flex items-center gap-2 border-b border-slate-100 pb-0.5">
+                <span className="rounded-xs bg-slate-50/70 border border-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
+                  الرقم الضريبي / VAT
                 </span>
-                <span dir="ltr" className="col-span-8 font-mono font-bold text-slate-800 text-right tabular-nums">
+                <span dir="ltr" className="font-mono font-bold text-slate-800 tabular-nums truncate">
                   {customerVatOverride.trim() || '—'}
                 </span>
               </div>
             )}
-            <div className="grid grid-cols-12 items-center gap-2">
-              <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
-                Ref / المرجع
+            <div className="flex items-center gap-2">
+              <span className="rounded-xs bg-slate-50/70 border border-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
+                المرجع / Ref
               </span>
-              <span className="col-span-8 font-semibold text-slate-700">{referenceLabel}</span>
+              <span className="font-semibold text-slate-700 truncate">{referenceLabel}</span>
             </div>
           </div>
 
           {/* Invoice No, Payment, VAT No & Bank AC Side */}
-          <div className="col-span-6 space-y-1.5">
-            <div className="grid grid-cols-12 items-center gap-2">
-              <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
+          <div className="col-span-6 space-y-1">
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-0.5">
+              <span className="rounded-xs bg-slate-50/70 border border-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
                 INV. No.
               </span>
-              <span dir="ltr" className="col-span-8 font-mono text-sm font-black text-slate-950 text-right">
+              <span dir="ltr" className="font-mono text-xs font-black text-slate-950 truncate">
                 {invoice.invoiceCode}
               </span>
             </div>
-            <div className="grid grid-cols-12 items-center gap-2">
-              <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-0.5">
+              <span className="rounded-xs bg-slate-50/70 border border-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
                 Payment
               </span>
-              <span className="col-span-8 font-extrabold text-[#991B1B]">
+              <span className="font-extrabold text-[#991B1B] truncate">
                 {INVOICE_STATUS_LABELS[invoice.status]} — {PAYMENT_METHOD_LABELS[invoice.paymentMethod]}
               </span>
             </div>
-            <div className="grid grid-cols-12 items-center gap-2">
-              <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-0.5">
+              <span className="rounded-xs bg-slate-50/70 border border-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
                 VAT No.
               </span>
-              <span dir="ltr" className="col-span-8 font-mono font-bold text-slate-800 text-right">
+              <span dir="ltr" className="font-mono font-bold text-slate-800 truncate">
                 {SHOP_INFO.vatNumber}
               </span>
             </div>
-            <div className="grid grid-cols-12 items-center gap-2">
-              <span className="col-span-4 rounded-xs bg-stone-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-700">
+            <div className="flex items-center gap-2">
+              <span className="rounded-xs bg-slate-50/70 border border-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
                 Bank AC.
               </span>
-              <span dir="ltr" className="col-span-8 font-mono font-bold text-slate-800 text-right">
+              <span dir="ltr" className="font-mono font-bold text-slate-800 truncate">
                 {SHOP_INFO.bankAccountOab}
               </span>
             </div>
@@ -1277,7 +1278,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
         >
           <div
             id="printable-invoice"
-            className="a4-sheet bg-white text-slate-900 rounded-sm border border-slate-300 shadow-lg p-6 sm:p-[11mm]"
+            className="a4-sheet bg-white text-slate-900 rounded-sm border border-slate-300 shadow-lg pt-0 px-5 pb-5 sm:pt-0 sm:px-[8mm] sm:pb-[8mm]"
           >
             {spec.layout === 'mtc_signature' ? (
               renderMtcSignatureInvoice()

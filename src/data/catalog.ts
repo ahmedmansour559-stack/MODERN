@@ -1031,6 +1031,16 @@ export function resolveProductCategory(
   }
 
   const validBuiltIn: string[] = BUILT_IN_CATEGORY_KEYS;
+  // Fast path: if product already has a specific valid built-in category (not generic laptops/accessories),
+  // return immediately without running regex classification on every render/sort.
+  if (
+    validBuiltIn.includes(product.category) &&
+    product.category !== 'laptops' &&
+    product.category !== 'accessories'
+  ) {
+    return product.category;
+  }
+
   const detected = classifyProductNature(product.name, product.specs, product.brand, '', customCategories);
 
   // If the stored category isn't valid, use detected
@@ -1039,11 +1049,7 @@ export function resolveProductCategory(
   }
   // If an item was previously forced into default 'laptops' or 'accessories' on import,
   // auto-upgrade its display category when keywords clearly identify a specific nature
-  if (
-    (product.category === 'laptops' || product.category === 'accessories') &&
-    detected !== product.category &&
-    detected !== 'accessories'
-  ) {
+  if (detected !== product.category && detected !== 'accessories') {
     return detected;
   }
   return product.category;

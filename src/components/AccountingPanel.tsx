@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowUpDown,
@@ -204,6 +204,9 @@ export function computeTreasuryBalances(params: {
 
   return balances;
 }
+
+const AR_COLLATOR = new Intl.Collator('ar');
+const EN_COLLATOR = new Intl.Collator('en');
 
 export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   canManageSuppliers,
@@ -668,8 +671,8 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     onToast(`تمت إضافة بند الصرف «${cleaned}» إلى القائمة`, 'success');
   };
 
-  // Expense form & filter (with optional Supplier Debt Payment mode)
-  const [expCategory, setExpCategory] = useState(EXPENSE_CATEGORIES[0]);
+  // Expense form & filter (starts empty so typing filters categories immediately without clearing a default word)
+  const [expCategory, setExpCategory] = useState('');
   const [expIsSupplierPayment, setExpIsSupplierPayment] = useState(false);
   const [expSupplierId, setExpSupplierId] = useState('');
   const [expSupplierName, setExpSupplierName] = useState('');
@@ -780,8 +783,16 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     [transfers],
   );
 
-  // Compute live customer debt balances, total dealings & latest 3 dealings with smart item codes
+  const deferredCustSearch = useDeferredValue(custSearch);
+  const deferredSupSearch = useDeferredValue(supSearch);
+  const deferredRecSearch = useDeferredValue(recSearch);
+  const needsCustomerCalc = subTab === 'receivables' || subTab === 'receipts';
+  const needsSupplierCalc = subTab === 'suppliers' || subTab === 'expenses';
+  const needsDualPartyCalc = subTab === 'receivables' || subTab === 'suppliers';
+
+  // Compute live customer debt balances, total dealings & latest 2 dealings (only when Customers/Receipts tab is active)
   const customerBalances = useMemo(() => {
+    if (!needsCustomerCalc) return [];
     const productById = new Map<string, Product>();
     const productByName = new Map<string, Product>();
     products.forEach((pr) => {
@@ -960,21 +971,26 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
         };
       },
     );
-  }, [customersLedger, invoices, receipts, returnsLedger, products]);
+  }, [needsCustomerCalc, customersLedger, invoices, receipts, returnsLedger, products]);
 
-  // Dual-party index (customers who are also suppliers — shows what they owe us & what we owe them + net offset)
-  const dualPartyIndex = useMemo(
-    () =>
-      buildDualPartyIndex({
-        customersLedger,
-        suppliers,
-        invoices,
-        receipts,
-        purchases,
-        expenses,
-      }),
-    [customersLedger, suppliers, invoices, receipts, purchases, expenses],
-  );
+  // Dual-party index (customers who are also suppliers — computed only on Customers/Suppliers tabs)
+  const dualPartyIndex = useMemo(() => {
+    if (!needsDualPartyCalc) {
+      return {
+        dualParties: [],
+        byCustomerId: new Map(),
+        bySupplierId: new Map(),
+      };
+    }
+    return buildDualPartyIndex({
+      customersLedger,
+      suppliers,
+      invoices,
+      receipts,
+      purchases,
+      expenses,
+    });
+  }, [needsDualPartyCalc, customersLedger, suppliers, invoices, receipts, purchases, expenses]);
 
   const selectedRecCustomerBalance = useMemo(() => {
     if (!recCustomerId && !recCustomerName.trim()) return null;
@@ -992,8 +1008,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     return customerBalances.find((c) => c.ledger.id === quickRecCustomerId) || null;
   }, [customerBalances, quickRecCustomerId]);
 
-  // Compute live supplier payables + latest 3 dealings with smart item codes & tooltip details
+  // Compute live supplier payables + latest 3 dealings (only when Suppliers/Expenses tab is active)
   const supplierBalances = useMemo(() => {
+    if (!needsSupplierCalc) return [];
     const productById = new Map<string, Product>();
     const productByName = new Map<string, Product>();
     products.forEach((pr) => {
@@ -1125,7 +1142,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
 
       return { supplier: s, totalBought, totalPaid, paidViaVouchers, netPayable, recentDealings };
     });
-  }, [suppliers, purchases, expenses, returnsLedger, products]);
+  }, [needsSupplierCalc, suppliers, purchases, expenses, returnsLedger, products]);
 
   const selectedExpSupplierBalance = useMemo(() => {
     if (!expSupplierId && !expSupplierName.trim()) return null;
@@ -1201,22 +1218,24 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     };
   }, [customerBalances]);
 
-  // Enrich customer options with live balance badge for Receipts dropdown
+  // Enrich customer options with live balance badge for Receipts dropdown (only when Receipts tab is active)
   const customerOptionsWithBalance = useMemo<EntityOption[]>(
     () =>
-      customerBalances.map(({ ledger, netDebt }) => ({
-        id: ledger.id,
-        label: ledger.name,
-        sublabel: [ledger.phone, ledger.company].filter(Boolean).join(' · ') || undefined,
-        badge:
-          netDebt > 0
-            ? `مدين ${formatOMR(netDebt)}`
-            : netDebt < 0
-              ? `دائن ${formatOMR(Math.abs(netDebt))}`
-              : 'متزن',
-        searchText: `${ledger.phone || ''} ${ledger.company || ''} ${ledger.address || ''} ${ledger.notes || ''}`,
-      })),
-    [customerBalances],
+      subTab === 'receipts'
+        ? customerBalances.map(({ ledger, netDebt }) => ({
+            id: ledger.id,
+            label: ledger.name,
+            sublabel: [ledger.phone, ledger.company].filter(Boolean).join(' · ') || undefined,
+            badge:
+              netDebt > 0
+                ? `مدين ${formatOMR(netDebt)}`
+                : netDebt < 0
+                  ? `دائن ${formatOMR(Math.abs(netDebt))}`
+                  : 'متزن',
+            searchText: `${ledger.phone || ''} ${ledger.company || ''} ${ledger.address || ''} ${ledger.notes || ''}`,
+          }))
+        : [],
+    [subTab, customerBalances],
   );
 
   // Enrich supplier options with live balance badge for Payment Voucher supplier-debt dropdown
@@ -1294,7 +1313,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     const dir = recSortDir === 'asc' ? 1 : -1;
     return [...filtered].sort((a, b) => {
       if (recSortBy === 'name') {
-        return a.customerName.localeCompare(b.customerName, 'ar') * dir;
+        return AR_COLLATOR.compare(a.customerName, b.customerName) * dir;
       }
       if (recSortBy === 'amount') {
         return ((Number(a.amount) || 0) - (Number(b.amount) || 0)) * dir;
@@ -1333,13 +1352,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   }, [receipts, filteredReceipts]);
 
   const sortedSuppliers = useMemo(() => {
+    if (subTab !== 'suppliers') return [];
     const filtered = supplierBalances.filter(({ supplier, netPayable }) => {
       if (supStatusFilter === 'dual' && !dualPartyIndex.bySupplierId.has(supplier.id)) return false;
       if (supStatusFilter === 'credit' && !(netPayable > 0)) return false;
       if (supStatusFilter === 'debit' && !(netPayable < 0)) return false;
       if (supStatusFilter === 'zero' && netPayable !== 0) return false;
       return smartMatch(
-        supSearch,
+        deferredSupSearch,
         supplier.name,
         supplier.phone,
         supplier.company,
@@ -1350,7 +1370,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     const dir = supSortDir === 'asc' ? 1 : -1;
     return [...filtered].sort((a, b) => {
       if (supSortBy === 'name') {
-        return a.supplier.name.localeCompare(b.supplier.name, 'ar') * dir;
+        return AR_COLLATOR.compare(a.supplier.name, b.supplier.name) * dir;
       }
       if (supSortBy === 'amount') {
         return (a.netPayable - b.netPayable) * dir;
@@ -1363,13 +1383,12 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
         const msB = b.recentDealings[0]?.dateMs || 0;
         return (msA - msB) * dir;
       }
-      // status: credit (netPayable > 0) = 2, zero = 1, debit (netPayable < 0) = 0
       const rankA = a.netPayable > 0 ? 2 : a.netPayable < 0 ? 0 : 1;
       const rankB = b.netPayable > 0 ? 2 : b.netPayable < 0 ? 0 : 1;
       if (rankA !== rankB) return (rankA - rankB) * dir;
       return (Math.abs(b.netPayable) - Math.abs(a.netPayable)) * dir;
     });
-  }, [supplierBalances, supSearch, supStatusFilter, supSortBy, supSortDir, dualPartyIndex]);
+  }, [subTab, supplierBalances, deferredSupSearch, supStatusFilter, supSortBy, supSortDir, dualPartyIndex]);
 
   const supTotalPages = Math.max(1, Math.ceil(sortedSuppliers.length / PAGE_SIZE));
   const safeSupPage = Math.min(supPage, supTotalPages);
@@ -1379,13 +1398,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   );
 
   const sortedCustomers = useMemo(() => {
+    if (subTab !== 'receivables') return [];
     const filtered = customerBalances.filter(({ ledger, netDebt }) => {
       if (custStatusFilter === 'dual' && !dualPartyIndex.byCustomerId.has(ledger.id)) return false;
       if (custStatusFilter === 'debit' && !(netDebt > 0)) return false;
       if (custStatusFilter === 'credit' && !(netDebt < 0)) return false;
       if (custStatusFilter === 'zero' && netDebt !== 0) return false;
       return smartMatch(
-        custSearch,
+        deferredCustSearch,
         ledger.name,
         ledger.phone,
         ledger.company,
@@ -1397,10 +1417,10 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     const dir = custSortDir === 'asc' ? 1 : -1;
     return [...filtered].sort((a, b) => {
       if (custSortBy === 'name') {
-        return a.ledger.name.localeCompare(b.ledger.name, 'ar') * dir;
+        return AR_COLLATOR.compare(a.ledger.name, b.ledger.name) * dir;
       }
       if (custSortBy === 'phone') {
-        return (a.ledger.phone || '').localeCompare(b.ledger.phone || '', 'en') * dir;
+        return EN_COLLATOR.compare(a.ledger.phone || '', b.ledger.phone || '') * dir;
       }
       if (custSortBy === 'amount') {
         return (a.netDebt - b.netDebt) * dir;
@@ -1410,13 +1430,12 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
         const msB = b.recentDealings[0]?.dateMs || 0;
         return (msA - msB) * dir;
       }
-      // status: debit (netDebt > 0) = 2, zero = 1, credit (netDebt < 0) = 0
       const rankA = a.netDebt > 0 ? 2 : a.netDebt < 0 ? 0 : 1;
       const rankB = b.netDebt > 0 ? 2 : b.netDebt < 0 ? 0 : 1;
       if (rankA !== rankB) return (rankA - rankB) * dir;
       return (Math.abs(b.netDebt) - Math.abs(a.netDebt)) * dir;
     });
-  }, [customerBalances, custSearch, custStatusFilter, custSortBy, custSortDir, dualPartyIndex]);
+  }, [subTab, customerBalances, deferredCustSearch, custStatusFilter, custSortBy, custSortDir, dualPartyIndex]);
 
   const custTotalPages = Math.max(1, Math.ceil(sortedCustomers.length / PAGE_SIZE));
   const safeCustPage = Math.min(custPage, custTotalPages);
@@ -2877,6 +2896,10 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 onToast('اختر اسم المورد لسداد الدين من قائمة الموردين.', 'warning');
                 return;
               }
+              if (!expIsSupplierPayment && !expCategory.trim()) {
+                onToast('اختر أو اكتب بند حساب المصروف أولاً.', 'warning');
+                return;
+              }
               const effectiveTitle = expIsSupplierPayment
                 ? (expTitle.trim() || `سداد دين للمورد ${expSupplierName.trim()}`).slice(0, 140)
                 : expTitle.trim().slice(0, 140);
@@ -2888,7 +2911,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
               const parsedTaxAmt = Math.max(0, Number(expTaxAmount) || 0);
               const payload: Omit<ExpenseRecord, 'id' | 'createdAt'> = {
                 voucherCode,
-                category: expIsSupplierPayment ? 'سداد دين مورد' : expCategory,
+                category: expIsSupplierPayment ? 'سداد دين مورد' : expCategory.trim().slice(0, 80),
                 title: effectiveTitle,
                 amount: amt,
                 paymentAccount: expAccount,
@@ -2917,6 +2940,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     record: { id: voucherCode, ...payload, createdAt: null },
                   });
                 }
+                setExpCategory('');
                 setExpTitle('');
                 setExpAmount('');
                 setExpRefNumber('');
@@ -3029,18 +3053,21 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     <label className="block text-[11px] font-bold text-slate-700">
                       بند حساب المصروف
                     </label>
-                    <select
-                      value={expCategory}
+                    <SearchableEntitySelect
+                      required={!expIsSupplierPayment}
                       disabled={expIsSupplierPayment}
-                      onChange={(e) => setExpCategory(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 min-h-[40px] text-sm font-semibold disabled:bg-slate-100 disabled:text-slate-400"
-                    >
-                      {allExpenseCategories.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
+                      allowCustom
+                      placeholder="اكتب حرفاً للبحث أو اختر بند المصروف..."
+                      emptyLabel="لا توجد بنود مصروفات مسجلة"
+                      value={expCategory}
+                      onChange={(val) => setExpCategory(val)}
+                      onSelectOption={(opt) => setExpCategory(opt.label)}
+                      options={allExpenseCategories.map((c) => ({
+                        id: c,
+                        label: c,
+                      }))}
+                      inputClassName="py-2 text-sm font-semibold border-slate-300"
+                    />
                     <div className="flex items-center gap-1.5 pt-0.5">
                       <input
                         type="text"
@@ -3578,27 +3605,48 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   </label>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 sm:gap-3">
-                  <SearchableEntitySelect
-                    required
-                    className="sm:col-span-2"
-                    placeholder="اختر اسم العميل *"
-                    emptyLabel="لا يوجد عملاء مسجّلون في الدليل بعد"
-                    value={recCustomerName}
-                    onChange={(val) => {
-                      setRecCustomerName(val);
-                      const matched = customersLedger.find((x) => x.name === val);
-                      setRecCustomerId(matched?.id || '');
-                      if (matched) setRecCustomerPhone(matched.phone || '');
-                    }}
-                    options={customerOptionsWithBalance}
-                    inputClassName="py-2.5"
-                    onSelectOption={(opt) => {
-                      const c = customersLedger.find((x) => x.id === opt.id);
-                      setRecCustomerId(opt.id);
-                      setRecCustomerName(c ? c.name : opt.label);
-                      if (c) setRecCustomerPhone(c.phone || '');
-                    }}
-                  />
+                  <div className="sm:col-span-2 flex items-stretch gap-1.5">
+                    <SearchableEntitySelect
+                      required
+                      className="flex-1 min-w-0"
+                      placeholder="اختر اسم العميل *"
+                      emptyLabel="لا يوجد عملاء مسجّلون في الدليل بعد"
+                      value={recCustomerName}
+                      onChange={(val) => {
+                        setRecCustomerName(val);
+                        const matched = customersLedger.find((x) => x.name === val);
+                        setRecCustomerId(matched?.id || '');
+                        if (matched) setRecCustomerPhone(matched.phone || '');
+                      }}
+                      options={customerOptionsWithBalance}
+                      inputClassName="py-2.5"
+                      onSelectOption={(opt) => {
+                        const c = customersLedger.find((x) => x.id === opt.id);
+                        setRecCustomerId(opt.id);
+                        setRecCustomerName(c ? c.name : opt.label);
+                        if (c) setRecCustomerPhone(c.phone || '');
+                      }}
+                    />
+                    {allowAddCustomer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const typed = recCustomerName.trim();
+                          const alreadyExists = typed
+                            ? customersLedger.some((c) => c.name.trim().toLowerCase() === typed.toLowerCase())
+                            : false;
+                          resetCustomerForm();
+                          if (typed && !alreadyExists) setCustName(typed);
+                          setShowAddCustomerForm(true);
+                        }}
+                        title="إضافة عميل جديد وتحديده في سند القبض مباشرة"
+                        className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0 shadow-xs"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>عميل جديد</span>
+                      </button>
+                    )}
+                  </div>
                   <div className="grid grid-cols-2 sm:contents gap-2">
                     <input
                       type="number"
@@ -4029,189 +4077,6 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                 />
               </div>
             </div>
-
-            {showAddCustomerForm && allowAddCustomer && (
-              <div
-                className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3"
-                onClick={resetCustomerForm}
-              >
-              <form
-                onClick={(e) => e.stopPropagation()}
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const trimmedName = custName.trim();
-                  if (trimmedName.length < 2) {
-                    onToast('يرجى إدخال اسم العميل (حرفان على الأقل).', 'warning');
-                    return;
-                  }
-                  if (!editingCustomerId) {
-                    const norm = (s: string) =>
-                      s
-                        .toLowerCase()
-                        .replace(/[أإآ]/g, 'ا')
-                        .replace(/ة/g, 'ه')
-                        .replace(/ى/g, 'ي')
-                        .replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ')
-                        .trim();
-                    const duplicate = customersLedger.find((c) => norm(c.name) === norm(trimmedName));
-                    if (duplicate) {
-                      onToast(`العميل «${duplicate.name}» مسجّل بالفعل في الدليل!`, 'warning');
-                      return;
-                    }
-                  }
-                  setBusy(true);
-                  try {
-                    const payload = {
-                      name: trimmedName,
-                      phone: custPhone.trim(),
-                      company: custCompany.trim(),
-                      taxNumber: custTaxNumber.trim().slice(0, 40),
-                      email: custEmail.trim().slice(0, 120),
-                      address: custAddress.trim().slice(0, 180),
-                      creditLimit: Number(custCreditLimit) > 0 ? Number(custCreditLimit) : 0,
-                      notes: custNotes.trim().slice(0, 280),
-                      openingBalance: Number(custOpening) || 0,
-                    };
-                    if (editingCustomerId && onUpdateCustomerLedger) {
-                      await onUpdateCustomerLedger(editingCustomerId, payload);
-                    } else {
-                      await onAddCustomerLedger(payload);
-                    }
-                    resetCustomerForm();
-                  } catch (err) {
-                    console.error('Customer save error:', err);
-                    onToast('تعذّر حفظ بيانات العميل، تحقق من الصلاحيات وحاول مجدداً.', 'error');
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-2xl border-2 border-emerald-300 bg-white shadow-2xl p-4 space-y-3"
-              >
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-emerald-100">
-                  <span className="text-sm font-extrabold text-emerald-950">
-                    {editingCustomerId ? `تعديل بيانات العميل: ${custName}` : 'إضافة عميل جديد ببيانات كاملة'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={resetCustomerForm}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    إغلاق
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">اسم العميل *</label>
-                    <input
-                      type="text"
-                      required
-                      autoFocus
-                      placeholder="اسم العميل *"
-                      value={custName}
-                      onChange={(e) => setCustName(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">رقم الهاتف</label>
-                    <input
-                      type="tel"
-                      dir="ltr"
-                      placeholder="99XXXXXX"
-                      value={custPhone}
-                      onChange={(e) => setCustPhone(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الشركة / الجهة</label>
-                    <input
-                      type="text"
-                      placeholder="اسم الشركة أو المؤسسة"
-                      value={custCompany}
-                      onChange={(e) => setCustCompany(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الرصيد الافتتاحي (ر.ع.)</label>
-                    <input
-                      type="number"
-                      step="0.001"
-                      placeholder="0.000"
-                      value={custOpening}
-                      onChange={(e) => setCustOpening(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الحد الائتماني (ر.ع.)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.001"
-                      placeholder="0.000"
-                      value={custCreditLimit}
-                      onChange={(e) => setCustCreditLimit(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الرقم الضريبي (VAT)</label>
-                    <input
-                      type="text"
-                      dir="auto"
-                      placeholder="الرقم الضريبي"
-                      value={custTaxNumber}
-                      onChange={(e) => setCustTaxNumber(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">العنوان / المنطقة</label>
-                    <input
-                      type="text"
-                      placeholder="صلالة — الحي / الشارع"
-                      value={custAddress}
-                      onChange={(e) => setCustAddress(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">البريد الإلكتروني</label>
-                    <input
-                      type="email"
-                      dir="ltr"
-                      placeholder="email@example.com"
-                      value={custEmail}
-                      onChange={(e) => setCustEmail(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                  <div className="sm:col-span-2 flex items-end gap-2">
-                    <div className="flex-1">
-                      <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">ملاحظات</label>
-                      <input
-                        type="text"
-                        placeholder="تفاصيل إضافية عن العميل..."
-                        value={custNotes}
-                        onChange={(e) => setCustNotes(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="h-[34px] rounded-lg bg-emerald-600 px-4 text-xs font-extrabold text-white hover:bg-emerald-700 whitespace-nowrap"
-                    >
-                      {editingCustomerId ? 'حفظ التعديل' : 'حفظ العميل'}
-                    </button>
-                  </div>
-                </div>
-              </form>
-              </div>
-            )}
 
             {/* Selection Action Toolbar for Customers */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
@@ -5012,6 +4877,201 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
               {hoveredCodeTip.sellPrice !== undefined && <span>سعر البيع: {formatOMR(hoveredCodeTip.sellPrice)}</span>}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Shared Add / Edit Customer Modal (accessible from both Customers directory and Receipt Voucher) */}
+      {showAddCustomerForm && allowAddCustomer && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3"
+          onClick={resetCustomerForm}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const trimmedName = custName.trim();
+              if (trimmedName.length < 2) {
+                onToast('يرجى إدخال اسم العميل (حرفان على الأقل).', 'warning');
+                return;
+              }
+              if (!editingCustomerId) {
+                const norm = (s: string) =>
+                  s
+                    .toLowerCase()
+                    .replace(/[أإآ]/g, 'ا')
+                    .replace(/ة/g, 'ه')
+                    .replace(/ى/g, 'ي')
+                    .replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ')
+                    .trim();
+                const duplicate = customersLedger.find((c) => norm(c.name) === norm(trimmedName));
+                if (duplicate) {
+                  onToast(`العميل «${duplicate.name}» مسجّل بالفعل في الدليل!`, 'warning');
+                  if (subTab === 'receipts') {
+                    setRecCustomerId(duplicate.id);
+                    setRecCustomerName(duplicate.name);
+                    setRecCustomerPhone(duplicate.phone || '');
+                    resetCustomerForm();
+                  }
+                  return;
+                }
+              }
+              setBusy(true);
+              try {
+                const payload = {
+                  name: trimmedName,
+                  phone: custPhone.trim(),
+                  company: custCompany.trim(),
+                  taxNumber: custTaxNumber.trim().slice(0, 40),
+                  email: custEmail.trim().slice(0, 120),
+                  address: custAddress.trim().slice(0, 180),
+                  creditLimit: Number(custCreditLimit) > 0 ? Number(custCreditLimit) : 0,
+                  notes: custNotes.trim().slice(0, 280),
+                  openingBalance: Number(custOpening) || 0,
+                };
+                if (editingCustomerId && onUpdateCustomerLedger) {
+                  await onUpdateCustomerLedger(editingCustomerId, payload);
+                } else {
+                  await onAddCustomerLedger(payload);
+                  if (subTab === 'receipts') {
+                    setRecCustomerId('');
+                    setRecCustomerName(trimmedName);
+                    setRecCustomerPhone(custPhone.trim());
+                  }
+                }
+                resetCustomerForm();
+              } catch (err) {
+                console.error('Customer save error:', err);
+                onToast('تعذّر حفظ بيانات العميل، تحقق من الصلاحيات وحاول مجدداً.', 'error');
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-2xl border-2 border-emerald-300 bg-white shadow-2xl p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-emerald-100">
+              <span className="text-sm font-extrabold text-emerald-950">
+                {editingCustomerId ? `تعديل بيانات العميل: ${custName}` : 'إضافة عميل جديد ببيانات كاملة'}
+              </span>
+              <button
+                type="button"
+                onClick={resetCustomerForm}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100"
+              >
+                <X className="h-3.5 w-3.5" />
+                إغلاق
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">اسم العميل *</label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  placeholder="اسم العميل *"
+                  value={custName}
+                  onChange={(e) => setCustName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">رقم الهاتف</label>
+                <input
+                  type="tel"
+                  dir="ltr"
+                  placeholder="99XXXXXX"
+                  value={custPhone}
+                  onChange={(e) => setCustPhone(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الشركة / الجهة</label>
+                <input
+                  type="text"
+                  placeholder="اسم الشركة أو المؤسسة"
+                  value={custCompany}
+                  onChange={(e) => setCustCompany(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الرصيد الافتتاحي (ر.ع.)</label>
+                <input
+                  type="number"
+                  step="0.001"
+                  placeholder="0.000"
+                  value={custOpening}
+                  onChange={(e) => setCustOpening(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الحد الائتماني (ر.ع.)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  placeholder="0.000"
+                  value={custCreditLimit}
+                  onChange={(e) => setCustCreditLimit(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">الرقم الضريبي (VAT)</label>
+                <input
+                  type="text"
+                  dir="auto"
+                  placeholder="الرقم الضريبي"
+                  value={custTaxNumber}
+                  onChange={(e) => setCustTaxNumber(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">العنوان / المنطقة</label>
+                <input
+                  type="text"
+                  placeholder="صلالة — الحي / الشارع"
+                  value={custAddress}
+                  onChange={(e) => setCustAddress(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">البريد الإلكتروني</label>
+                <input
+                  type="email"
+                  dir="ltr"
+                  placeholder="email@example.com"
+                  value={custEmail}
+                  onChange={(e) => setCustEmail(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div className="sm:col-span-2 flex items-end gap-2">
+                <div className="flex-1">
+                  <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">ملاحظات</label>
+                  <input
+                    type="text"
+                    placeholder="تفاصيل إضافية عن العميل..."
+                    value={custNotes}
+                    onChange={(e) => setCustNotes(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="h-[34px] rounded-lg bg-emerald-600 px-4 text-xs font-extrabold text-white hover:bg-emerald-700 whitespace-nowrap"
+                >
+                  {editingCustomerId ? 'حفظ التعديل' : 'حفظ العميل'}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
 

@@ -54,8 +54,22 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       ? body.mode
       : 'ticket';
 
-  const rawAudio = (body.audioBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
-  const mimeType = (body.mimeType || 'audio/webm').split(';')[0].trim();
+  const rawAudioRaw = (body.audioBase64 || '').trim();
+  const rawAudio = (
+    rawAudioRaw.includes(',') ? rawAudioRaw.slice(rawAudioRaw.indexOf(',') + 1) : rawAudioRaw
+  )
+    .replace(/\s+/g, '')
+    .trim();
+
+  const rawMime = (body.mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+  const mimeType =
+    rawMime === 'video/webm'
+      ? 'audio/webm'
+      : rawMime === 'video/mp4' || rawMime === 'audio/x-m4a' || rawMime === 'audio/m4a'
+        ? 'audio/mp4'
+        : rawMime.startsWith('audio/')
+          ? rawMime
+          : 'audio/webm';
   const textCommand = (body.textCommand || '').trim();
 
   if (!rawAudio && !textCommand) {
@@ -297,10 +311,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
     const rawText = await upstream.text();
     if (!upstream.ok) {
+      console.error('Gemini voice upstream error:', upstream.status, rawText.slice(0, 400));
       return res.status(502).json({
         ok: false,
         code: 'VOICE_ERROR',
-        message: 'تعذّر تحليل التسجيل الصوتي حالياً، حاول التحدث بوضوح وأعد المحاولة.',
+        message: `تعذّر تحليل التسجيل الصوتي (${upstream.status})، حاول التحدث بوضوح وأعد المحاولة.`,
       });
     }
 
@@ -311,7 +326,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     const parsed = JSON.parse(modelText);
 
     return res.status(200).json({ ok: true, mode, data: parsed });
-  } catch {
+  } catch (err) {
+    console.error('Voice handler exception:', err);
     return res.status(500).json({
       ok: false,
       code: 'VOICE_ERROR',

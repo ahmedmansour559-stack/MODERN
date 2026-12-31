@@ -100,7 +100,8 @@ function blobToBase64(blob: Blob): Promise<string> {
     reader.onerror = () => reject(new Error('تعذّر قراءة التسجيل الصوتي.'));
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
-      resolve(dataUrl.replace(/^data:[^;]+;base64,/, ''));
+      const commaIdx = dataUrl.indexOf(',');
+      resolve(commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl);
     };
     reader.readAsDataURL(blob);
   });
@@ -197,11 +198,17 @@ export const VoiceCommandButton: React.FC<VoiceCommandButtonProps> = ({
       };
 
       recorder.onstop = async () => {
-        const finalMime = recorder.mimeType || mimeType || 'audio/webm';
+        const rawMime = (recorder.mimeType || mimeType || 'audio/webm').split(';')[0].trim();
+        const finalMime =
+          rawMime === 'video/webm'
+            ? 'audio/webm'
+            : rawMime === 'video/mp4' || rawMime === 'audio/x-m4a' || rawMime === 'audio/m4a'
+              ? 'audio/mp4'
+              : rawMime || 'audio/webm';
         const blob = new Blob(chunksRef.current, { type: finalMime });
         stopTracks();
         setRecording(false);
-        if (blob.size < 400) {
+        if (blob.size < 200) {
           onNotify?.('التسجيل قصير جداً، تحدث بوضوح ثم اضغط إيقاف.', 'warning');
           return;
         }
@@ -213,7 +220,7 @@ export const VoiceCommandButton: React.FC<VoiceCommandButtonProps> = ({
         }
       };
 
-      recorder.start();
+      recorder.start(250);
       setRecording(true);
       setSeconds(0);
       timerRef.current = window.setInterval(() => {
@@ -239,6 +246,12 @@ export const VoiceCommandButton: React.FC<VoiceCommandButtonProps> = ({
   const stopRecording = () => {
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       try {
+        if (
+          recorderRef.current.state === 'recording' &&
+          typeof recorderRef.current.requestData === 'function'
+        ) {
+          recorderRef.current.requestData();
+        }
         recorderRef.current.stop();
       } catch {
         stopTracks();

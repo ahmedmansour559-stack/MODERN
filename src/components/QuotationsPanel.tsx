@@ -30,7 +30,7 @@ import { printDocumentReliably } from '../lib/printDocument';
 import { buildQuotationSignUrl } from '../lib/remoteSignLink';
 import { A4PreviewViewport } from './A4PreviewViewport';
 import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
-import { VoiceCommandButton, type VoiceQuotationResult } from './VoiceCommandButton';
+import type { VoiceQuotationResult } from './VoiceCommandButton';
 import { resolveSmartVoiceItems } from '../lib/voiceSmartBundle';
 import { subscribeGlobalVoiceCommand } from '../lib/globalVoiceBus';
 import {
@@ -733,22 +733,6 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     ],
   );
 
-  const voiceQuoteContext = useMemo(
-    () => ({
-      customers: allSelectableCustomers.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
-      products: products.map((p) => ({
-        id: p.id,
-        name: p.name,
-        brand: p.brand,
-        category: p.category,
-        specs: p.specs ? p.specs.slice(0, 60) : '',
-        price: p.price,
-        stockQty: p.stockQty,
-      })),
-    }),
-    [allSelectableCustomers, products],
-  );
-
   const handleApplyVoiceQuotation = useCallback(
     (raw: unknown) => {
       const data = raw as VoiceQuotationResult;
@@ -1170,14 +1154,6 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
               <span className="text-sm font-black text-sky-900 tabular-nums">
                 {formatOMR(computed.grandTotal)}
               </span>
-              <VoiceCommandButton
-                mode="quotation"
-                compact
-                label="صوت"
-                context={voiceQuoteContext}
-                onResult={handleApplyVoiceQuotation}
-                onNotify={onToast}
-              />
               <button
                 type="button"
                 onClick={() => setSearchQuoteModalOpen(true)}
@@ -1222,16 +1198,6 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                   <Printer className="h-3.5 w-3.5 text-sky-700" />
                   معاينة وطباعة
                 </button>
-
-                <div className="w-full flex justify-center">
-                  <VoiceCommandButton
-                    mode="quotation"
-                    label="عرض بالصوت"
-                    context={voiceQuoteContext}
-                    onResult={handleApplyVoiceQuotation}
-                    onNotify={onToast}
-                  />
-                </div>
 
                 {activeQuoteId && (
                   <button

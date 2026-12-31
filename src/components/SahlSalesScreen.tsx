@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { buildSearchIndex, filterSearchIndex, generateSmartProductCode, smartMatch } from '../lib/smartSearch';
-import { VoiceCommandButton, type VoiceSalesResult } from './VoiceCommandButton';
+import type { VoiceSalesResult } from './VoiceCommandButton';
 import { resolveSmartVoiceItems } from '../lib/voiceSmartBundle';
 import { subscribeGlobalVoiceCommand } from '../lib/globalVoiceBus';
 import {
@@ -1489,22 +1489,6 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     }
   };
 
-  const voiceContext = useMemo(
-    () => ({
-      customers: customersLedger.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
-      products: products.map((p) => ({
-        id: p.id,
-        name: p.name,
-        brand: p.brand,
-        category: p.category,
-        specs: p.specs ? p.specs.slice(0, 60) : '',
-        price: p.price,
-        stockQty: p.stockQty,
-      })),
-    }),
-    [customersLedger, products],
-  );
-
   const handleApplyVoiceSales = useCallback(
     (raw: unknown) => {
       const data = raw as VoiceSalesResult;
@@ -2130,14 +2114,6 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           <span className="text-sm font-black text-emerald-900 tabular-nums ml-0.5">
             {formatOMR(computed.grandTotal)}
           </span>
-          <VoiceCommandButton
-            mode="sales"
-            compact
-            label="صوت"
-            context={voiceContext}
-            onResult={handleApplyVoiceSales}
-            onNotify={onNotify}
-          />
           <button
             type="button"
             title="بحث الفواتير"
@@ -2191,16 +2167,6 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
               <Printer className="h-3.5 w-3.5 text-emerald-700" />
               معاينة وطباعة <span className="font-mono text-[10px] text-emerald-700">(F4)</span>
             </button>
-
-            <div className="w-full flex justify-center">
-              <VoiceCommandButton
-                mode="sales"
-                label="فاتورة بالصوت"
-                context={voiceContext}
-                onResult={handleApplyVoiceSales}
-                onNotify={onNotify}
-              />
-            </div>
 
             {/* Optional Import from Ticket / Order / Quotation */}
             <button

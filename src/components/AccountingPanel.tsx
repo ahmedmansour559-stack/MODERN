@@ -41,7 +41,7 @@ import { SearchableEntitySelect, type EntityOption } from './SearchableEntitySel
 import { VoucherPrintModal, type PrintableVoucher } from './VoucherPrintModal';
 import { CameraScanButton } from './CameraScanButton';
 import { findBestSupplier, type ScannedExpenseResult } from '../lib/documentScanner';
-import { VoiceCommandButton, type VoiceExpenseResult } from './VoiceCommandButton';
+import type { VoiceExpenseResult } from './VoiceCommandButton';
 import { subscribeGlobalVoiceCommand } from '../lib/globalVoiceBus';
 import {
   formatOMR,
@@ -1967,16 +1967,6 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                     تسجيل سند صرف / مصروف أو سداد دين مورد (يُخصم تلقائياً من الرصيد المحدد)
                   </h4>
                   <div className="flex flex-wrap items-center gap-2">
-                    <VoiceCommandButton
-                      mode="expense"
-                      compact
-                      label="مصروف بالصوت"
-                      context={{
-                        suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, company: s.company })),
-                      }}
-                      onResult={handleApplyVoiceExpense}
-                      onNotify={onToast}
-                    />
                     <CameraScanButton
                       mode="expense"
                       compact

@@ -144,7 +144,7 @@ import { ProductQuickModal } from './ProductQuickModal';
 import { SignatureImage } from './SignatureImage';
 import { type SignaturePayload } from './SignaturePadBox';
 import { SmartPartCombobox } from './SmartPartCombobox';
-import { VoiceCommandButton, type VoiceTicketResult } from './VoiceCommandButton';
+import type { VoiceTicketResult } from './VoiceCommandButton';
 import { subscribeGlobalVoiceCommand } from '../lib/globalVoiceBus';
 import { type SignaturePayload as QuoteSigPayload } from './SignaturePadBox';
 
@@ -3824,16 +3824,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                     {onAdminCreateTicket && (
                       <div className="flex items-center gap-1.5">
-                        <VoiceCommandButton
-                          mode="ticket"
-                          compact
-                          label="تيكت بالصوت"
-                          context={{
-                            technicians: technicians.map((tc) => ({ id: tc.id, name: tc.name })),
-                          }}
-                          onResult={handleApplyVoiceTicket}
-                          onNotify={onNotify}
-                        />
                         <button
                           type="button"
                           onClick={() => setNewTicketModalOpen(true)}

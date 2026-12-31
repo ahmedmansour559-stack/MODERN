@@ -516,13 +516,13 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   // Sorting, status filtering & viewport-adaptive pagination for Receivables, Debts (Suppliers), and Receipts
   const PAGE_SIZE = useViewportPageSize({ rowHeight: 38, chromeOffset: 380, minRows: 8, maxRows: 24 });
   const [supSearch, setSupSearch] = useState('');
-  const [supSortBy, setSupSortBy] = useState<'name' | 'amount' | 'status'>('amount');
+  const [supSortBy, setSupSortBy] = useState<'name' | 'amount' | 'status' | 'last_tx' | 'bought'>('amount');
   const [supSortDir, setSupSortDir] = useState<'asc' | 'desc'>('desc');
   const [supStatusFilter, setSupStatusFilter] = useState<'all' | 'credit' | 'debit' | 'zero' | 'dual'>('all');
   const [supPage, setSupPage] = useState(1);
 
   const [custSearch, setCustSearch] = useState('');
-  const [custSortBy, setCustSortBy] = useState<'name' | 'amount' | 'status'>('amount');
+  const [custSortBy, setCustSortBy] = useState<'name' | 'phone' | 'amount' | 'status' | 'last_tx'>('amount');
   const [custSortDir, setCustSortDir] = useState<'asc' | 'desc'>('desc');
   const [custStatusFilter, setCustStatusFilter] = useState<'all' | 'debit' | 'credit' | 'zero' | 'dual'>('all');
   const [custPage, setCustPage] = useState(1);
@@ -538,7 +538,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
   const [quickRecRefInvoice, setQuickRecRefInvoice] = useState('');
   const [quickRecNotes, setQuickRecNotes] = useState('');
 
-  const toggleSupSort = (field: 'name' | 'amount' | 'status') => {
+  const toggleSupSort = (field: 'name' | 'amount' | 'status' | 'last_tx' | 'bought') => {
     if (supSortBy === field) {
       setSupSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -546,16 +546,18 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       setSupSortDir(field === 'name' ? 'asc' : 'desc');
     }
     setSupPage(1);
+    setActiveSupplierRowIdx(0);
   };
 
-  const toggleCustSort = (field: 'name' | 'amount' | 'status') => {
+  const toggleCustSort = (field: 'name' | 'phone' | 'amount' | 'status' | 'last_tx') => {
     if (custSortBy === field) {
       setCustSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
       setCustSortBy(field);
-      setCustSortDir(field === 'name' ? 'asc' : 'desc');
+      setCustSortDir(field === 'name' || field === 'phone' ? 'asc' : 'desc');
     }
     setCustPage(1);
+    setActiveCustomerRowIdx(0);
   };
 
   const toggleRecSort = (field: 'date' | 'name' | 'amount') => {
@@ -767,21 +769,11 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
     [invoices, purchases, expenses, receipts, returnsLedger, transfers],
   );
 
-  // Treasury opening balances (persisted across devices via treasury_transfers config doc + localStorage)
+  // Treasury opening balances (configured inside Permissions screen; read-only here)
   const treasuryOpening = useMemo(
     () => parseTreasuryOpeningBalances(transfers),
     [transfers],
   );
-  const [openCashInput, setOpenCashInput] = useState<string>(() => String(treasuryOpening.cash || 0));
-  const [openMuscatInput, setOpenMuscatInput] = useState<string>(() => String(treasuryOpening.bank_muscat || 0));
-  const [openOabInput, setOpenOabInput] = useState<string>(() => String(treasuryOpening.oman_arab_bank || 0));
-  const [savingTreasuryOpening, setSavingTreasuryOpening] = useState(false);
-
-  useEffect(() => {
-    setOpenCashInput(String(treasuryOpening.cash || 0));
-    setOpenMuscatInput(String(treasuryOpening.bank_muscat || 0));
-    setOpenOabInput(String(treasuryOpening.oman_arab_bank || 0));
-  }, [treasuryOpening.cash, treasuryOpening.bank_muscat, treasuryOpening.oman_arab_bank]);
 
   const realTransfers = useMemo(
     () => transfers.filter((tr) => !isTreasuryOpeningRecord(tr)),
@@ -1363,6 +1355,14 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       if (supSortBy === 'amount') {
         return (a.netPayable - b.netPayable) * dir;
       }
+      if (supSortBy === 'bought') {
+        return (a.totalBought - b.totalBought) * dir;
+      }
+      if (supSortBy === 'last_tx') {
+        const msA = a.recentDealings[0]?.dateMs || 0;
+        const msB = b.recentDealings[0]?.dateMs || 0;
+        return (msA - msB) * dir;
+      }
       // status: credit (netPayable > 0) = 2, zero = 1, debit (netPayable < 0) = 0
       const rankA = a.netPayable > 0 ? 2 : a.netPayable < 0 ? 0 : 1;
       const rankB = b.netPayable > 0 ? 2 : b.netPayable < 0 ? 0 : 1;
@@ -1399,8 +1399,16 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       if (custSortBy === 'name') {
         return a.ledger.name.localeCompare(b.ledger.name, 'ar') * dir;
       }
+      if (custSortBy === 'phone') {
+        return (a.ledger.phone || '').localeCompare(b.ledger.phone || '', 'en') * dir;
+      }
       if (custSortBy === 'amount') {
         return (a.netDebt - b.netDebt) * dir;
+      }
+      if (custSortBy === 'last_tx') {
+        const msA = a.recentDealings[0]?.dateMs || 0;
+        const msB = b.recentDealings[0]?.dateMs || 0;
+        return (msA - msB) * dir;
       }
       // status: debit (netDebt > 0) = 2, zero = 1, credit (netDebt < 0) = 0
       const rankA = a.netDebt > 0 ? 2 : a.netDebt < 0 ? 0 : 1;
@@ -1942,83 +1950,6 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
       {/* 1. TREASURY & BANKS TAB */}
       {subTab === 'treasury' && canManageAccounting && (
         <div className="space-y-3">
-          {/* Opening Balances Setup per Treasury / Bank */}
-          {onSaveTreasuryOpeningBalances && (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setSavingTreasuryOpening(true);
-                try {
-                  await onSaveTreasuryOpeningBalances({
-                    cash: Number(openCashInput) || 0,
-                    bank_muscat: Number(openMuscatInput) || 0,
-                    oman_arab_bank: Number(openOabInput) || 0,
-                  });
-                } finally {
-                  setSavingTreasuryOpening(false);
-                }
-              }}
-              className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-2.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-xs sm:text-sm font-extrabold text-emerald-950 flex items-center gap-2">
-                  <Wallet className="h-4 w-4 text-emerald-700" />
-                  الأرصدة الافتتاحية للخزائن والبنوك (ر.ع.)
-                </h4>
-                <span className="text-[11px] text-slate-500">
-                  تُضاف تلقائياً إلى صافي حركة كل خزينة وحساب بنكي
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
-                <div>
-                  <label className="mb-1 block text-[11px] font-bold text-emerald-900">
-                    افتتاحي الخزينة (كاش)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.001"
-                    dir="ltr"
-                    value={openCashInput}
-                    onChange={(e) => setOpenCashInput(e.target.value)}
-                    className="w-full rounded-xl border border-emerald-300 bg-white px-3 py-2 text-center text-xs font-extrabold text-slate-900 tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-bold text-rose-900">
-                    افتتاحي بنك مسقط
-                  </label>
-                  <input
-                    type="number"
-                    step="0.001"
-                    dir="ltr"
-                    value={openMuscatInput}
-                    onChange={(e) => setOpenMuscatInput(e.target.value)}
-                    className="w-full rounded-xl border border-rose-300 bg-white px-3 py-2 text-center text-xs font-extrabold text-slate-900 tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-bold text-sky-900">
-                    افتتاحي بنك عمان العربي
-                  </label>
-                  <input
-                    type="number"
-                    step="0.001"
-                    dir="ltr"
-                    value={openOabInput}
-                    onChange={(e) => setOpenOabInput(e.target.value)}
-                    className="w-full rounded-xl border border-sky-300 bg-white px-3 py-2 text-center text-xs font-extrabold text-slate-900 tabular-nums"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={savingTreasuryOpening}
-                  className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50"
-                >
-                  {savingTreasuryOpening ? 'جاري الحفظ...' : 'حفظ الأرصدة الافتتاحية'}
-                </button>
-              </div>
-            </form>
-          )}
 
           {/* Transfer between Cash & Banks */}
           <form
@@ -2620,10 +2551,46 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                               }}
                             />
                           </th>
-                          <th className="py-2 px-2 text-start max-w-[230px]">اسم المورد</th>
-                          <th className="py-2 px-2.5 text-end whitespace-nowrap w-40">الرصيد والحالة</th>
-                          <th className="py-2 px-2 text-start">آخر 3 فواتير / تعاملات ورموز الأصناف</th>
-                          <th className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap w-28">إجمالي المشتريات</th>
+                          <th
+                            onClick={() => toggleSupSort('name')}
+                            title="اضغط للفرز حسب اسم المورد"
+                            className="py-2 px-2 text-start max-w-[230px] cursor-pointer select-none hover:bg-rose-100/80 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              اسم المورد
+                              <span className="text-[10px] text-rose-600">{supSortBy === 'name' ? (supSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                            </span>
+                          </th>
+                          <th
+                            onClick={() => toggleSupSort('amount')}
+                            title="اضغط للفرز حسب الرصيد"
+                            className="py-2 px-2.5 text-end whitespace-nowrap w-40 cursor-pointer select-none hover:bg-rose-100/80 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              الرصيد والحالة
+                              <span className="text-[10px] text-rose-600">{supSortBy === 'amount' ? (supSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                            </span>
+                          </th>
+                          <th
+                            onClick={() => toggleSupSort('last_tx')}
+                            title="اضغط للفرز حسب أحدث تعامل"
+                            className="py-2 px-2 text-start cursor-pointer select-none hover:bg-rose-100/80 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              آخر 3 فواتير / تعاملات ورموز الأصناف
+                              <span className="text-[10px] text-rose-600">{supSortBy === 'last_tx' ? (supSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                            </span>
+                          </th>
+                          <th
+                            onClick={() => toggleSupSort('bought')}
+                            title="اضغط للفرز حسب إجمالي المشتريات"
+                            className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap w-28 cursor-pointer select-none hover:bg-rose-100/80 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              إجمالي المشتريات
+                              <span className="text-[10px] text-rose-600">{supSortBy === 'bought' ? (supSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                            </span>
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -4450,9 +4417,46 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                               }}
                             />
                           </th>
-                          <th className="py-2 px-2 text-start max-w-[230px]">اسم العميل</th>
-                          <th className="py-2 px-2.5 text-end whitespace-nowrap w-40">الرصيد والحالة</th>
-                          <th className="py-2 px-2 text-start">آخر فاتورتين / تعاملات وتفاصيلها ورموز الأصناف</th>
+                          <th
+                            onClick={() => toggleCustSort('name')}
+                            title="اضغط للفرز حسب اسم العميل"
+                            className="py-2 px-2 text-start max-w-[230px] cursor-pointer select-none hover:bg-emerald-100/80 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              اسم العميل
+                              <span className="text-[10px] text-emerald-700">{custSortBy === 'name' ? (custSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                            </span>
+                          </th>
+                          <th
+                            onClick={() => toggleCustSort('phone')}
+                            title="اضغط للفرز حسب رقم الهاتف"
+                            className="py-2 px-2 text-start whitespace-nowrap w-28 cursor-pointer select-none hover:bg-emerald-100/80 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              الهاتف
+                              <span className="text-[10px] text-emerald-700">{custSortBy === 'phone' ? (custSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                            </span>
+                          </th>
+                          <th
+                            onClick={() => toggleCustSort('amount')}
+                            title="اضغط للفرز حسب الرصيد"
+                            className="py-2 px-2.5 text-end whitespace-nowrap w-40 cursor-pointer select-none hover:bg-emerald-100/80 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              الرصيد والحالة
+                              <span className="text-[10px] text-emerald-700">{custSortBy === 'amount' ? (custSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                            </span>
+                          </th>
+                          <th
+                            onClick={() => toggleCustSort('last_tx')}
+                            title="اضغط للفرز حسب أحدث فاتورة / تعامل"
+                            className="py-2 px-2 text-start cursor-pointer select-none hover:bg-emerald-100/80 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              آخر فاتورتين / تعاملات وتفاصيلها ورموز الأصناف
+                              <span className="text-[10px] text-emerald-700">{custSortBy === 'last_tx' ? (custSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                            </span>
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -4514,6 +4518,9 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                                     </span>
                                   )}
                                 </div>
+                              </td>
+                              <td dir="ltr" className="py-1.5 px-2 text-[11px] font-mono text-slate-600 whitespace-nowrap text-right">
+                                {ledger.phone || '—'}
                               </td>
                               <td className="py-1.5 px-2.5 text-end whitespace-nowrap">
                                 <span className="inline-flex items-center gap-1.5">

@@ -21,6 +21,7 @@ import {
   Trash2,
   UserCheck,
   UserX,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -36,12 +37,16 @@ import {
   usernameToEmail,
 } from '../lib/firebase';
 import {
+  formatOMR,
+  parseTreasuryOpeningBalances,
   ROLE_LABELS,
   ROLE_PRESET_PERMISSIONS,
   type GranularPermissions,
   type MaintenanceTicket,
   type OrderRecord,
   type StaffInvite,
+  type TreasuryAccount,
+  type TreasuryTransfer,
   type UserPermissions,
   type UserProfile,
   type UserRole,
@@ -56,6 +61,8 @@ interface UsersPermissionsPanelProps {
   invites: StaffInvite[];
   orders?: OrderRecord[];
   tickets?: MaintenanceTicket[];
+  transfers?: TreasuryTransfer[];
+  onSaveTreasuryOpeningBalances?: (opening: Record<TreasuryAccount, number>) => Promise<void>;
   currentUserId: string;
   onNotify: (msg: string, tone?: 'success' | 'error' | 'warning' | 'info') => void;
 }
@@ -66,7 +73,8 @@ type PermTabKey =
   | 'inventory'
   | 'accounts'
   | 'treasury'
-  | 'reports';
+  | 'reports'
+  | 'opening_balances';
 
 const PERM_TABS: { key: PermTabKey; label: string }[] = [
   { key: 'general', label: 'صلاحيات عامة' },
@@ -75,6 +83,7 @@ const PERM_TABS: { key: PermTabKey; label: string }[] = [
   { key: 'accounts', label: 'الحسابات' },
   { key: 'treasury', label: 'الخزينة والسندات' },
   { key: 'reports', label: 'التقارير' },
+  { key: 'opening_balances', label: 'الأرصدة الافتتاحية' },
 ];
 
 const ROLE_ORDER: UserRole[] = ['technician', 'sales', 'manager', 'admin', 'customer'];
@@ -675,12 +684,30 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
   invites,
   orders = [],
   tickets = [],
+  transfers = [],
+  onSaveTreasuryOpeningBalances,
   currentUserId,
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
   const [listFilter, setListFilter] = useState<'all' | 'staff' | 'customers'>('all');
   const [activePermTab, setActivePermTab] = useState<PermTabKey>('invoices');
+
+  // Treasury Opening Balances (managed exclusively in Permissions & Administration)
+  const treasuryOpening = useMemo(
+    () => parseTreasuryOpeningBalances(transfers),
+    [transfers],
+  );
+  const [openCashInput, setOpenCashInput] = useState<string>(() => String(treasuryOpening.cash || 0));
+  const [openMuscatInput, setOpenMuscatInput] = useState<string>(() => String(treasuryOpening.bank_muscat || 0));
+  const [openOabInput, setOpenOabInput] = useState<string>(() => String(treasuryOpening.oman_arab_bank || 0));
+  const [savingTreasuryOpening, setSavingTreasuryOpening] = useState(false);
+
+  useEffect(() => {
+    setOpenCashInput(String(treasuryOpening.cash || 0));
+    setOpenMuscatInput(String(treasuryOpening.bank_muscat || 0));
+    setOpenOabInput(String(treasuryOpening.oman_arab_bank || 0));
+  }, [treasuryOpening.cash, treasuryOpening.bank_muscat, treasuryOpening.oman_arab_bank]);
   const [saving, setSaving] = useState(false);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
   const [confirmDeleteInviteId, setConfirmDeleteInviteId] = useState<string | null>(null);
@@ -931,6 +958,7 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
         accounts: ACCOUNTS_TAB_KEYS,
         treasury: TREASURY_TAB_KEYS,
         reports: REPORTS_TAB_KEYS,
+        opening_balances: [],
       };
       let nextGranular = { ...prev.granular };
       for (const k of keysByTab[tab]) {
@@ -2389,6 +2417,102 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                   />
                 </div>
               </div>
+            </div>
+          )}
+          {/* TAB 7: الأرصدة الافتتاحية للخزائن والبنوك (إعداد المالك والإدارة فقط) */}
+          {activePermTab === 'opening_balances' && (
+            <div className="space-y-3.5 max-w-3xl">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!onSaveTreasuryOpeningBalances) {
+                    onNotify('وظيفة حفظ الأرصدة الافتتاحية غير متاحة حالياً.', 'warning');
+                    return;
+                  }
+                  setSavingTreasuryOpening(true);
+                  try {
+                    await onSaveTreasuryOpeningBalances({
+                      cash: Number(openCashInput) || 0,
+                      bank_muscat: Number(openMuscatInput) || 0,
+                      oman_arab_bank: Number(openOabInput) || 0,
+                    });
+                  } finally {
+                    setSavingTreasuryOpening(false);
+                  }
+                }}
+                className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-emerald-200/70">
+                  <div className="flex items-center gap-2">
+                    <Wallet className="h-4 w-4 text-emerald-700" />
+                    <span className="text-xs sm:text-sm font-extrabold text-emerald-950">
+                      الأرصدة الافتتاحية للخزائن والبنوك (ر.ع.)
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-bold text-emerald-800 tabular-nums">
+                    إجمالي الافتتاحي:{' '}
+                    {formatOMR(
+                      (Number(openCashInput) || 0) +
+                        (Number(openMuscatInput) || 0) +
+                        (Number(openOabInput) || 0),
+                    )}
+                  </span>
+                </div>
+                <p className="text-[11.5px] text-slate-600 leading-relaxed">
+                  هذه الأرصدة مخصصة للمالك والإدارة فقط وتُضاف تلقائياً إلى صافي حركة كل خزينة وحساب بنكي في جميع شاشات الخزينة والتقارير.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-extrabold text-emerald-900">
+                      افتتاحي الخزينة (كاش)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      dir="ltr"
+                      value={openCashInput}
+                      onChange={(e) => setOpenCashInput(e.target.value)}
+                      className="w-full rounded-xl border border-emerald-300 bg-white px-3 py-2 text-center text-sm font-extrabold text-slate-900 tabular-nums focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-extrabold text-rose-900">
+                      افتتاحي بنك مسقط
+                    </label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      dir="ltr"
+                      value={openMuscatInput}
+                      onChange={(e) => setOpenMuscatInput(e.target.value)}
+                      className="w-full rounded-xl border border-rose-300 bg-white px-3 py-2 text-center text-sm font-extrabold text-slate-900 tabular-nums focus:border-rose-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-extrabold text-sky-900">
+                      افتتاحي بنك عمان العربي
+                    </label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      dir="ltr"
+                      value={openOabInput}
+                      onChange={(e) => setOpenOabInput(e.target.value)}
+                      className="w-full rounded-xl border border-sky-300 bg-white px-3 py-2 text-center text-sm font-extrabold text-slate-900 tabular-nums focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingTreasuryOpening}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50 shadow-xs"
+                  >
+                    <Check className="h-4 w-4" />
+                    {savingTreasuryOpening ? 'جاري الحفظ...' : 'حفظ الأرصدة الافتتاحية'}
+                  </button>
+                </div>
+              </form>
             </div>
           )}
         </div>

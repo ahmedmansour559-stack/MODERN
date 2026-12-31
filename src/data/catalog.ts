@@ -172,9 +172,19 @@ const BILINGUAL_CONCEPT_GROUPS: readonly string[][] = [
   ['ورق', 'رول', 'رولات', 'ملصقات', 'استيكر', 'paper', 'roll', 'label', 'sticker'],
   ['مذربورد', 'لوحه ام', 'معالج', 'كرت شاشه', 'motherboard', 'cpu', 'processor', 'gpu', 'graphics card', 'rtx', 'gtx'],
   ['صيانه', 'خدمات', 'خدمه', 'فورمات', 'تركيب', 'برمجه', 'maintenance', 'repair', 'service', 'format', 'install'],
-  ['لابتوب', 'لابتوبات', 'لاب توب', 'محمول', 'laptop', 'laptops', 'notebook', 'macbook'],
-  ['مكتبي', 'كمبيوتر', 'تجميعه', 'سيرفر', 'desktop', 'workstation', 'server', 'all-in-one', 'mini pc'],
+  ['لابتوب', 'لابتوبات', 'لاب توب', 'لابات', 'محمول', 'laptop', 'laptops', 'notebook', 'macbook'],
+  ['ديسك توب', 'ديسكتوب', 'دسك توب', 'دسكتوب', 'مكتبي', 'كمبيوتر', 'تجميعه', 'سيرفر', 'desktop', 'desktops', 'workstation', 'server', 'all-in-one', 'mini pc'],
 ];
+
+function startsWithToken(text: string, token: string): boolean {
+  if (!token || token.length < 2) return false;
+  const trimmed = text.trim();
+  if (/^[a-z0-9.\-+]+$/i.test(token)) {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`^${escaped}(?:$|[^a-z0-9]|s|es|ies)`, 'i').test(trimmed);
+  }
+  return trimmed.startsWith(token) || trimmed.startsWith(`ال${token}`);
+}
 
 function stripArabicAffixes(word: string): string {
   let w = word.trim();
@@ -242,8 +252,12 @@ export function matchCustomCategory(
       const rootTok = stripArabicAffixes(rawTok);
       const variants = Array.from(new Set([rawTok, rootTok].filter((v) => v.length >= 2)));
       for (const v of variants) {
+        if (startsWithToken(normName, v)) {
+          score += 32;
+          break;
+        }
         if (tokenMatchesText(normName, v)) {
-          score += 12;
+          score += 14;
           break;
         }
         if (tokenMatchesText(normBrand, v)) {
@@ -272,22 +286,30 @@ export function matchCustomCategory(
       });
       if (!labelInGroup) continue;
 
+      let leadingMatched = false;
       let nameMatched = false;
       let secondaryMatched = false;
       for (const kw of group) {
         const nk = normalizeArabicText(kw);
-        if (!nameMatched && tokenMatchesText(normName, nk)) {
+        if (startsWithToken(normName, nk)) {
+          leadingMatched = true;
           nameMatched = true;
           break;
+        }
+        if (!nameMatched && tokenMatchesText(normName, nk)) {
+          nameMatched = true;
         }
         if (!secondaryMatched && (tokenMatchesText(normBrand, nk) || tokenMatchesText(normSpecs, nk))) {
           secondaryMatched = true;
         }
       }
 
-      if (nameMatched) {
-        // Strong match in product name!
-        score += 14;
+      if (leadingMatched) {
+        // Product name explicitly starts with this category's keyword (e.g. "Battery ...", "Laptop ...", "Desktop ...")
+        score += 36;
+      } else if (nameMatched) {
+        // Strong match inside product name!
+        score += 16;
       } else if (secondaryMatched) {
         // Weak signal from specs alone (won't override a main device unless nothing else matches)
         score += 3;
@@ -334,6 +356,47 @@ export function classifyProductNature(
 
   const normName = normalizeArabicText(name);
   const hay = normalizeArabicText(`${name} ${brand} ${specs}`);
+
+  // 0.4 Leading-keyword direct rules (if the product NAME begins with Laptop / Desktop / Battery, honor it strictly!)
+  const partSuffixInName = matchesAny(normName, [
+    'battery',
+    'batteries',
+    'batt ',
+    'بطاري',
+    'بطاريه',
+    'charger',
+    'adapter',
+    'adaptor',
+    'شاحن',
+    'bag',
+    'backpack',
+    'شنط',
+    'حقيب',
+    'screen',
+    'شاشه لابتوب',
+    'keyboard',
+    'كيبورد',
+    'fan ',
+    'مروح',
+    'hinge',
+    'مفصل',
+  ]);
+  if (
+    !partSuffixInName &&
+    ['لابتوب', 'لاب توب', 'لابتوبات', 'laptop', 'notebook', 'macbook'].some((kw) =>
+      startsWithToken(normName, kw),
+    )
+  ) {
+    return 'laptops';
+  }
+  if (
+    !partSuffixInName &&
+    ['ديسك توب', 'ديسكتوب', 'دسك توب', 'دسكتوب', 'مكتبي', 'desktop', 'all-in-one', 'mini pc', 'workstation'].some(
+      (kw) => startsWithToken(normName, kw),
+    )
+  ) {
+    return 'desktops';
+  }
 
   // 0.5 Guard: Specific part/accessory explicitly in the product NAME (e.g. "Dell Latitude Battery" or "شاحن لابتوب HP")
   // must NOT be hijacked by "Dell Latitude" / "لابتوب" below!
@@ -631,6 +694,10 @@ export function classifyProductNature(
   // 6. Desktops, All-in-One & Servers
   if (
     matchesAny(hay, [
+      'ديسك توب',
+      'ديسكتوب',
+      'دسك توب',
+      'دسكتوب',
       'مكتبي',
       'تجميع',
       'كمبيوتر كامل',

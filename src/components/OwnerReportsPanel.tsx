@@ -369,13 +369,13 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   // Debts & Receivables tab: search, sort, balance filter & viewport-adaptive pagination
   const DEBTS_PAGE_SIZE = useViewportPageSize({ rowHeight: 36, chromeOffset: 420, minRows: 8, maxRows: 22 });
   const [custDebtSearch, setCustDebtSearch] = useState('');
-  const [custDebtSortBy, setCustDebtSortBy] = useState<'amount' | 'name' | 'status'>('amount');
+  const [custDebtSortBy, setCustDebtSortBy] = useState<'amount' | 'name' | 'status' | 'phone'>('amount');
   const [custDebtSortDir, setCustDebtSortDir] = useState<'asc' | 'desc'>('desc');
   const [custDebtFilter, setCustDebtFilter] = useState<'all' | 'debit' | 'credit' | 'zero'>('all');
   const [custDebtPage, setCustDebtPage] = useState(1);
 
   const [supDebtSearch, setSupDebtSearch] = useState('');
-  const [supDebtSortBy, setSupDebtSortBy] = useState<'amount' | 'name' | 'status'>('amount');
+  const [supDebtSortBy, setSupDebtSortBy] = useState<'amount' | 'name' | 'status' | 'phone'>('amount');
   const [supDebtSortDir, setSupDebtSortDir] = useState<'asc' | 'desc'>('desc');
   const [supDebtFilter, setSupDebtFilter] = useState<'all' | 'credit' | 'debit' | 'zero'>('all');
   const [supDebtPage, setSupDebtPage] = useState(1);
@@ -384,24 +384,26 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
   const [activeSupDebtIdx, setActiveSupDebtIdx] = useState<number>(-1);
   const reportsRootRef = useRef<HTMLDivElement>(null);
 
-  const toggleCustDebtSort = (field: 'amount' | 'name' | 'status') => {
+  const toggleCustDebtSort = (field: 'amount' | 'name' | 'status' | 'phone') => {
     if (custDebtSortBy === field) {
       setCustDebtSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
       setCustDebtSortBy(field);
-      setCustDebtSortDir(field === 'name' ? 'asc' : 'desc');
+      setCustDebtSortDir(field === 'name' || field === 'phone' ? 'asc' : 'desc');
     }
     setCustDebtPage(1);
+    setActiveCustDebtIdx(0);
   };
 
-  const toggleSupDebtSort = (field: 'amount' | 'name' | 'status') => {
+  const toggleSupDebtSort = (field: 'amount' | 'name' | 'status' | 'phone') => {
     if (supDebtSortBy === field) {
       setSupDebtSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
       setSupDebtSortBy(field);
-      setSupDebtSortDir(field === 'name' ? 'asc' : 'desc');
+      setSupDebtSortDir(field === 'name' || field === 'phone' ? 'asc' : 'desc');
     }
     setSupDebtPage(1);
+    setActiveSupDebtIdx(0);
   };
 
   // Estimate COGS for invoices & orders using recorded costTotal or product costPrice lookup
@@ -1428,6 +1430,9 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
       if (custDebtSortBy === 'name') {
         return a.ledger.name.localeCompare(b.ledger.name, 'ar') * dir;
       }
+      if (custDebtSortBy === 'phone') {
+        return (a.ledger.phone || '').localeCompare(b.ledger.phone || '', 'en') * dir;
+      }
       if (custDebtSortBy === 'status') {
         const diff = statusRank(a.netDebt) - statusRank(b.netDebt);
         if (diff !== 0) return diff * dir;
@@ -1492,6 +1497,9 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     return [...filtered].sort((a, b) => {
       if (supDebtSortBy === 'name') {
         return a.supplier.name.localeCompare(b.supplier.name, 'ar') * dir;
+      }
+      if (supDebtSortBy === 'phone') {
+        return (a.supplier.phone || '').localeCompare(b.supplier.phone || '', 'en') * dir;
       }
       if (supDebtSortBy === 'status') {
         const diff = statusRank(a.netPayable) - statusRank(b.netPayable);
@@ -4427,9 +4435,36 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                   <thead>
                     <tr className="border-b border-emerald-200 bg-emerald-50/60 text-[11px] font-extrabold text-emerald-950">
                       <th className="py-1.5 px-1.5 w-7 text-center" />
-                      <th className="py-1.5 px-2 text-start max-w-[200px]">العميل</th>
-                      <th className="py-1.5 px-2 text-end whitespace-nowrap">الرصيد والحالة</th>
-                      <th className="hidden sm:table-cell py-1.5 px-2 text-start whitespace-nowrap">الهاتف</th>
+                      <th
+                        onClick={() => toggleCustDebtSort('name')}
+                        title="اضغط للفرز حسب اسم العميل"
+                        className="py-1.5 px-2 text-start max-w-[200px] cursor-pointer select-none hover:bg-emerald-100/80 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          العميل
+                          <span className="text-[10px] text-emerald-700">{custDebtSortBy === 'name' ? (custDebtSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                        </span>
+                      </th>
+                      <th
+                        onClick={() => toggleCustDebtSort('amount')}
+                        title="اضغط للفرز حسب الرصيد"
+                        className="py-1.5 px-2 text-end whitespace-nowrap cursor-pointer select-none hover:bg-emerald-100/80 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          الرصيد والحالة
+                          <span className="text-[10px] text-emerald-700">{custDebtSortBy === 'amount' ? (custDebtSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                        </span>
+                      </th>
+                      <th
+                        onClick={() => toggleCustDebtSort('phone')}
+                        title="اضغط للفرز حسب الهاتف"
+                        className="hidden sm:table-cell py-1.5 px-2 text-start whitespace-nowrap cursor-pointer select-none hover:bg-emerald-100/80 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          الهاتف
+                          <span className="text-[10px] text-emerald-700">{custDebtSortBy === 'phone' ? (custDebtSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                        </span>
+                      </th>
                       <th className="py-1.5 px-1.5 text-center whitespace-nowrap w-16">كشف</th>
                     </tr>
                   </thead>
@@ -4679,9 +4714,36 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                   <thead>
                     <tr className="border-b border-rose-200 bg-rose-50/60 text-[11px] font-extrabold text-rose-950">
                       <th className="py-1.5 px-1.5 w-7 text-center" />
-                      <th className="py-1.5 px-2 text-start max-w-[200px]">المورد</th>
-                      <th className="py-1.5 px-2 text-end whitespace-nowrap">الرصيد والحالة</th>
-                      <th className="hidden sm:table-cell py-1.5 px-2 text-start whitespace-nowrap">الهاتف</th>
+                      <th
+                        onClick={() => toggleSupDebtSort('name')}
+                        title="اضغط للفرز حسب اسم المورد"
+                        className="py-1.5 px-2 text-start max-w-[200px] cursor-pointer select-none hover:bg-rose-100/80 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          المورد
+                          <span className="text-[10px] text-rose-700">{supDebtSortBy === 'name' ? (supDebtSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                        </span>
+                      </th>
+                      <th
+                        onClick={() => toggleSupDebtSort('amount')}
+                        title="اضغط للفرز حسب الرصيد"
+                        className="py-1.5 px-2 text-end whitespace-nowrap cursor-pointer select-none hover:bg-rose-100/80 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          الرصيد والحالة
+                          <span className="text-[10px] text-rose-700">{supDebtSortBy === 'amount' ? (supDebtSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                        </span>
+                      </th>
+                      <th
+                        onClick={() => toggleSupDebtSort('phone')}
+                        title="اضغط للفرز حسب الهاتف"
+                        className="hidden sm:table-cell py-1.5 px-2 text-start whitespace-nowrap cursor-pointer select-none hover:bg-rose-100/80 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          الهاتف
+                          <span className="text-[10px] text-rose-700">{supDebtSortBy === 'phone' ? (supDebtSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                        </span>
+                      </th>
                       <th className="py-1.5 px-1.5 text-center whitespace-nowrap w-16">كشف</th>
                     </tr>
                   </thead>

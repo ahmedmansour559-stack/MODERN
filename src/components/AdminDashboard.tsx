@@ -588,7 +588,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const PRODUCTS_PAGE_SIZE = useViewportPageSize({ rowHeight: 40, chromeOffset: 380, minRows: 8, maxRows: 24 });
   const productsTableContainerRef = useRef<HTMLDivElement>(null);
   const [prodSearch, setProdSearch] = useState('');
-  const [prodSortBy, setProdSortBy] = useState<'name' | 'amount' | 'status'>('name');
+  const [prodSortBy, setProdSortBy] = useState<'code' | 'name' | 'amount' | 'cost' | 'status' | 'category'>('name');
   const [prodSortDir, setProdSortDir] = useState<'asc' | 'desc'>('asc');
   const [prodStatusFilter, setProdStatusFilter] = useState<'all' | 'in_stock' | 'low' | 'out'>('all');
   const [prodCategoryFilter, setProdCategoryFilter] = useState<string>('all');
@@ -675,14 +675,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const toggleProdSort = (field: 'name' | 'amount' | 'status') => {
+  const toggleProdSort = (field: 'code' | 'name' | 'amount' | 'cost' | 'status' | 'category') => {
     if (prodSortBy === field) {
       setProdSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
       setProdSortBy(field);
-      setProdSortDir(field === 'name' ? 'asc' : 'desc');
+      setProdSortDir(field === 'name' || field === 'code' || field === 'category' ? 'asc' : 'desc');
     }
     setProdPage(1);
+    setActiveProductRowIdx(0);
   };
 
   const deferredProdSearch = useDeferredValue(prodSearch);
@@ -727,17 +728,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           );
     const dir = prodSortDir === 'asc' ? 1 : -1;
     return [...filtered].sort((a, b) => {
+      if (prodSortBy === 'code') {
+        const ca = generateSmartProductCode(a.name, a.brand);
+        const cb = generateSmartProductCode(b.name, b.brand);
+        return ca.localeCompare(cb, 'en') * dir;
+      }
       if (prodSortBy === 'name') {
         return a.name.localeCompare(b.name, 'ar') * dir;
       }
       if (prodSortBy === 'amount') {
         return (a.price - b.price) * dir;
       }
-      // status: available (>3) = 2, low (1..3) = 1, out (0) = 0
-      const rankA = a.stockQty <= 0 ? 0 : a.stockQty <= 3 ? 1 : 2;
-      const rankB = b.stockQty <= 0 ? 0 : b.stockQty <= 3 ? 1 : 2;
-      if (rankA !== rankB) return (rankA - rankB) * dir;
-      return (a.stockQty - b.stockQty) * dir;
+      if (prodSortBy === 'cost') {
+        return ((Number(a.costPrice) || 0) - (Number(b.costPrice) || 0)) * dir;
+      }
+      if (prodSortBy === 'category') {
+        const catA = getCategoryLabel(resolveProductCategory(a, customCategories), customCategories);
+        const catB = getCategoryLabel(resolveProductCategory(b, customCategories), customCategories);
+        const cmp = catA.localeCompare(catB, 'ar') * dir;
+        return cmp !== 0 ? cmp : a.name.localeCompare(b.name, 'ar');
+      }
+      // status / qty: sort by exact stockQty
+      return ((Number(a.stockQty) || 0) - (Number(b.stockQty) || 0)) * dir;
     });
   }, [products, productSearchIndex, deferredProdSearch, prodStatusFilter, prodCategoryFilter, prodSortBy, prodSortDir, customCategories]);
 
@@ -1835,10 +1847,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       let matchedCustomCount = 0;
       for (const p of products) {
         if (p.isDemo) continue;
-        // Preserve products explicitly placed in an existing user-created custom store category
         const isExistingCustomCategory = customCategories.some((c) => c.slug === p.category);
-        if (isExistingCustomCategory) continue;
-
         const detectedCategory = classifyProductNature(
           p.name,
           p.specs,
@@ -1847,8 +1856,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           customCategories,
         );
         const isNowCustom = customCategories.some((c) => c.slug === detectedCategory);
-        const suggestedImage = getCategoryDefaultImage(detectedCategory, p.name, p.specs, customCategories);
-        const needsCategoryChange = p.category !== detectedCategory;
+        // Preserve manually placed custom-category items unless another custom category matches cleanly
+        const finalCategory =
+          isExistingCustomCategory && !isNowCustom ? p.category : detectedCategory;
+        const suggestedImage = getCategoryDefaultImage(finalCategory, p.name, p.specs, customCategories);
+        const needsCategoryChange = p.category !== finalCategory;
         const needsImageChange =
           !p.imageUrl ||
           p.imageUrl === IMAGES.laptopPro ||
@@ -1860,7 +1872,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {
               name: p.name,
               brand: p.brand,
-              category: detectedCategory,
+              category: finalCategory,
               price: p.price,
               costPrice: p.costPrice ?? 0,
               stockQty: p.stockQty,
@@ -5598,14 +5610,68 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             className="h-4 w-4 rounded border-slate-300 text-sky-600 cursor-pointer"
                           />
                         </th>
-                        <th className="py-2 px-2 text-start w-20">الكود</th>
-                        <th className="py-2 px-2 text-start max-w-[340px]">اسم الصنف</th>
-                        <th className="py-2 px-2.5 text-end whitespace-nowrap w-28">سعر البيع</th>
+                        <th
+                          onClick={() => toggleProdSort('code')}
+                          title="اضغط للفرز حسب الكود"
+                          className="py-2 px-2 text-start w-20 cursor-pointer select-none hover:bg-sky-100/80 transition-colors"
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            الكود
+                            <span className="text-[10px] text-sky-600">{prodSortBy === 'code' ? (prodSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                          </span>
+                        </th>
+                        <th
+                          onClick={() => toggleProdSort('name')}
+                          title="اضغط للفرز حسب اسم الصنف"
+                          className="py-2 px-2 text-start max-w-[340px] cursor-pointer select-none hover:bg-sky-100/80 transition-colors"
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            اسم الصنف
+                            <span className="text-[10px] text-sky-600">{prodSortBy === 'name' ? (prodSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                          </span>
+                        </th>
+                        <th
+                          onClick={() => toggleProdSort('amount')}
+                          title="اضغط للفرز حسب سعر البيع"
+                          className="py-2 px-2.5 text-end whitespace-nowrap w-28 cursor-pointer select-none hover:bg-sky-100/80 transition-colors"
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            سعر البيع
+                            <span className="text-[10px] text-sky-600">{prodSortBy === 'amount' ? (prodSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                          </span>
+                        </th>
                         {canViewProductCost && (
-                          <th className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap w-24">سعر الشراء</th>
+                          <th
+                            onClick={() => toggleProdSort('cost')}
+                            title="اضغط للفرز حسب سعر الشراء"
+                            className="hidden md:table-cell py-2 px-2 text-end whitespace-nowrap w-24 cursor-pointer select-none hover:bg-sky-100/80 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              سعر الشراء
+                              <span className="text-[10px] text-sky-600">{prodSortBy === 'cost' ? (prodSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                            </span>
+                          </th>
                         )}
-                        <th className="py-2 px-2 text-center whitespace-nowrap w-28">الكمية / الحالة</th>
-                        <th className="py-2 px-2 text-start whitespace-nowrap w-40">التصنيف</th>
+                        <th
+                          onClick={() => toggleProdSort('status')}
+                          title="اضغط للفرز حسب الكمية والحالة"
+                          className="py-2 px-2 text-center whitespace-nowrap w-28 cursor-pointer select-none hover:bg-sky-100/80 transition-colors"
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            الكمية / الحالة
+                            <span className="text-[10px] text-sky-600">{prodSortBy === 'status' ? (prodSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                          </span>
+                        </th>
+                        <th
+                          onClick={() => toggleProdSort('category')}
+                          title="اضغط للفرز حسب التصنيف"
+                          className="py-2 px-2 text-start whitespace-nowrap w-40 cursor-pointer select-none hover:bg-sky-100/80 transition-colors"
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            التصنيف
+                            <span className="text-[10px] text-sky-600">{prodSortBy === 'category' ? (prodSortDir === 'asc' ? '↑' : '↓') : '↕'}</span>
+                          </span>
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -5992,6 +6058,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           invites={staffInvites}
           orders={orders}
           tickets={tickets}
+          transfers={transfers}
+          onSaveTreasuryOpeningBalances={onSaveTreasuryOpeningBalances}
           currentUserId={user.uid}
           onNotify={onNotify}
         />

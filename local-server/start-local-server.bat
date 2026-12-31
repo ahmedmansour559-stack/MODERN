@@ -25,7 +25,7 @@ if not exist "dist\index.html" (
   echo.
   echo [1/2] Building app files for first-time offline use...
   if not exist "node_modules" (
-    call npm.cmd install
+    call npm.cmd install --legacy-peer-deps --no-audit --no-fund
     if errorlevel 1 (
       echo [ERROR] npm install failed. Check internet connection and try again.
       pause

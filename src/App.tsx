@@ -4266,34 +4266,6 @@ export default function App() {
                 {item.label}
               </button>
             ))}
-
-            {canOpenTicketsNav && (
-              <button
-                type="button"
-                onClick={() => openAdminAtTab('tickets')}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-amber-300 bg-amber-50/90 px-2.5 py-1 text-xs font-bold text-amber-900 hover:bg-amber-100 transition-colors"
-              >
-                <Wrench className="h-3.5 w-3.5 text-amber-600" />
-                <span>{t('متابعة الصيانة', 'Maintenance')}</span>
-                <span className="rounded-md bg-amber-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
-                  {activeTicketsCount}
-                </span>
-              </button>
-            )}
-
-            {canOpenOrdersNav && (
-              <button
-                type="button"
-                onClick={() => openAdminAtTab('orders')}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-emerald-300 bg-emerald-50/90 px-2.5 py-1 text-xs font-bold text-emerald-900 hover:bg-emerald-100 transition-colors"
-              >
-                <ShoppingBag className="h-3.5 w-3.5 text-emerald-600" />
-                <span>{t('متابعة المتجر', 'Store Orders')}</span>
-                <span className="rounded-md bg-emerald-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
-                  {activeOrdersCount}
-                </span>
-              </button>
-            )}
           </nav>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">

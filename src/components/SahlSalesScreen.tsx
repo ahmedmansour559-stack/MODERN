@@ -26,6 +26,7 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  TrendingUp,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -214,6 +215,9 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
   const allowViewCost = isOwner || granularPermissions?.products_view_cost !== false;
   const allowSellOutOfStock = isOwner || granularPermissions?.products_sell_out_of_stock !== false;
   const allowViewCurrentProfit = isOwner || granularPermissions?.sales_view_current_profit === true;
+  const warnBelowStock = granularPermissions?.sales_warn_below_stock !== false;
+  const warnBelowPrice = granularPermissions?.sales_warn_below_price !== false;
+  const [profitModalOpen, setProfitModalOpen] = useState(false);
 
   const [saveWarningModal, setSaveWarningModal] = useState<{
     warnings: { kind: 'stock' | 'cost' | 'price'; text: string }[];
@@ -1013,10 +1017,12 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             );
             return;
           }
-          pendingWarnings.push({
-            kind: 'stock',
-            text: `الصنف «${r.name}»: الكمية المطلوبة (${r.qty}) أكبر من المتاح في المخزن (${prod.stockQty}).`,
-          });
+          if (warnBelowStock) {
+            pendingWarnings.push({
+              kind: 'stock',
+              text: `الصنف «${r.name}»: الكمية المطلوبة (${r.qty}) أكبر من المتاح في المخزن (${prod.stockQty}).`,
+            });
+          }
         }
 
         // 2. Selling below purchase/cost price
@@ -1028,10 +1034,12 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             );
             return;
           }
-          pendingWarnings.push({
-            kind: 'cost',
-            text: `الصنف «${r.name}»: سعر البيع (${formatOMR(r.price)}) أقل من سعر الشراء (${formatOMR(effectiveCostPrice)}).`,
-          });
+          if (warnBelowPrice) {
+            pendingWarnings.push({
+              kind: 'cost',
+              text: `الصنف «${r.name}»: سعر البيع (${formatOMR(r.price)}) أقل من سعر الشراء (${formatOMR(effectiveCostPrice)}).`,
+            });
+          }
         } else if (effectiveCatalogPrice > 0 && r.price < effectiveCatalogPrice - 0.0005) {
           // 3. Selling below catalog selling price
           if (!isOwner && !allowBelowPrice) {
@@ -1041,10 +1049,12 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             );
             return;
           }
-          pendingWarnings.push({
-            kind: 'price',
-            text: `الصنف «${r.name}»: السعر المدخل (${formatOMR(r.price)}) أقل من سعر البيع المسجّل (${formatOMR(effectiveCatalogPrice)}).`,
-          });
+          if (warnBelowPrice) {
+            pendingWarnings.push({
+              kind: 'price',
+              text: `الصنف «${r.name}»: السعر المدخل (${formatOMR(r.price)}) أقل من سعر البيع المسجّل (${formatOMR(effectiveCatalogPrice)}).`,
+            });
+          }
         }
       }
 
@@ -1451,6 +1461,8 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
       allowSellOutOfStock,
       allowBelowCost,
       allowBelowPrice,
+      warnBelowStock,
+      warnBelowPrice,
       computed,
       maxDiscountPercent,
       maxDiscountAmount,
@@ -2114,6 +2126,17 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
           <span className="text-sm font-black text-emerald-900 tabular-nums ml-0.5">
             {formatOMR(computed.grandTotal)}
           </span>
+          {allowViewCurrentProfit && (
+            <button
+              type="button"
+              title="عرض ربح الفاتورة الحالية"
+              onClick={() => setProfitModalOpen(true)}
+              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 text-[11px] font-extrabold text-amber-900 hover:bg-amber-100"
+            >
+              <TrendingUp className="h-3.5 w-3.5 text-amber-700" />
+              الربح
+            </button>
+          )}
           <button
             type="button"
             title="بحث الفواتير"
@@ -2182,6 +2205,18 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
               <Printer className="h-3.5 w-3.5 text-emerald-700" />
               معاينة وطباعة <span className="font-mono text-[10px] text-emerald-700">(F4)</span>
             </button>
+
+            {/* On-Demand Invoice Profit Button (hidden from customers until clicked) */}
+            {allowViewCurrentProfit && (
+              <button
+                type="button"
+                onClick={() => setProfitModalOpen(true)}
+                className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50/80 px-2 py-1 text-[11.5px] font-extrabold text-amber-950 hover:bg-amber-100 transition-colors"
+              >
+                <TrendingUp className="h-3.5 w-3.5 text-amber-700" />
+                عرض ربح الفاتورة
+              </button>
+            )}
 
             {/* Optional Import from Ticket / Order / Quotation */}
             <button
@@ -3649,7 +3684,165 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
         </div>
       )}
 
-      {/* 6. Quick Add New Product Modal directly from Sales Screen */}
+      {/* 6. On-Demand Invoice Profit Modal (only opens on button click) */}
+      {profitModalOpen && allowViewCurrentProfit && (() => {
+        const netSale = computed.totalNet;
+        const totalCost = computed.costTotal;
+        const netProfit = round3(netSale - totalCost);
+        const marginPct = netSale > 0 ? (netProfit / netSale) * 100 : 0;
+        return (
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-3"
+            onClick={() => setProfitModalOpen(false)}
+          >
+            <div
+              className="w-full max-w-lg rounded-2xl border border-amber-300 bg-white shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-600 text-white">
+                    <TrendingUp className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-amber-950 truncate">
+                      ربح الفاتورة {invoiceCode}
+                    </h3>
+                    <p className="text-[11px] font-semibold text-amber-800 truncate">
+                      {customerName.trim() || 'عميل نقدي'} · {rows.length} صنف
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProfitModalOpen(false)}
+                  className="rounded-lg p-1.5 text-amber-900 hover:bg-amber-100"
+                  aria-label="إغلاق"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3">
+                <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                    <div className="text-[11px] font-bold text-slate-500">صافي البيع</div>
+                    <div className="mt-0.5 text-sm font-extrabold text-slate-900">
+                      {formatOMR(netSale)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                    <div className="text-[11px] font-bold text-slate-500">إجمالي التكلفة</div>
+                    <div className="mt-0.5 text-sm font-extrabold text-amber-800">
+                      {formatOMR(totalCost)}
+                    </div>
+                  </div>
+                  <div
+                    className={`rounded-xl border p-2.5 ${
+                      netProfit >= 0
+                        ? 'border-emerald-300 bg-emerald-50'
+                        : 'border-rose-300 bg-rose-50'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold text-slate-600">صافي الربح</div>
+                    <div
+                      className={`mt-0.5 text-sm font-black ${
+                        netProfit >= 0 ? 'text-emerald-800' : 'text-rose-700'
+                      }`}
+                    >
+                      {formatOMR(netProfit)}
+                    </div>
+                    <div
+                      className={`text-[10px] font-bold ${
+                        netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                      }`}
+                    >
+                      هامش {marginPct.toFixed(1)}%
+                    </div>
+                  </div>
+                </div>
+
+                {rows.length > 0 ? (
+                  <div className="max-h-[40vh] overflow-y-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2 px-2 text-start font-bold">الصنف</th>
+                          <th className="py-2 px-1.5 text-center font-bold">كمية</th>
+                          <th className="py-2 px-1.5 text-end font-bold">التكلفة</th>
+                          <th className="py-2 px-1.5 text-end font-bold">البيع</th>
+                          <th className="py-2 px-2 text-end font-bold">الربح</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 tabular-nums">
+                        {rows.map((r, idx) => {
+                          const calc = computed.rowCalcs[idx];
+                          const lineNetSale = calc ? calc.netBeforeVat : round3(r.qty * r.price);
+                          const lineCost = round3(r.qty * r.costPrice);
+                          const lineProfit = round3(lineNetSale - lineCost);
+                          return (
+                            <tr key={r.uid}>
+                              <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[170px] truncate">
+                                {r.name}
+                              </td>
+                              <td className="py-1.5 px-1.5 text-center font-semibold text-slate-700">
+                                {r.qty}
+                              </td>
+                              <td className="py-1.5 px-1.5 text-end text-amber-800">
+                                {formatOMR(lineCost)}
+                              </td>
+                              <td className="py-1.5 px-1.5 text-end text-slate-800">
+                                {formatOMR(lineNetSale)}
+                              </td>
+                              <td
+                                className={`py-1.5 px-2 text-end font-extrabold ${
+                                  lineProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                              >
+                                {formatOMR(lineProfit)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-4 text-center text-xs font-semibold text-slate-500">
+                    لا توجد أصناف مضافة في الفاتورة الحالية بعد.
+                  </p>
+                )}
+
+                {(computed.totalDiscount > 0 || computed.addAmt > 0 || computed.totalVat > 0) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+                    {computed.totalDiscount > 0 && (
+                      <span>الخصم: {formatOMR(computed.totalDiscount)}</span>
+                    )}
+                    {computed.addAmt > 0 && (
+                      <span>إضافات: {formatOMR(computed.addAmt)}</span>
+                    )}
+                    {computed.totalVat > 0 && (
+                      <span>الضريبة (مستبعدة من الربح): {formatOMR(computed.totalVat)}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="border-t border-slate-200 bg-slate-50 px-4 py-2.5 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setProfitModalOpen(false)}
+                  className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 7. Quick Add New Product Modal directly from Sales Screen */}
       {onSaveProduct && (
         <ProductQuickModal
           open={quickNewProductOpen}

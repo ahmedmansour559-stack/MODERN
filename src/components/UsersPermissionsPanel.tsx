@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   deleteDoc,
   doc,
@@ -90,6 +90,8 @@ const INVOICE_TAB_KEYS = [
   'sales_allow_discount',
   'sales_below_price',
   'sales_below_cost',
+  'sales_warn_below_stock',
+  'sales_warn_below_price',
   'sales_edit_tax',
   'sales_returns',
   'sales_view_current_profit',
@@ -361,6 +363,8 @@ function buildGranularFromCore(
     sales_allow_discount: inv,
     sales_below_price: isFullAdmin || (inv && role === 'manager'),
     sales_below_cost: isFullAdmin,
+    sales_warn_below_stock: true,
+    sales_warn_below_price: true,
     sales_edit_tax: isFullAdmin || (inv && role === 'manager'),
     sales_returns: inv,
     sales_followup: inv,
@@ -878,16 +882,43 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
     });
   };
 
+  // Keep per-user role permission snapshots so changing a role and switching back restores original custom permissions!
+  const roleSnapshotsRef = useRef<
+    Record<string, Partial<Record<UserRole, { corePerms: UserPermissions; granular: GranularPermissions }>>>
+  >({});
+
   const handleRolePresetChange = (nextRole: UserRole) => {
     if (isReadOnlyPermissions) return;
-    const presetCore = normalizePermissions(ROLE_PRESET_PERMISSIONS[nextRole]);
-    const presetGranular = buildGranularFromCore(nextRole, presetCore);
-    setEditor((prev) => ({
-      ...prev,
-      role: nextRole,
-      corePerms: presetCore,
-      granular: presetGranular,
-    }));
+    setEditor((prev) => {
+      if (prev.role === nextRole) return prev;
+      const key = `${prev.mode}:${prev.targetId || 'new'}`;
+      if (!roleSnapshotsRef.current[key]) roleSnapshotsRef.current[key] = {};
+      // Save current role's custom permissions before leaving it
+      roleSnapshotsRef.current[key][prev.role] = {
+        corePerms: { ...prev.corePerms },
+        granular: { ...prev.granular },
+      };
+
+      // Restore previously saved permissions for `nextRole` if user returns to it!
+      const restored = roleSnapshotsRef.current[key][nextRole];
+      if (restored) {
+        return {
+          ...prev,
+          role: nextRole,
+          corePerms: { ...restored.corePerms },
+          granular: { ...restored.granular },
+        };
+      }
+
+      const presetCore = normalizePermissions(ROLE_PRESET_PERMISSIONS[nextRole]);
+      const presetGranular = buildGranularFromCore(nextRole, presetCore);
+      return {
+        ...prev,
+        role: nextRole,
+        corePerms: presetCore,
+        granular: presetGranular,
+      };
+    });
   };
 
   const setTabAllFlags = (tab: PermTabKey, checked: boolean) => {
@@ -2125,6 +2156,8 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                   <PermCheckbox label="تعديل الضريبة" checked={Boolean(gp.sales_edit_tax)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_edit_tax', v)} />
                   <PermCheckbox label="البيع بأقل من سعر البيع (بتأكيد)" checked={Boolean(gp.sales_below_price)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_below_price', v)} />
                   <PermCheckbox label="البيع بأقل من سعر الشراء (بتأكيد)" checked={Boolean(gp.sales_below_cost)} disabled={isReadOnlyPermissions} danger onChange={(v) => setGranularFlag('sales_below_cost', v)} />
+                  <PermCheckbox label="تحذير عند البيع بأقل من كمية المخزون" checked={gp.sales_warn_below_stock !== false} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('sales_warn_below_stock', v)} />
+                  <PermCheckbox label="تحذير عند البيع بأقل من السعر/التكلفة" checked={gp.sales_warn_below_price !== false} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('sales_warn_below_price', v)} />
                   <PermCheckbox label="عرض ربح الفاتورة" checked={Boolean(gp.sales_view_current_profit)} disabled={isReadOnlyPermissions} onChange={(v) => setGranularFlag('sales_view_current_profit', v)} />
                 </div>
 

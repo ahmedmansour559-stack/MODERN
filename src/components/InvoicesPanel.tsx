@@ -19,6 +19,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  TrendingUp,
   Truck,
   User as UserIcon,
   UserPlus,
@@ -182,6 +183,11 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
   onNotify,
 }) => {
   const allowSummaries = (canViewTotals ?? isOwner) && showSummaries;
+  const allowViewSavedProfit =
+    isOwner ||
+    Boolean(canViewTotals) ||
+    granularPermissions?.sales_view_current_profit === true;
+  const [profitPopupInvoice, setProfitPopupInvoice] = useState<Invoice | null>(null);
   const allowSalesReturns = isOwner || granularPermissions?.sales_returns !== false;
   const allowPurchaseReturns =
     isOwner || (granularPermissions?.purchase_returns ?? granularPermissions?.pur_returns) !== false;
@@ -2541,6 +2547,17 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
                                   سداد
                                 </button>
                               )}
+                              {allowViewSavedProfit && (
+                                <button
+                                  type="button"
+                                  title="عرض ربح الفاتورة"
+                                  onClick={() => setProfitPopupInvoice(inv)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-extrabold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                                >
+                                  <TrendingUp className="h-3.5 w-3.5 text-amber-700" />
+                                  <span>الربح</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3630,6 +3647,182 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
         onToast={onNotify}
         onClose={() => setPreviewInvoice(null)}
       />
+
+      {/* On-Demand Saved Invoice Profit Popup Modal */}
+      {profitPopupInvoice && allowViewSavedProfit && (() => {
+        const inv = profitPopupInvoice;
+        const rowsWithCost = (inv.items || []).map((it) => {
+          const qty = Number(it.qty) || 0;
+          const unitSale = Number(it.unitPrice) || 0;
+          let unitCost = Number(it.unitCost) || 0;
+          if (unitCost <= 0) {
+            const matchedProd =
+              (it.productId ? products.find((p) => p.id === it.productId) : undefined) ||
+              products.find(
+                (p) => p.name.trim().toLowerCase() === (it.description || '').trim().toLowerCase(),
+              );
+            if (matchedProd) {
+              unitCost = Number(matchedProd.costPrice) || 0;
+            }
+          }
+          const lineSale = qty * unitSale;
+          const lineCost = qty * unitCost;
+          return {
+            description: it.description,
+            qty,
+            lineSale,
+            lineCost,
+            lineProfit: lineSale - lineCost,
+          };
+        });
+        const computedItemsCost = rowsWithCost.reduce((sum, r) => sum + r.lineCost, 0);
+        const totalCost =
+          Number(inv.costTotal) > 0 ? Number(inv.costTotal) : computedItemsCost;
+        const netSale = Math.max(
+          0,
+          (Number(inv.totalAmount) || 0) - (Number(inv.taxAmount) || 0),
+        );
+        const netProfit = netSale - totalCost;
+        const marginPct = netSale > 0 ? (netProfit / netSale) * 100 : 0;
+
+        return (
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-3"
+            onClick={() => setProfitPopupInvoice(null)}
+          >
+            <div
+              className="w-full max-w-lg rounded-2xl border border-amber-300 bg-white shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-600 text-white">
+                    <TrendingUp className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-amber-950 truncate">
+                      ربح الفاتورة {inv.invoiceCode}
+                    </h3>
+                    <p className="text-[11px] font-semibold text-amber-800 truncate">
+                      {inv.customerName} · {formatShortDate(inv.createdAt)}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProfitPopupInvoice(null)}
+                  className="rounded-lg p-1.5 text-amber-900 hover:bg-amber-100"
+                  aria-label="إغلاق"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3">
+                <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                    <div className="text-[11px] font-bold text-slate-500">صافي البيع</div>
+                    <div className="mt-0.5 text-sm font-extrabold text-slate-900">
+                      {formatOMR(netSale)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                    <div className="text-[11px] font-bold text-slate-500">إجمالي التكلفة</div>
+                    <div className="mt-0.5 text-sm font-extrabold text-amber-800">
+                      {formatOMR(totalCost)}
+                    </div>
+                  </div>
+                  <div
+                    className={`rounded-xl border p-2.5 ${
+                      netProfit >= 0
+                        ? 'border-emerald-300 bg-emerald-50'
+                        : 'border-rose-300 bg-rose-50'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold text-slate-600">صافي الربح</div>
+                    <div
+                      className={`mt-0.5 text-sm font-black ${
+                        netProfit >= 0 ? 'text-emerald-800' : 'text-rose-700'
+                      }`}
+                    >
+                      {formatOMR(netProfit)}
+                    </div>
+                    <div
+                      className={`text-[10px] font-bold ${
+                        netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                      }`}
+                    >
+                      هامش {marginPct.toFixed(1)}%
+                    </div>
+                  </div>
+                </div>
+
+                {rowsWithCost.length > 0 && (
+                  <div className="max-h-[40vh] overflow-y-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2 px-2 text-start font-bold">الصنف</th>
+                          <th className="py-2 px-1.5 text-center font-bold">كمية</th>
+                          <th className="py-2 px-1.5 text-end font-bold">التكلفة</th>
+                          <th className="py-2 px-1.5 text-end font-bold">البيع</th>
+                          <th className="py-2 px-2 text-end font-bold">الربح</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 tabular-nums">
+                        {rowsWithCost.map((r, idx) => (
+                          <tr key={idx}>
+                            <td className="py-1.5 px-2 font-bold text-slate-900 max-w-[170px] truncate">
+                              {r.description}
+                            </td>
+                            <td className="py-1.5 px-1.5 text-center font-semibold text-slate-700">
+                              {r.qty}
+                            </td>
+                            <td className="py-1.5 px-1.5 text-end text-amber-800">
+                              {formatOMR(r.lineCost)}
+                            </td>
+                            <td className="py-1.5 px-1.5 text-end text-slate-800">
+                              {formatOMR(r.lineSale)}
+                            </td>
+                            <td
+                              className={`py-1.5 px-2 text-end font-extrabold ${
+                                r.lineProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                              }`}
+                            >
+                              {formatOMR(r.lineProfit)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {((Number(inv.discount) || 0) > 0 || (Number(inv.taxAmount) || 0) > 0) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+                    {(Number(inv.discount) || 0) > 0 && (
+                      <span>الخصم: {formatOMR(Number(inv.discount) || 0)}</span>
+                    )}
+                    {(Number(inv.taxAmount) || 0) > 0 && (
+                      <span>الضريبة (مستبعدة من الربح): {formatOMR(Number(inv.taxAmount) || 0)}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="border-t border-slate-200 bg-slate-50 px-4 py-2.5 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setProfitPopupInvoice(null)}
+                  className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

@@ -1,17 +1,31 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   Cloud,
   Database,
   Download,
   FolderOpen,
   HardDrive,
   Loader2,
+  RefreshCw,
+  Server,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import {
+  createLocalServerSnapshot,
+  fetchLocalConflicts,
+  fetchLocalServerHealth,
+  getConfiguredLocalServerUrl,
+  resolveLocalConflict,
+  setConfiguredLocalServerUrl,
+  triggerLocalDeltaSync,
+  type LocalConflictItem,
+  type LocalServerHealth,
+} from '../lib/localSyncClient';
 
 interface BackupPanelProps {
   collectionsData: Record<string, { id: string; [key: string]: unknown }[]>;
@@ -88,6 +102,87 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
   const [busy, setBusy] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+
+  // Local LAN Server & Delta Sync state
+  const [localServerUrl, setLocalServerUrl] = useState<string>(() => getConfiguredLocalServerUrl());
+  const [localHealth, setLocalHealth] = useState<LocalServerHealth | null>(null);
+  const [localConflicts, setLocalConflicts] = useState<LocalConflictItem[]>([]);
+  const [checkingLocal, setCheckingLocal] = useState(false);
+  const [syncingLocal, setSyncingLocal] = useState(false);
+
+  const refreshLocalServerStatus = async (overrideUrl?: string) => {
+    const target = (overrideUrl ?? localServerUrl).trim();
+    if (!target) {
+      setLocalHealth(null);
+      setLocalConflicts([]);
+      return;
+    }
+    setCheckingLocal(true);
+    try {
+      const h = await fetchLocalServerHealth(target);
+      setLocalHealth(h);
+      if (h) {
+        const c = await fetchLocalConflicts(target);
+        setLocalConflicts(c);
+      } else {
+        setLocalConflicts([]);
+      }
+    } finally {
+      setCheckingLocal(false);
+    }
+  };
+
+  useEffect(() => {
+    if (localServerUrl) {
+      void refreshLocalServerStatus(localServerUrl);
+    }
+  }, []);
+
+  const handleSaveLocalUrl = () => {
+    setConfiguredLocalServerUrl(localServerUrl);
+    void refreshLocalServerStatus(localServerUrl);
+    onToast('تم تحديث رابط السيرفر المحلي وجارٍ التحقق من الاتصال.', 'info');
+  };
+
+  const handleTriggerDeltaSync = async () => {
+    setSyncingLocal(true);
+    try {
+      const res = await triggerLocalDeltaSync(localServerUrl);
+      if (res.ok) {
+        onToast(
+          `تمت المزامنة الذكية بنجاح — تم رفع ${res.pushed || 0} وسحب ${res.pulled || 0} سجل جديد.`,
+          'success',
+        );
+      } else if (res.reason === 'no_internet') {
+        onToast('الإنترنت غير متصل حالياً — السيرفر المحلي يحفظ كل التعديلات وسيزامنها فور عودة النت.', 'warning');
+      } else {
+        onToast(res.error || 'تعذّر إتمام المزامنة، تأكد من تشغيل السيرفر المحلي.', 'error');
+      }
+      await refreshLocalServerStatus(localServerUrl);
+    } finally {
+      setSyncingLocal(false);
+    }
+  };
+
+  const handleLocalSnapshot = async () => {
+    const res = await createLocalServerSnapshot(localServerUrl);
+    if (res.ok) {
+      onToast(`تم حفظ نسخة احتياطية فورية على السيرفر المحلي (${res.filePath || 'snapshots'}).`, 'success');
+    } else {
+      onToast('تعذّر حفظ النسخة على السيرفر المحلي.', 'error');
+    }
+  };
+
+  const handleResolveConflictItem = async (
+    id: string,
+    choice: 'keep_current' | 'restore_local' | 'apply_remote',
+  ) => {
+    const ok = await resolveLocalConflict(id, choice, localServerUrl);
+    if (ok) {
+      onToast('تم حل التعارض وتحديث السجل بنجاح.', 'success');
+      await refreshLocalServerStatus(localServerUrl);
+    }
+  };
   const [selectedToClear, setSelectedToClear] = useState<string[]>([
     'products',
     'invoices',
@@ -463,6 +558,158 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
           )}
         </div>
       )}
+
+      {/* Local LAN Server & Delta Cloud Sync Panel */}
+      <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+              <Server className="h-5 w-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-indigo-950">
+                السيرفر المحلي للمحل + المزامنة التلقائية للجديد فقط (LAN Offline + Delta Sync)
+              </h4>
+              <p className="text-xs text-indigo-800/90 mt-0.5 leading-relaxed">
+                يعمل تلقائياً في الخلفية كل 30 ثانية عند توفر الإنترنت (وبالضغط على زر المزامنة عند الرغبة). شغّل <code className="font-mono bg-white px-1.5 py-0.5 rounded">local-server\start-local-server.bat</code> على كمبيوتر المحل، أو <code className="font-mono bg-white px-1.5 py-0.5 rounded">install-autostart.bat</code> للتشغيل التلقائي مع ويندوز.
+              </p>
+            </div>
+          </div>
+          {localHealth ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-800">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              متصل بالسيرفر المحلي ({localHealth.engine})
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-200/80 px-3 py-1 text-xs font-bold text-slate-700">
+              الوضع السحابي المباشر (Firebase)
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <input
+            type="url"
+            dir="ltr"
+            value={localServerUrl}
+            onChange={(e) => setLocalServerUrl(e.target.value)}
+            placeholder="http://192.168.1.50:3000"
+            className="flex-1 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none"
+          />
+          <button
+            type="button"
+            disabled={checkingLocal}
+            onClick={handleSaveLocalUrl}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {checkingLocal ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+            فحص / ربط السيرفر
+          </button>
+        </div>
+
+        {localHealth && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+              <div className="rounded-xl border border-indigo-100 bg-white p-2.5">
+                <p className="text-[11px] text-slate-500">السجلات المحلية</p>
+                <p className="text-base font-black text-slate-900 tabular-nums">{localHealth.totalDocs}</p>
+              </div>
+              <div className="rounded-xl border border-indigo-100 bg-white p-2.5">
+                <p className="text-[11px] text-slate-500">بانتظار المزامنة</p>
+                <p className="text-base font-black text-amber-700 tabular-nums">{localHealth.pendingSync}</p>
+              </div>
+              <div className="rounded-xl border border-indigo-100 bg-white p-2.5">
+                <p className="text-[11px] text-slate-500">تعارضات مفتوحة</p>
+                <p className="text-base font-black text-rose-700 tabular-nums">{localHealth.unresolvedConflicts}</p>
+              </div>
+              <div className="rounded-xl border border-indigo-100 bg-white p-2.5">
+                <p className="text-[11px] text-slate-500">حالة الإنترنت</p>
+                <p className={`text-xs font-extrabold mt-1 ${localHealth.online ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {localHealth.online ? 'متصل بالسحابة' : 'محلي (أوفلاين)'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={syncingLocal}
+                onClick={handleTriggerDeltaSync}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {syncingLocal ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Cloud className="h-3.5 w-3.5" />}
+                مزامنة الجديد فقط الآن (يدوي)
+              </button>
+              <button
+                type="button"
+                onClick={handleLocalSnapshot}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-white px-4 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-50"
+              >
+                <HardDrive className="h-3.5 w-3.5" />
+                حفظ لقطة احتياطية على السيرفر
+              </button>
+              {localHealth.lanUrls.length > 0 && (
+                <span className="text-[11px] text-slate-600">
+                  روابط الواي فاي:{' '}
+                  <strong className="font-mono text-indigo-900" dir="ltr">
+                    {localHealth.lanUrls.join(' · ')}
+                  </strong>
+                </span>
+              )}
+            </div>
+
+            {localConflicts.length > 0 && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+                <p className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4 text-amber-600" />
+                  تعارضات متزامنة بين مستخدمَين تحتاج مراجعة المالك ({localConflicts.length}):
+                </p>
+                {localConflicts.map((c) => (
+                  <div
+                    key={c.id}
+                    className="rounded-lg border border-amber-200 bg-white p-2.5 text-xs space-y-1.5"
+                  >
+                    <p className="font-bold text-slate-800">
+                      {c.collection} / <span className="font-mono">{c.docId}</span> — الحقل: <strong>{c.field}</strong>
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                      <div className="rounded bg-slate-50 p-1.5">
+                        القيمة السابقة ({c.localActor}): <code className="font-mono">{JSON.stringify(c.localValue)}</code>
+                      </div>
+                      <div className="rounded bg-indigo-50 p-1.5">
+                        القيمة الواردة ({c.remoteActor}): <code className="font-mono">{JSON.stringify(c.remoteValue)}</code>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleResolveConflictItem(c.id, 'keep_current')}
+                        className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                      >
+                        اعتماد الحالي
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleResolveConflictItem(c.id, 'restore_local')}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700"
+                      >
+                        استرجاع السابق
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleResolveConflictItem(c.id, 'apply_remote')}
+                        className="rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800"
+                      >
+                        تطبيق الوارد
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

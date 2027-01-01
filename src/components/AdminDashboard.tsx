@@ -30,6 +30,7 @@ import {
   KeyRound,
   Layers,
   LayoutPanelTop,
+  LogOut,
   Menu,
   MessageCircle,
   MessageSquareHeart,
@@ -326,6 +327,7 @@ interface AdminDashboardProps {
   soundEnabled: boolean;
   onToggleSound: () => void;
   onSwitchUser: () => void;
+  onSignOut?: () => void;
 }
 
 type AdminTab =
@@ -429,6 +431,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   soundEnabled,
   onToggleSound,
   onSwitchUser,
+  onSignOut,
 }) => {
   const { isAr, t } = useLang();
   const isOwner = Boolean(user.emailVerified && isOwnerEmail(user.email));
@@ -2871,6 +2874,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <KeyRound className="h-4 w-4" />
                 <span>{t('تبديل المستخدم', 'Switch User')}</span>
               </button>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    onSignOut();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 min-h-[40px]"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span>{t('تسجيل الخروج', 'Sign Out')}</span>
+                </button>
+              )}
             </div>
           </aside>
         </div>
@@ -2919,6 +2935,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <KeyRound className="h-4 w-4 text-sky-600" />
                 <span>{t('تبديل المستخدم', 'Switch User')}</span>
               </button>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 min-h-[40px] whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="h-4 w-4 text-rose-600" />
+                  <span>{t('تسجيل الخروج', 'Sign Out')}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => toggleNavLayout('sidebar')}
@@ -3076,6 +3102,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <KeyRound className="h-3 w-3 shrink-0" />
                 <span className="truncate">{t('تبديل المستخدم', 'Switch')}</span>
               </button>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="w-full inline-flex items-center justify-center gap-1 rounded-lg border border-rose-200 bg-rose-50/80 px-1.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 transition-colors whitespace-nowrap"
+                >
+                  <LogOut className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{t('تسجيل الخروج', 'Sign Out')}</span>
+                </button>
+              )}
             </div>
           </aside>
         )}

@@ -68,6 +68,7 @@ import { parseRemoteSignFromLocation, type RemoteSignPayload } from './lib/remot
 import { dispatchGlobalVoiceCommand } from './lib/globalVoiceBus';
 import { useGlobalTableColumnResize } from './lib/globalTableResizer';
 import { VoiceCommandButton, type VoiceGlobalResult } from './components/VoiceCommandButton';
+import { LoginHomeScreen } from './components/LoginHomeScreen';
 import { AuthModal, OWNER_PINNED_DEVICE_KEY, type AuthPortalPurpose } from './components/AuthModal';
 import { CartDrawer, type CheckoutPaymentMethod } from './components/CartDrawer';
 import { FeedbackSection } from './components/FeedbackSection';
@@ -1150,9 +1151,17 @@ export default function App() {
     return () => unsubProfile();
   }, [authReady, user]);
 
+  // Temporarily detach public storefront so the home screen opens directly on Login (Owner / Staff)
+  const STOREFRONT_DETACHED = true;
+
   // Keep dashboard unlocked seamlessly on refresh for already-authenticated owner/staff
   useEffect(() => {
     if (!authReady || pendingDashboardAuth) return;
+    if (STOREFRONT_DETACHED && effectiveUser && canAccessAdmin && (!isLocalLanOrigin() || isLocalSessionUnlocked())) {
+      if (!dashboardUnlocked) setDashboardUnlocked(true);
+      if (view !== 'admin') setView('admin');
+      return;
+    }
     if (view !== 'admin') return;
     if (!effectiveUser) {
       setView('home');
@@ -4529,6 +4538,75 @@ export default function App() {
   }
 
   const isLocalMode = isLocalLanOrigin();
+  const isAuthenticatedAdmin = Boolean(effectiveUser && canAccessAdmin && dashboardUnlocked);
+
+  // Storefront temporarily detached: show clean Login-Only Home Screen until Owner or Staff signs in
+  if (STOREFRONT_DETACHED && !isAuthenticatedAdmin) {
+    return (
+      <>
+        <LoginHomeScreen
+          isLocalMode={isLocalMode}
+          authReady={authReady}
+          onOfflineLocalLogin={handleOfflineLocalLogin}
+          onSuccess={(msg, email, signedInUid, portal) => {
+            const targetUid = signedInUid || auth.currentUser?.uid || '';
+            const resolvedPortal: AuthPortalPurpose = portal || 'owner';
+            if (targetUid) {
+              setPendingDashboardAuth({ uid: targetUid, portal: resolvedPortal });
+              if (user && targetUid === user.uid) {
+                getDoc(doc(db, 'users', targetUid))
+                  .then((snap) => {
+                    if (snap.exists()) {
+                      const data = snap.data() as Omit<UserProfile, 'id'>;
+                      setCurrentUserProfile({ id: snap.id, ...data });
+                      if (!(auth.currentUser?.emailVerified && isOwnerEmail(email))) {
+                        const isProvisionedStaff =
+                          data.active !== false &&
+                          (data.role !== 'customer' ||
+                            hasAnyStaffPermission(data.permissions || EMPTY_PERMISSIONS));
+                        setAccountActive(data.active !== false);
+                        if (
+                          (auth.currentUser?.emailVerified ||
+                            isInternalStaffEmail(email) ||
+                            isProvisionedStaff) &&
+                          data.active !== false
+                        ) {
+                          setPermissions(
+                            data.role === 'admin'
+                              ? ROLE_PRESET_PERMISSIONS.admin
+                              : { ...EMPTY_PERMISSIONS, ...(data.permissions || {}) },
+                          );
+                        } else {
+                          setPermissions(EMPTY_PERMISSIONS);
+                        }
+                      }
+                    }
+                    setProfileSyncedUid(targetUid);
+                  })
+                  .catch(() => {
+                    setProfileSyncedUid(targetUid);
+                  });
+              }
+            } else {
+              showToast(msg, 'success');
+            }
+          }}
+        />
+        {toast && (
+          <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[120] px-4">
+            <div
+              className={`inline-flex items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-bold shadow-xl ${
+                toastStyles[toast.tone].bg
+              }`}
+            >
+              {toastStyles[toast.tone].icon}
+              <span>{toast.msg}</span>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div
@@ -4578,26 +4656,28 @@ export default function App() {
             )}
           </div>
 
-          <nav
-            className={`hidden lg:flex items-center font-medium text-slate-600 ${
-              view === 'admin' ? 'gap-4 text-xs' : 'gap-6 text-sm'
-            }`}
-          >
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => navigate(item.id)}
-                className={`whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
-                  view === item.id
-                    ? 'border-sky-600 text-slate-900 font-semibold'
-                    : 'border-transparent hover:text-sky-700'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
+          {!STOREFRONT_DETACHED && (
+            <nav
+              className={`hidden lg:flex items-center font-medium text-slate-600 ${
+                view === 'admin' ? 'gap-4 text-xs' : 'gap-6 text-sm'
+              }`}
+            >
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigate(item.id)}
+                  className={`whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
+                    view === item.id
+                      ? 'border-sky-600 text-slate-900 font-semibold'
+                      : 'border-transparent hover:text-sky-700'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+          )}
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Prominent AR / EN Language Toggle */}
@@ -4657,114 +4737,49 @@ export default function App() {
               </button>
             )}
 
-            {/* Global Smart Voice Assistant in Top Bar (never overlaps Sync or bottom buttons!) */}
-            {effectiveUser && canAccessAdmin && (
-              <VoiceCommandButton
-                mode="global"
-                compact
-                label="مساعد صوتي"
-                context={{
-                  customers: customersLedger.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
-                  suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, company: s.company })),
-                  technicians: technicians.map((tc) => ({ id: tc.id, name: tc.name })),
-                  products: products.map((p) => ({
-                    id: p.id,
-                    name: p.name,
-                    brand: p.brand,
-                    category: p.category,
-                    specs: p.specs ? p.specs.slice(0, 60) : '',
-                    price: p.price,
-                    stockQty: p.stockQty,
-                  })),
-                }}
-                onResult={(raw) => {
-                  const data = raw as VoiceGlobalResult;
-                  const intent = data.intent || 'navigate';
-                  const fallbackTabByIntent: Record<string, string> = {
-                    ticket: 'tickets',
-                    sales: 'sales',
-                    quotation: 'quotations',
-                    expense: 'payment_voucher',
-                    purchase: 'purchases',
-                    navigate: 'sales',
-                  };
-                  const targetTab = (data.targetTab || fallbackTabByIntent[intent] || 'sales').trim();
-
-                  if (!dashboardUnlocked) setDashboardUnlocked(true);
-                  if (view !== 'admin') setView('admin');
-                  setInitialAdminTab(targetTab);
-
-                  if (intent === 'ticket' && data.ticket) {
-                    dispatchGlobalVoiceCommand('ticket', {
-                      ...data.ticket,
-                      transcript: data.transcript || data.ticket.transcript,
-                    });
-                  } else if (intent === 'sales' && data.sales) {
-                    dispatchGlobalVoiceCommand('sales', {
-                      ...data.sales,
-                      transcript: data.transcript || data.sales.transcript,
-                    });
-                  } else if (intent === 'quotation' && data.quotation) {
-                    dispatchGlobalVoiceCommand('quotation', {
-                      ...data.quotation,
-                      transcript: data.transcript || data.quotation.transcript,
-                    });
-                  } else if (intent === 'expense' && data.expense) {
-                    dispatchGlobalVoiceCommand('expense', {
-                      ...data.expense,
-                      transcript: data.transcript || data.expense.transcript,
-                    });
-                  } else if (intent === 'purchase' && data.purchase) {
-                    dispatchGlobalVoiceCommand('purchase', data.purchase);
+            {/* Dashboard / Storefront button hidden while storefront is detached inside Admin */}
+            {!STOREFRONT_DETACHED && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (effectiveUser && canAccessAdmin && (!isLocalLanOrigin() || isLocalSessionUnlocked())) {
+                    navigate(view === 'admin' ? 'home' : 'admin');
                   } else {
-                    showToast(data.summaryAr || 'تم الانتقال للشاشة المطلوبة بالصوت.', 'info');
+                    openOwnerDashboardLogin();
                   }
                 }}
-                onNotify={(msg, tone) => showToast(msg, tone || 'info')}
-              />
-            )}
-
-            {/* Dashboard Icon / Button — outside Admin opens Dashboard; inside Admin shows explicit Storefront button */}
-            <button
-              type="button"
-              onClick={() => {
-                if (effectiveUser && canAccessAdmin && (!isLocalLanOrigin() || isLocalSessionUnlocked())) {
-                  navigate(view === 'admin' ? 'home' : 'admin');
-                } else {
-                  openOwnerDashboardLogin();
+                title={
+                  user && canAccessAdmin
+                    ? view === 'admin'
+                      ? t('زيارة واجهة المتجر', 'Open Storefront')
+                      : t('فتح لوحة التحكم', 'Open Dashboard')
+                    : t('دخول المالك إلى لوحة التحكم', 'Owner Dashboard Login')
                 }
-              }}
-              title={
-                user && canAccessAdmin
-                  ? view === 'admin'
-                    ? t('زيارة واجهة المتجر', 'Open Storefront')
-                    : t('فتح لوحة التحكم', 'Open Dashboard')
-                  : t('دخول المالك إلى لوحة التحكم', 'Owner Dashboard Login')
-              }
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                user && canAccessAdmin
-                  ? view === 'admin'
-                    ? 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                    : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
-                  : 'border-amber-300 bg-amber-50/90 text-amber-900 hover:bg-amber-100'
-              } ${view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'}`}
-            >
-              {user && canAccessAdmin && view === 'admin' ? (
-                <>
-                  <Store className="h-3.5 w-3.5 shrink-0 text-slate-600" />
-                  <span className="text-[11px]">{t('المتجر', 'Store')}</span>
-                </>
-              ) : (
-                <>
-                  <ShieldCheck
-                    className={`h-4 w-4 shrink-0 ${
-                      user && canAccessAdmin ? 'text-sky-600' : 'text-amber-600'
-                    }`}
-                  />
-                  <span className="hidden sm:inline">{t('لوحة التحكم', 'Dashboard')}</span>
-                </>
-              )}
-            </button>
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                  user && canAccessAdmin
+                    ? view === 'admin'
+                      ? 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                    : 'border-amber-300 bg-amber-50/90 text-amber-900 hover:bg-amber-100'
+                } ${view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'}`}
+              >
+                {user && canAccessAdmin && view === 'admin' ? (
+                  <>
+                    <Store className="h-3.5 w-3.5 shrink-0 text-slate-600" />
+                    <span className="text-[11px]">{t('المتجر', 'Store')}</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck
+                      className={`h-4 w-4 shrink-0 ${
+                        user && canAccessAdmin ? 'text-sky-600' : 'text-amber-600'
+                      }`}
+                    />
+                    <span className="hidden sm:inline">{t('لوحة التحكم', 'Dashboard')}</span>
+                  </>
+                )}
+              </button>
+            )}
 
             {view !== 'admin' && (
               <button
@@ -5518,6 +5533,7 @@ export default function App() {
                 soundEnabled={soundEnabled}
                 onToggleSound={handleToggleSound}
                 onSwitchUser={openStaffLogin}
+                onSignOut={handleSignOut}
               />
             </Suspense>
           </div>
@@ -5706,6 +5722,74 @@ export default function App() {
           )}
         </div>
       </nav>
+      )}
+
+      {/* Floating Draggable Global Voice Assistant across the entire application */}
+      {effectiveUser && canAccessAdmin && (
+        <VoiceCommandButton
+          mode="global"
+          variant="fab"
+          fabOffsetClass="bottom-5 left-5"
+          label="مساعد صوتي"
+          context={{
+            customers: customersLedger.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
+            suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, company: s.company })),
+            technicians: technicians.map((tc) => ({ id: tc.id, name: tc.name })),
+            products: products.map((p) => ({
+              id: p.id,
+              name: p.name,
+              brand: p.brand,
+              category: p.category,
+              specs: p.specs ? p.specs.slice(0, 60) : '',
+              price: p.price,
+              stockQty: p.stockQty,
+            })),
+          }}
+          onResult={(raw) => {
+            const data = raw as VoiceGlobalResult;
+            const intent = data.intent || 'navigate';
+            const fallbackTabByIntent: Record<string, string> = {
+              ticket: 'tickets',
+              sales: 'sales',
+              quotation: 'quotations',
+              expense: 'payment_voucher',
+              purchase: 'purchases',
+              navigate: 'sales',
+            };
+            const targetTab = (data.targetTab || fallbackTabByIntent[intent] || 'sales').trim();
+
+            if (!dashboardUnlocked) setDashboardUnlocked(true);
+            if (view !== 'admin') setView('admin');
+            setInitialAdminTab(targetTab);
+
+            if (intent === 'ticket' && data.ticket) {
+              dispatchGlobalVoiceCommand('ticket', {
+                ...data.ticket,
+                transcript: data.transcript || data.ticket.transcript,
+              });
+            } else if (intent === 'sales' && data.sales) {
+              dispatchGlobalVoiceCommand('sales', {
+                ...data.sales,
+                transcript: data.transcript || data.sales.transcript,
+              });
+            } else if (intent === 'quotation' && data.quotation) {
+              dispatchGlobalVoiceCommand('quotation', {
+                ...data.quotation,
+                transcript: data.transcript || data.quotation.transcript,
+              });
+            } else if (intent === 'expense' && data.expense) {
+              dispatchGlobalVoiceCommand('expense', {
+                ...data.expense,
+                transcript: data.transcript || data.expense.transcript,
+              });
+            } else if (intent === 'purchase' && data.purchase) {
+              dispatchGlobalVoiceCommand('purchase', data.purchase);
+            } else {
+              showToast(data.summaryAr || 'تم الانتقال للشاشة المطلوبة بالصوت.', 'info');
+            }
+          }}
+          onNotify={(msg, tone) => showToast(msg, tone || 'info')}
+        />
       )}
 
       {/* Modals & Drawers */}

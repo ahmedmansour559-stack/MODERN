@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, Mic, Send, Square, X } from 'lucide-react';
+import { GripVertical, Loader2, Mic, Send, Square, X } from 'lucide-react';
 import { getSavedGeminiKey } from '../lib/documentScanner';
 
 import type { ScannedPurchaseResult } from '../lib/documentScanner';
@@ -325,19 +325,143 @@ export const VoiceCommandButton: React.FC<VoiceCommandButtonProps> = ({
   const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
   const ss = String(seconds % 60).padStart(2, '0');
 
+  // Draggable floating FAB state (mouse + touch, persisted in localStorage, clamped to viewport)
+  const fabRef = useRef<HTMLButtonElement | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+  const [fabPos, setFabPos] = useState<{ x: number; y: number } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem('mtc_voice_fab_pos_v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { x?: number; y?: number };
+      if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+        return {
+          x: Math.max(8, Math.min(window.innerWidth - 68, parsed.x)),
+          y: Math.max(8, Math.min(window.innerHeight - 68, parsed.y)),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+  const [draggingFab, setDraggingFab] = useState(false);
+
+  useEffect(() => {
+    if (variant !== 'fab' || typeof window === 'undefined') return;
+    const onResize = () => {
+      setFabPos((prev) => {
+        if (!prev) return null;
+        const rect = fabRef.current?.getBoundingClientRect();
+        const w = rect?.width || 130;
+        const h = rect?.height || 48;
+        return {
+          x: Math.max(8, Math.min(window.innerWidth - w - 8, prev.x)),
+          y: Math.max(8, Math.min(window.innerHeight - h - 8, prev.y)),
+        };
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [variant]);
+
+  const handleFabPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const el = fabRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      moved: false,
+    };
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleFabPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const st = dragStateRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    const dx = e.clientX - st.startClientX;
+    const dy = e.clientY - st.startClientY;
+    if (!st.moved && Math.hypot(dx, dy) < 6) return;
+    st.moved = true;
+    setDraggingFab(true);
+    const rect = fabRef.current?.getBoundingClientRect();
+    const w = rect?.width || 130;
+    const h = rect?.height || 48;
+    const nextX = Math.max(8, Math.min(window.innerWidth - w - 8, st.originX + dx));
+    const nextY = Math.max(8, Math.min(window.innerHeight - h - 8, st.originY + dy));
+    setFabPos({ x: nextX, y: nextY });
+  };
+
+  const handleFabPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const st = dragStateRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    const wasMoved = st.moved;
+    dragStateRef.current = null;
+    setDraggingFab(false);
+    try {
+      fabRef.current?.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (wasMoved) {
+      const rect = fabRef.current?.getBoundingClientRect();
+      if (rect) {
+        try {
+          localStorage.setItem(
+            'mtc_voice_fab_pos_v1',
+            JSON.stringify({ x: Math.round(rect.left), y: Math.round(rect.top) }),
+          );
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    setModalOpen(true);
+    void startRecording();
+  };
+
   return (
     <>
       {variant === 'fab' ? (
         <button
+          ref={fabRef}
           type="button"
-          onClick={() => {
-            setModalOpen(true);
-            void startRecording();
+          onPointerDown={handleFabPointerDown}
+          onPointerMove={handleFabPointerMove}
+          onPointerUp={handleFabPointerUp}
+          onPointerCancel={() => {
+            dragStateRef.current = null;
+            setDraggingFab(false);
           }}
-          title="المساعد الصوتي الشامل — تنقل ونفّذ أي عملية بالصوت"
+          style={
+            fabPos
+              ? { left: `${fabPos.x}px`, top: `${fabPos.y}px`, right: 'auto', bottom: 'auto' }
+              : undefined
+          }
+          title="المساعد الصوتي الشامل — اسحب لتحريك الزر لأي مكان واضغط للتحدث"
           aria-label="المساعد الصوتي الشامل"
-          className={`no-print fixed ${fabOffsetClass} z-[45] inline-flex h-12 sm:h-13 items-center justify-center gap-2 rounded-full bg-gradient-to-l from-rose-600 via-pink-600 to-indigo-600 px-3.5 sm:px-4 text-xs font-extrabold text-white shadow-xl ring-4 ring-rose-500/20 hover:scale-105 active:scale-95 transition-transform`}
+          className={`no-print fixed ${fabPos ? '' : fabOffsetClass} z-[90] touch-none select-none inline-flex h-12 items-center justify-center gap-1.5 rounded-full bg-gradient-to-l from-rose-600 via-pink-600 to-indigo-600 px-3.5 text-xs font-extrabold text-white shadow-2xl ring-4 ring-rose-500/25 ${
+            draggingFab ? 'cursor-grabbing scale-105 opacity-95' : 'cursor-grab hover:scale-105 active:scale-95 transition-transform'
+          }`}
         >
+          <GripVertical className="h-3.5 w-3.5 opacity-75 shrink-0" />
           <Mic className="h-5 w-5 shrink-0" />
           <span className="hidden sm:inline whitespace-nowrap">{label}</span>
         </button>

@@ -13,9 +13,9 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
-  Video,
   VideoOff,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   scanDocumentWithAI,
@@ -58,6 +58,9 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   const galleryMultiRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const prevFrameLumaRef = useRef<Uint8Array | null>(null);
+  const steadyTicksRef = useRef<number>(0);
+  const autoCaptureTriggeredRef = useRef<boolean>(false);
 
   const isMobileDevice = useMemo(() => {
     if (typeof navigator === 'undefined') return false;
@@ -73,11 +76,15 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   const [scannerOpen, setScannerOpen] = useState(false);
   const [pages, setPages] = useState<ScannedPageItem[]>([]);
   const [enhanceDocument, setEnhanceDocument] = useState(true);
+  const [autoCapture, setAutoCapture] = useState(true);
   const [batchMode, setBatchMode] = useState<'merge' | 'separate'>('merge');
-  // Wide rectangular (16:9) viewfinder by default on PC for easy document/invoice scanning
-  const [frameShape, setFrameShape] = useState<'wide' | 'portrait'>('wide');
+  const [frameShape, setFrameShape] = useState<'wide' | 'portrait'>(() =>
+    typeof navigator !== 'undefined' && /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent)
+      ? 'portrait'
+      : 'wide',
+  );
 
-  // Live Camera state (with device enumeration + readiness & permission detection)
+  // Live Camera state
   const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
   const [videoReady, setVideoReady] = useState(false);
   const [blackFrameHint, setBlackFrameHint] = useState(false);
@@ -88,6 +95,8 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   const [flashEffect, setFlashEffect] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState('');
+  const [clarityStatus, setClarityStatus] = useState<'searching' | 'aligning' | 'ready' | 'capturing'>('searching');
+  const [clarityPercent, setClarityPercent] = useState(0);
 
   const [queuedResults, setQueuedResults] = useState<
     Array<ScannedPurchaseResult | ScannedExpenseResult>
@@ -104,9 +113,13 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    prevFrameLumaRef.current = null;
+    steadyTicksRef.current = 0;
     setActiveStream(null);
     setVideoReady(false);
     setBlackFrameHint(false);
+    setClarityStatus('searching');
+    setClarityPercent(0);
   }, []);
 
   useEffect(() => {
@@ -114,6 +127,99 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
       stopLiveCamera();
     };
   }, [stopLiveCamera]);
+
+  const applyResult = useCallback(
+    (res: ScannedPurchaseResult | ScannedExpenseResult) => {
+      if (mode === 'purchase') {
+        onScannedPurchase?.(res as ScannedPurchaseResult);
+      } else {
+        onScannedExpense?.(res as ScannedExpenseResult);
+      }
+    },
+    [mode, onScannedPurchase, onScannedExpense],
+  );
+
+  const clearAllPages = useCallback(() => {
+    setPages((prev) => {
+      prev.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      return [];
+    });
+  }, []);
+
+  // Immediately analyze 1 or more files and populate the invoice automatically for review
+  const analyzeFilesDirectly = useCallback(
+    async (filesToScan: File[]) => {
+      if (filesToScan.length === 0) return;
+      stopLiveCamera();
+      setScanning(true);
+      try {
+        if (batchMode === 'merge' || filesToScan.length === 1) {
+          setScanProgress(
+            filesToScan.length > 1
+              ? `جارٍ قراءة ودمج ${filesToScan.length} صفحات وإدراجها تلقائياً...`
+              : 'جارٍ قراءة بيانات الفاتورة وإضافتها تلقائياً للمراجعة...',
+          );
+          const res = await scanDocumentWithAI<ScannedPurchaseResult | ScannedExpenseResult>(
+            mode,
+            filesToScan,
+            catalogContext,
+            { enhanceDocument },
+          );
+          if (!res.ok) {
+            onNotify?.(res.message || 'تعذّر قراءة الفاتورة — جرّب تقريباً أوضح وأعد المحاولة.', 'error');
+            autoCaptureTriggeredRef.current = false;
+            return;
+          }
+          applyResult(res.data);
+          clearAllPages();
+          setScannerOpen(false);
+          onNotify?.('تم التقاط الفاتورة وإدراج بياناتها تلقائياً — راجعها ثم احفظ.', 'success');
+        } else {
+          const results: Array<ScannedPurchaseResult | ScannedExpenseResult> = [];
+          for (let i = 0; i < filesToScan.length; i++) {
+            setScanProgress(`جارٍ مسح الفاتورة ${i + 1} من ${filesToScan.length}...`);
+            const res = await scanDocumentWithAI<ScannedPurchaseResult | ScannedExpenseResult>(
+              mode,
+              filesToScan[i],
+              catalogContext,
+              { enhanceDocument },
+            );
+            if (res.ok) {
+              results.push(res.data);
+            } else {
+              onNotify?.(`تعذّر قراءة الصفحة #${i + 1}: ${res.message}`, 'warning');
+            }
+          }
+          if (results.length === 0) {
+            onNotify?.('تعذّر قراءة أي فاتورة من الصور المحددة — تأكد من وضوح التصوير.', 'error');
+            autoCaptureTriggeredRef.current = false;
+            return;
+          }
+          applyResult(results[0]);
+          if (results.length > 1) {
+            setQueuedResults(results);
+            setQueuedIdx(0);
+            onNotify?.(
+              `تم مسح ${results.length} فواتير! أُدرجت الفاتورة 1 من ${results.length} — بعد حفظها اضغط «الفاتورة التالية».`,
+              'success',
+            );
+          }
+          clearAllPages();
+          setScannerOpen(false);
+        }
+      } catch (err) {
+        autoCaptureTriggeredRef.current = false;
+        onNotify?.(
+          err instanceof Error ? err.message : 'حدث خطأ أثناء قراءة الفواتير.',
+          'error',
+        );
+      } finally {
+        setScanning(false);
+        setScanProgress('');
+      }
+    },
+    [mode, batchMode, catalogContext, enhanceDocument, stopLiveCamera, applyResult, clearAllPages, onNotify],
+  );
 
   // Attach MediaStream cleanly AFTER React mounts <video>, and verify real frames are flowing
   useEffect(() => {
@@ -211,19 +317,17 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
       setLiveCameraError(null);
       setBlackFrameHint(false);
       setPermissionBlocked(false);
+      autoCaptureTriggeredRef.current = false;
+      steadyTicksRef.current = 0;
+      prevFrameLumaRef.current = null;
 
-      // On HTTP LAN phones, browsers block getUserMedia — open native phone camera immediately instead!
       if (isInsecureLanHttp || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
         if (isMobileDevice) {
           nativeCameraRef.current?.click();
-          onNotify?.(
-            'تم فتح كاميرا الهاتف مباشرة (تعمل على الشبكة المحلية بدون الحاجة لإذن المتصفح).',
-            'info',
-          );
           return;
         }
         setLiveCameraError(
-          'الكاميرا المباشرة داخل المتصفح تحتاج رابط آمن (HTTPS أو localhost) — استخدم زر «تصوير بكاميرا الهاتف» أو «اختيار صور متعددة» أدناه.',
+          'الكاميرا المباشرة تحتاج HTTPS أو localhost — استخدم اختيار صورة من الجهاز أدناه.',
         );
         return;
       }
@@ -253,9 +357,8 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
         attempts.push({
           video: {
             deviceId: { exact: targetDeviceId },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-            aspectRatio: { ideal: 16 / 9 },
+            width: { ideal: 1600 },
+            height: { ideal: 900 },
           },
           audio: false,
         });
@@ -267,9 +370,8 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
       attempts.push({
         video: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          aspectRatio: { ideal: 16 / 9 },
+          width: { ideal: 1600 },
+          height: { ideal: 900 },
         },
         audio: false,
       });
@@ -308,10 +410,10 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
         } else {
           setLiveCameraError(
             msg.toLowerCase().includes('notfound') || msg.toLowerCase().includes('device')
-              ? 'لا توجد كاميرا متصلة بهذا الجهاز — يمكنك اختيار صور الفواتير من الجهاز مباشرة.'
+              ? 'لا توجد كاميرا متصلة بهذا الجهاز — يمكنك اختيار صورة الفاتورة من الجهاز.'
               : msg.toLowerCase().includes('notreadable') || msg.toLowerCase().includes('in use')
                 ? 'الكاميرا مستخدمة حالياً في برنامج آخر — أغلقه أو اختر كاميرا أخرى.'
-                : 'تعذّر فتح الكاميرا المباشرة — يمكنك استخدام زر «كاميرا الهاتف» أو «اختيار صور متعددة».',
+                : 'تعذّر فتح الكاميرا المباشرة — يمكنك التقاط صورة أو اختيارها من الجهاز.',
           );
         }
         return;
@@ -325,51 +427,177 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
       setActiveStream(stream);
       void refreshCameraList();
     },
-    [selectedDeviceId, stopLiveCamera, refreshCameraList, isInsecureLanHttp, isMobileDevice, onNotify],
+    [selectedDeviceId, stopLiveCamera, refreshCameraList, isInsecureLanHttp, isMobileDevice],
   );
 
-  const appendFilesToQueue = useCallback((files: FileList | File[]) => {
-    const arr = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (arr.length === 0) return;
-    const additions: ScannedPageItem[] = arr.map((file) => ({
-      id: `pg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      file,
-      previewUrl: URL.createObjectURL(file),
-    }));
-    setPages((prev) => [...prev, ...additions].slice(0, 12));
-  }, []);
+  const captureFrameBlob = useCallback(
+    (autoScanNow: boolean) => {
+      const video = videoRef.current;
+      if (!video || !video.videoWidth || !video.videoHeight) {
+        if (!autoScanNow) {
+          onNotify?.('الكاميرا لا تعرض صورة بعد — انتظر لحظة.', 'warning');
+        }
+        return;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      if (enhanceDocument && 'filter' in ctx) {
+        ctx.filter = 'contrast(1.22) brightness(1.05) saturate(0.85)';
+      }
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      if ('filter' in ctx) ctx.filter = 'none';
 
-  const handleSnapFromLiveVideo = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) {
-      onNotify?.('الكاميرا لا تعرض صورة بعد — انتظر ثانية أو بدّل الكاميرا من القائمة.', 'warning');
+      setFlashEffect(true);
+      window.setTimeout(() => setFlashEffect(false), 180);
+
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            autoCaptureTriggeredRef.current = false;
+            return;
+          }
+          const file = new File([blob], `scan-invoice-${Date.now()}.jpg`, { type: 'image/jpeg' });
+          if (autoScanNow) {
+            void analyzeFilesDirectly([file]);
+          } else {
+            const item: ScannedPageItem = {
+              id: `pg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              file,
+              previewUrl: URL.createObjectURL(file),
+            };
+            setPages((prev) => [...prev, item].slice(0, 12));
+          }
+        },
+        'image/jpeg',
+        0.92,
+      );
+    },
+    [enhanceDocument, analyzeFilesDirectly, onNotify],
+  );
+
+  // Automatic real-time clarity + stability detector (auto-captures & populates invoice as soon as text is clear & steady!)
+  useEffect(() => {
+    if (!scannerOpen || !liveCameraActive || !videoReady || !autoCapture || scanning || blackFrameHint) {
       return;
     }
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    if (enhanceDocument && 'filter' in ctx) {
-      ctx.filter = 'contrast(1.22) brightness(1.05) saturate(0.85)';
+
+    const probeCanvas = document.createElement('canvas');
+    const W = 160;
+    const H = 120;
+    probeCanvas.width = W;
+    probeCanvas.height = H;
+    const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+    if (!probeCtx) return;
+
+    // Give camera 900ms to auto-expose & auto-focus before checking clarity
+    const startDelay = window.setTimeout(() => {
+      const intervalId = window.setInterval(() => {
+        const video = videoRef.current;
+        if (!video || !video.videoWidth || !video.videoHeight || autoCaptureTriggeredRef.current) {
+          return;
+        }
+        try {
+          probeCtx.drawImage(video, 0, 0, W, H);
+          const data = probeCtx.getImageData(0, 0, W, H).data;
+          const luma = new Uint8Array(W * H);
+          let lumaSum = 0;
+          let brightPaperPixels = 0;
+          for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+            const y = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+            luma[p] = y;
+            lumaSum += y;
+            if (y >= 115) brightPaperPixels++;
+          }
+          const meanLuma = lumaSum / (W * H);
+          const paperRatio = brightPaperPixels / (W * H);
+
+          // Edge sharpness in the central document zone (detects crisp text/lines)
+          let edgeSum = 0;
+          let edgeCount = 0;
+          const xStart = Math.floor(W * 0.14);
+          const xEnd = Math.floor(W * 0.86);
+          const yStart = Math.floor(H * 0.14);
+          const yEnd = Math.floor(H * 0.86);
+          for (let y = yStart; y < yEnd; y++) {
+            const row = y * W;
+            for (let x = xStart; x < xEnd; x++) {
+              const c = luma[row + x];
+              const gx = Math.abs(luma[row + x + 1] - c);
+              const gy = Math.abs(luma[row + x + W] - c);
+              const g = gx + gy;
+              if (g > 18) edgeSum += g;
+              edgeCount++;
+            }
+          }
+          const sharpness = edgeCount > 0 ? edgeSum / edgeCount : 0;
+
+          // Frame-to-frame stability check
+          let frameDiff = 99;
+          const prev = prevFrameLumaRef.current;
+          if (prev && prev.length === luma.length) {
+            let diffSum = 0;
+            for (let i = 0; i < luma.length; i += 2) {
+              diffSum += Math.abs(luma[i] - prev[i]);
+            }
+            frameDiff = diffSum / (luma.length / 2);
+          }
+          prevFrameLumaRef.current = luma;
+
+          const goodLighting = meanLuma >= 55 && meanLuma <= 242 && paperRatio >= 0.22;
+          const sharpText = sharpness >= 5.2;
+          const isSteady = frameDiff <= 7.5;
+
+          if (goodLighting && sharpText && isSteady) {
+            steadyTicksRef.current += 1;
+            const pct = Math.min(100, Math.round((steadyTicksRef.current / 3) * 100));
+            setClarityPercent(pct);
+            setClarityStatus(steadyTicksRef.current >= 3 ? 'capturing' : 'ready');
+            if (steadyTicksRef.current >= 3 && !autoCaptureTriggeredRef.current) {
+              autoCaptureTriggeredRef.current = true;
+              captureFrameBlob(true);
+            }
+          } else {
+            steadyTicksRef.current = Math.max(0, steadyTicksRef.current - 1);
+            setClarityPercent(Math.round((steadyTicksRef.current / 3) * 100));
+            setClarityStatus(goodLighting && sharpText ? 'aligning' : 'searching');
+          }
+        } catch {
+          // ignore read failure
+        }
+      }, 320);
+
+      cleanupIntervalRef.current = intervalId;
+    }, 900);
+
+    const cleanupIntervalRef = { current: 0 as unknown as number };
+    return () => {
+      window.clearTimeout(startDelay);
+      if (cleanupIntervalRef.current) window.clearInterval(cleanupIntervalRef.current);
+    };
+  }, [scannerOpen, liveCameraActive, videoReady, autoCapture, scanning, blackFrameHint, captureFrameBlob]);
+
+  const handleOpenDirectCamera = () => {
+    setLiveCameraError(null);
+    setPermissionBlocked(false);
+    autoCaptureTriggeredRef.current = false;
+
+    // On HTTP LAN phones (non-secure context), launch native phone camera directly with 0 menus!
+    if (isInsecureLanHttp && isMobileDevice) {
+      nativeCameraRef.current?.click();
+      return;
     }
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    if ('filter' in ctx) ctx.filter = 'none';
 
-    setFlashEffect(true);
-    window.setTimeout(() => setFlashEffect(false), 180);
+    setScannerOpen(true);
+    void startLiveCamera();
+  };
 
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) return;
-        const file = new File([blob], `scan-page-${Date.now()}.jpg`, { type: 'image/jpeg' });
-        appendFilesToQueue([file]);
-        onNotify?.('تم التقاط الصفحة بنجاح — يمكنك التقاط فاتورة/صفحة أخرى أو الضغط على «قراءة الفاتورة».', 'info');
-      },
-      'image/jpeg',
-      0.9,
-    );
-  }, [enhanceDocument, appendFilesToQueue, onNotify]);
+  const handleCloseScanner = () => {
+    stopLiveCamera();
+    setScannerOpen(false);
+  };
 
   const removePage = (id: string) => {
     setPages((prev) => {
@@ -379,97 +607,24 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
     });
   };
 
-  const clearAllPages = useCallback(() => {
-    setPages((prev) => {
-      prev.forEach((p) => URL.revokeObjectURL(p.previewUrl));
-      return [];
-    });
-  }, []);
+  const handleFilesSelected = (files: FileList | null) => {
+    if (!files) return;
+    const arr = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    if (arr.length === 0) return;
 
-  const handleCloseScanner = () => {
-    stopLiveCamera();
-    setScannerOpen(false);
-  };
-
-  const applyResult = useCallback(
-    (res: ScannedPurchaseResult | ScannedExpenseResult) => {
-      if (mode === 'purchase') {
-        onScannedPurchase?.(res as ScannedPurchaseResult);
-      } else {
-        onScannedExpense?.(res as ScannedExpenseResult);
-      }
-    },
-    [mode, onScannedPurchase, onScannedExpense],
-  );
-
-  const handleAnalyzePages = async () => {
-    if (pages.length === 0) {
-      onNotify?.('التقط أو اختر صورة فاتورة واحدة على الأقل أولاً.', 'warning');
+    // Instant auto-scan when capturing/picking directly in auto mode!
+    if (autoCapture && pages.length === 0) {
+      setScannerOpen(true);
+      void analyzeFilesDirectly(arr);
       return;
     }
-    stopLiveCamera();
-    setScanning(true);
-    try {
-      if (batchMode === 'merge' || pages.length === 1) {
-        setScanProgress(
-          pages.length > 1
-            ? `جارٍ قراءة ودمج ${pages.length} صفحات بالذكاء الاصطناعي...`
-            : 'جارٍ قراءة الفاتورة بالذكاء الاصطناعي...',
-        );
-        const res = await scanDocumentWithAI<ScannedPurchaseResult | ScannedExpenseResult>(
-          mode,
-          pages.map((p) => p.file),
-          catalogContext,
-          { enhanceDocument },
-        );
-        if (!res.ok) {
-          onNotify?.(res.message || 'تعذّر قراءة الفاتورة، حاول مرة أخرى.', 'error');
-          return;
-        }
-        applyResult(res.data);
-        clearAllPages();
-        setScannerOpen(false);
-      } else {
-        const results: Array<ScannedPurchaseResult | ScannedExpenseResult> = [];
-        for (let i = 0; i < pages.length; i++) {
-          setScanProgress(`جارٍ مسح الفاتورة ${i + 1} من ${pages.length}...`);
-          const res = await scanDocumentWithAI<ScannedPurchaseResult | ScannedExpenseResult>(
-            mode,
-            pages[i].file,
-            catalogContext,
-            { enhanceDocument },
-          );
-          if (res.ok) {
-            results.push(res.data);
-          } else {
-            onNotify?.(`تعذّر قراءة الصفحة #${i + 1}: ${res.message}`, 'warning');
-          }
-        }
-        if (results.length === 0) {
-          onNotify?.('تعذّر قراءة أي فاتورة من الصور المحددة — تأكد من وضوح التصوير.', 'error');
-          return;
-        }
-        applyResult(results[0]);
-        if (results.length > 1) {
-          setQueuedResults(results);
-          setQueuedIdx(0);
-          onNotify?.(
-            `تم مسح ${results.length} فواتير بنجاح! تم إدراج الفاتورة 1 من ${results.length} — بعد حفظها اضغط «الفاتورة التالية».`,
-            'success',
-          );
-        }
-        clearAllPages();
-        setScannerOpen(false);
-      }
-    } catch (err) {
-      onNotify?.(
-        err instanceof Error ? err.message : 'حدث خطأ أثناء قراءة الفواتير.',
-        'error',
-      );
-    } finally {
-      setScanning(false);
-      setScanProgress('');
-    }
+
+    const additions: ScannedPageItem[] = arr.map((file) => ({
+      id: `pg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    }));
+    setPages((prev) => [...prev, ...additions].slice(0, 12));
   };
 
   const handleApplyNextQueued = () => {
@@ -492,7 +647,7 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   };
 
   const buttonText =
-    label || (mode === 'purchase' ? 'اسكانر فواتير' : 'اسكانر إيصال');
+    label || (mode === 'purchase' ? 'مسح فاتورة بالكاميرا' : 'مسح إيصال بالكاميرا');
 
   return (
     <div className="relative inline-flex items-center gap-1.5 flex-wrap">
@@ -502,7 +657,7 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
         accept="image/*"
         capture="environment"
         onChange={(e) => {
-          if (e.target.files) appendFilesToQueue(e.target.files);
+          handleFilesSelected(e.target.files);
           e.target.value = '';
         }}
         className="hidden"
@@ -513,7 +668,7 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
         accept="image/*"
         multiple
         onChange={(e) => {
-          if (e.target.files) appendFilesToQueue(e.target.files);
+          handleFilesSelected(e.target.files);
           e.target.value = '';
         }}
         className="hidden"
@@ -522,12 +677,8 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
       <button
         type="button"
         disabled={scanning}
-        onClick={() => {
-          setScannerOpen(true);
-          setLiveCameraError(null);
-          setPermissionBlocked(false);
-        }}
-        title="اسكانر الفواتير الذكي — تصوير فاتورة أو عدة فواتير متتالية بالكاميرا أو من الجهاز"
+        onClick={handleOpenDirectCamera}
+        title="فتح الكاميرا مباشرة — تلتقط الفاتورة تلقائياً عند وضوح البيانات وتضيفها للمراجعة"
         className={
           compact
             ? 'inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-gradient-to-l from-violet-600 to-indigo-600 px-2 text-[11px] font-extrabold text-white shadow-xs hover:from-violet-700 hover:to-indigo-700 disabled:opacity-60 whitespace-nowrap'
@@ -572,237 +723,132 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
       {scannerOpen && (
         <div
           dir="rtl"
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-2 sm:p-4"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/85 backdrop-blur-xs p-2 sm:p-4"
           onClick={handleCloseScanner}
         >
           <div
-            className="w-full max-w-4xl max-h-[94vh] flex flex-col rounded-2xl border border-indigo-200 bg-white shadow-2xl overflow-hidden"
+            className="w-full max-w-4xl max-h-[95vh] flex flex-col rounded-2xl border border-indigo-300/60 bg-slate-950 text-white shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-2 border-b border-indigo-100 bg-gradient-to-l from-indigo-50 to-violet-50 px-4 py-3 shrink-0">
+            {/* Slim Top Status Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 shrink-0">
               <div className="flex items-center gap-2">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-l from-violet-600 to-indigo-600 text-white">
-                  <ScanLine className="h-5 w-5" />
+                <ScanLine className="h-4 w-4 text-emerald-400 shrink-0" />
+                <span className="text-xs sm:text-sm font-extrabold text-white">
+                  {scanning
+                    ? scanProgress || 'جارٍ تحليل الفاتورة وإضافتها...'
+                    : autoCapture
+                      ? 'وجّه الفاتورة للإطار — سيتم الالتقاط والإدراج تلقائياً فور الوضوح'
+                      : 'الوضع اليدوي — اضغط التقاط لالتقاط عدة صفحات'}
                 </span>
-                <div>
-                  <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
-                    الماسح الضوئي الذكي (اسكانر الفواتير)
-                    <Sparkles className="h-3.5 w-3.5 text-violet-600" />
-                  </h3>
-                  <p className="text-[11px] font-semibold text-slate-600">
-                    صوّر فاتورة أو عدة صفحات/فواتير متتالية كالاسكانر ليتم قراءتها وإدراجها تلقائياً
-                  </p>
-                </div>
               </div>
-              <button
-                type="button"
-                onClick={handleCloseScanner}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAutoCapture((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors ${
+                    autoCapture
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-800 text-slate-300 border border-slate-700'
+                  }`}
+                >
+                  <Zap className="h-3 w-3" />
+                  {autoCapture ? 'التقاط تلقائي: مفعّل' : 'التقاط يدوي (متعدد)'}
+                </button>
+                {cameraDevices.length > 1 && liveCameraActive && (
+                  <select
+                    value={selectedDeviceId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedDeviceId(nextId);
+                      void startLiveCamera(nextId);
+                    }}
+                    className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-bold text-white max-w-[150px]"
+                  >
+                    {cameraDevices.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  disabled={scanning}
+                  onClick={handleCloseScanner}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  aria-label="إغلاق"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3">
-              {/* Smart Capture Buttons — Phone prioritizes native camera (zero browser permission block!) */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {isMobileDevice ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => nativeCameraRef.current?.click()}
-                      className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-l from-violet-600 to-indigo-600 px-3 py-3 text-xs font-extrabold text-white shadow-sm hover:from-violet-700 hover:to-indigo-700"
-                    >
-                      <Camera className="h-4 w-4" />
-                      كاميرا الهاتف مباشرة (+صفحة)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => galleryMultiRef.current?.click()}
-                      className="flex items-center justify-center gap-2 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2.5 text-xs font-extrabold text-sky-900 hover:bg-sky-100"
-                    >
-                      <ImageIcon className="h-4 w-4 text-sky-700" />
-                      اختيار صور متعددة من المعرض
-                    </button>
-                    {!isInsecureLanHttp && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (liveCameraActive) stopLiveCamera();
-                          else void startLiveCamera();
-                        }}
-                        className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition-colors ${
-                          liveCameraActive
-                            ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
-                            : 'border-violet-300 bg-violet-50 text-violet-900 hover:bg-violet-100'
-                        }`}
-                      >
-                        {liveCameraActive ? (
-                          <>
-                            <VideoOff className="h-4 w-4" />
-                            إيقاف البث المباشر
-                          </>
-                        ) : (
-                          <>
-                            <Video className="h-4 w-4" />
-                            اسكانر مباشر داخل المتصفح
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (liveCameraActive) stopLiveCamera();
-                        else void startLiveCamera();
-                      }}
-                      className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition-colors ${
-                        liveCameraActive
-                          ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
-                          : 'bg-gradient-to-l from-violet-600 to-indigo-600 border-violet-700 text-white hover:from-violet-700 hover:to-indigo-700'
-                      }`}
-                    >
-                      {liveCameraActive ? (
-                        <>
-                          <VideoOff className="h-4 w-4" />
-                          إيقاف كاميرا الكمبيوتر
-                        </>
-                      ) : (
-                        <>
-                          <Video className="h-4 w-4" />
-                          فتح كاميرا الكمبيوتر (مستطيلة)
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => galleryMultiRef.current?.click()}
-                      className="flex items-center justify-center gap-2 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2.5 text-xs font-extrabold text-sky-900 hover:bg-sky-100"
-                    >
-                      <ImageIcon className="h-4 w-4 text-sky-700" />
-                      اختيار صور متعددة من الجهاز
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => nativeCameraRef.current?.click()}
-                      className="flex items-center justify-center gap-2 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-2.5 text-xs font-extrabold text-indigo-900 hover:bg-indigo-100"
-                    >
-                      <Camera className="h-4 w-4 text-indigo-700" />
-                      التقاط صورة سريعة (+صفحة)
-                    </button>
-                  </>
-                )}
-              </div>
-
-              {/* Dedicated Phone/Browser Camera Permission Helper Card */}
-              {permissionBlocked && (
-                <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 text-xs space-y-2">
-                  <div className="flex items-center gap-2 font-extrabold text-amber-950">
-                    <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0" />
-                    الكاميرا المباشرة تحتاج إذن المتصفح — أو استخدم كاميرا الهاتف مباشرة الآن:
+            {/* Direct Full Live Viewfinder (ZERO extra menu!) */}
+            <div className="flex-1 overflow-y-auto p-2.5 sm:p-3 space-y-2.5 bg-slate-950">
+              {scanning ? (
+                <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
+                  <div className="relative flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-600/20 border border-indigo-400/50">
+                    <Loader2 className="h-9 w-9 animate-spin text-emerald-400" />
                   </div>
-                  <ul className="list-disc pr-5 space-y-1 text-[11.5px] font-semibold text-amber-900">
-                    <li>
-                      <strong>على أندرويد (Chrome):</strong> اضغط أيقونة القفل/الإعدادات بجانب رابط الموقع في الأعلى ← <strong>الأذونات</strong> ← <strong>الكاميرا</strong> ← <strong>سماح</strong>.
-                    </li>
-                    <li>
-                      <strong>على آيفون (Safari):</strong> الإعدادات ← <strong>Safari</strong> ← <strong>الكاميرا</strong> ← <strong>سماح</strong>.
-                    </li>
-                  </ul>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => nativeCameraRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-violet-700"
-                    >
-                      <Camera className="h-3.5 w-3.5" />
-                      افتح كاميرا الهاتف مباشرة الآن (بدون إذن المتصفح)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void startLiveCamera()}
-                      className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      إعادة طلب الإذن
-                    </button>
-                  </div>
+                  <p className="text-sm font-extrabold text-white">
+                    {scanProgress || 'جارٍ قراءة الفاتورة بالذكاء الاصطناعي...'}
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    يتم مطابقة المورد والأصناف تلقائياً وإضافتها للفاتورة لمراجعتها
+                  </p>
                 </div>
-              )}
-
-              {liveCameraError && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
-                  {liveCameraError}
-                </div>
-              )}
-
-              {/* Live Wide Rectangular Scanner Viewfinder */}
-              {liveCameraActive && (
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-1.5 text-xs">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-extrabold text-violet-950">شكل الإطار:</span>
-                      <button
-                        type="button"
-                        onClick={() => setFrameShape('wide')}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
-                          frameShape === 'wide'
-                            ? 'bg-violet-700 text-white'
-                            : 'bg-white border border-violet-200 text-violet-900'
-                        }`}
-                      >
-                        <Maximize2 className="h-3 w-3" />
-                        مستطيل عريض (كمبيوتر)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFrameShape('portrait')}
-                        className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
-                          frameShape === 'portrait'
-                            ? 'bg-violet-700 text-white'
-                            : 'bg-white border border-violet-200 text-violet-900'
-                        }`}
-                      >
-                        عمودي (A4)
-                      </button>
-                    </div>
-
-                    {cameraDevices.length > 1 && (
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-bold text-violet-900">الكاميرا:</span>
-                        <select
-                          value={selectedDeviceId}
-                          onChange={(e) => {
-                            const nextId = e.target.value;
-                            setSelectedDeviceId(nextId);
-                            void startLiveCamera(nextId);
-                          }}
-                          className="rounded-lg border border-violet-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-800 max-w-[200px]"
-                        >
-                          {cameraDevices.map((d) => (
-                            <option key={d.deviceId} value={d.deviceId}>
-                              {d.label}
-                            </option>
-                          ))}
-                        </select>
+              ) : (
+                <>
+                  {permissionBlocked && (
+                    <div className="rounded-xl border border-amber-400/60 bg-amber-950/60 p-3 text-xs space-y-2 text-amber-100">
+                      <div className="flex items-center gap-2 font-extrabold text-amber-300">
+                        <ShieldAlert className="h-4 w-4 shrink-0" />
+                        الكاميرا المباشرة تحتاج السماح بالإذن — أو صوّر بكاميرا الهاتف مباشرة:
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          title="إعادة تشغيل الكاميرا"
-                          onClick={() => void startLiveCamera(selectedDeviceId)}
-                          className="rounded-lg border border-violet-300 bg-white p-1 text-violet-800 hover:bg-violet-100"
+                          onClick={() => nativeCameraRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-700"
+                        >
+                          <Camera className="h-3.5 w-3.5" />
+                          تصوير بكاميرا الهاتف مباشرة
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void startLiveCamera()}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-400/60 bg-slate-900 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-slate-800"
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
+                          إعادة طلب الإذن
                         </button>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
 
-                  {/* Rectangular 16:9 Viewfinder Container */}
+                  {liveCameraError && (
+                    <div className="rounded-xl border border-amber-400/50 bg-amber-950/50 px-3 py-2 text-xs font-bold text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                      <span>{liveCameraError}</span>
+                      <button
+                        type="button"
+                        onClick={() => galleryMultiRef.current?.click()}
+                        className="rounded-lg bg-sky-600 px-3 py-1 text-white hover:bg-sky-700"
+                      >
+                        اختر صورة من الجهاز
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Live Camera Viewfinder */}
                   <div
-                    className={`relative rounded-2xl overflow-hidden bg-slate-950 border-2 border-violet-500 flex items-center justify-center ${
+                    className={`relative rounded-2xl overflow-hidden bg-black border-2 transition-colors flex items-center justify-center ${
+                      clarityStatus === 'capturing' || clarityStatus === 'ready'
+                        ? 'border-emerald-400 shadow-[0_0_24px_rgba(16,185,129,0.4)]'
+                        : clarityStatus === 'aligning'
+                          ? 'border-amber-400'
+                          : 'border-violet-500/80'
+                    } ${
                       frameShape === 'wide'
                         ? 'w-full aspect-[16/9]'
                         : 'w-full max-w-md mx-auto aspect-[3/4]'
@@ -815,41 +861,118 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
                       muted
                       className="w-full h-full object-cover bg-black"
                     />
-                    {!videoReady && (
-                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/70 text-white text-xs font-bold">
-                        <Loader2 className="h-6 w-6 animate-spin text-violet-400" />
-                        <span>جارٍ تشغيل عدسة الكاميرا...</span>
+
+                    {!videoReady && !permissionBlocked && !liveCameraError && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/80 text-white text-xs font-bold">
+                        <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
+                        <span>جارٍ تشغيل الكاميرا مباشرة...</span>
                       </div>
                     )}
-                    {/* Clean Rectangular Document Scanner Corner Guides */}
-                    <div className="pointer-events-none absolute inset-5">
-                      <span className="absolute top-0 right-0 h-7 w-7 border-t-4 border-r-4 border-emerald-400 rounded-tr-lg" />
-                      <span className="absolute top-0 left-0 h-7 w-7 border-t-4 border-l-4 border-emerald-400 rounded-tl-lg" />
-                      <span className="absolute bottom-0 right-0 h-7 w-7 border-b-4 border-r-4 border-emerald-400 rounded-br-lg" />
-                      <span className="absolute bottom-0 left-0 h-7 w-7 border-b-4 border-l-4 border-emerald-400 rounded-bl-lg" />
+
+                    {/* Smart Auto-Focus / Clarity Corner Guides */}
+                    <div className="pointer-events-none absolute inset-4 sm:inset-6">
+                      <span
+                        className={`absolute top-0 right-0 h-8 w-8 border-t-4 border-r-4 rounded-tr-lg transition-colors ${
+                          clarityStatus === 'ready' || clarityStatus === 'capturing'
+                            ? 'border-emerald-400'
+                            : clarityStatus === 'aligning'
+                              ? 'border-amber-400'
+                              : 'border-white/70'
+                        }`}
+                      />
+                      <span
+                        className={`absolute top-0 left-0 h-8 w-8 border-t-4 border-l-4 rounded-tl-lg transition-colors ${
+                          clarityStatus === 'ready' || clarityStatus === 'capturing'
+                            ? 'border-emerald-400'
+                            : clarityStatus === 'aligning'
+                              ? 'border-amber-400'
+                              : 'border-white/70'
+                        }`}
+                      />
+                      <span
+                        className={`absolute bottom-0 right-0 h-8 w-8 border-b-4 border-r-4 rounded-br-lg transition-colors ${
+                          clarityStatus === 'ready' || clarityStatus === 'capturing'
+                            ? 'border-emerald-400'
+                            : clarityStatus === 'aligning'
+                              ? 'border-amber-400'
+                              : 'border-white/70'
+                        }`}
+                      />
+                      <span
+                        className={`absolute bottom-0 left-0 h-8 w-8 border-b-4 border-l-4 rounded-bl-lg transition-colors ${
+                          clarityStatus === 'ready' || clarityStatus === 'capturing'
+                            ? 'border-emerald-400'
+                            : clarityStatus === 'aligning'
+                              ? 'border-amber-400'
+                              : 'border-white/70'
+                        }`}
+                      />
                     </div>
-                    {flashEffect && (
-                      <div className="pointer-events-none absolute inset-0 bg-white/80" />
+
+                    {/* Top Live Clarity Indicator Pill */}
+                    {videoReady && autoCapture && (
+                      <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-2 rounded-full bg-slate-950/80 border border-white/15 px-3.5 py-1 text-[11px] font-extrabold text-white shadow-lg">
+                        <Sparkles
+                          className={`h-3.5 w-3.5 ${
+                            clarityStatus === 'ready' || clarityStatus === 'capturing'
+                              ? 'text-emerald-400'
+                              : clarityStatus === 'aligning'
+                                ? 'text-amber-400'
+                                : 'text-sky-400'
+                          }`}
+                        />
+                        <span>
+                          {clarityStatus === 'capturing'
+                            ? 'تم التأكد من الوضوح — جارٍ الالتقاط...'
+                            : clarityStatus === 'ready'
+                              ? `البيانات واضحة! اثبت قليلاً (${clarityPercent}%)`
+                              : clarityStatus === 'aligning'
+                                ? 'أمسك الفاتورة بثبات داخل الإطار...'
+                                : 'قرّب الفاتورة حتى تتضح الكتابة...'}
+                        </span>
+                      </div>
                     )}
+
+                    {flashEffect && (
+                      <div className="pointer-events-none absolute inset-0 bg-white/85" />
+                    )}
+
+                    {/* Bottom Instant Manual Capture + Frame Shape */}
                     <div className="absolute bottom-3 inset-x-0 flex items-center justify-center gap-2 px-3">
                       <button
                         type="button"
                         disabled={!videoReady}
-                        onClick={handleSnapFromLiveVideo}
-                        className="inline-flex items-center gap-2 rounded-full bg-emerald-500 px-6 py-2.5 text-xs sm:text-sm font-black text-white shadow-lg hover:bg-emerald-600 active:scale-95 disabled:opacity-50"
+                        onClick={() => {
+                          if (autoCapture && pages.length === 0) {
+                            autoCaptureTriggeredRef.current = true;
+                            captureFrameBlob(true);
+                          } else {
+                            captureFrameBlob(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-2 rounded-full bg-emerald-500 px-5 py-2 text-xs sm:text-sm font-black text-white shadow-lg hover:bg-emerald-600 active:scale-95 disabled:opacity-50"
                       >
                         <Camera className="h-4 w-4" />
-                        التقاط صفحة ({pages.length + 1})
+                        {autoCapture && pages.length === 0
+                          ? 'التقاط وإدراج فوراً'
+                          : `التقاط صفحة (${pages.length + 1})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFrameShape((f) => (f === 'wide' ? 'portrait' : 'wide'))}
+                        title="تبديل شكل الإطار"
+                        className="inline-flex items-center gap-1 rounded-full bg-slate-900/85 border border-white/20 px-3 py-2 text-[11px] font-bold text-white hover:bg-slate-800"
+                      >
+                        <Maximize2 className="h-3.5 w-3.5" />
+                        {frameShape === 'wide' ? 'عمودي' : 'مستطيل'}
                       </button>
                     </div>
                   </div>
 
                   {blackFrameHint && (
-                    <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11.5px] font-bold text-amber-950 space-y-1">
-                      <p>
-                        تنبيه: الكاميرا المختارة تعرض صورة سوداء — قد يكون غطاء كاميرا اللابتوب مغلقاً، أو تم اختيار كاميرا IR/وهمية.
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <div className="rounded-xl border border-amber-400/60 bg-amber-950/60 px-3 py-2 text-[11.5px] font-bold text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                      <span>الكاميرا تعرض صورة سوداء — تأكد من الغطاء أو بدّل العدسة.</span>
+                      <div className="flex items-center gap-2">
                         {cameraDevices.length > 1 && (
                           <button
                             type="button"
@@ -863,169 +986,146 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
                             }}
                             className="rounded-lg bg-amber-600 px-2.5 py-1 text-white hover:bg-amber-700"
                           >
-                            جرّب الكاميرا الأخرى
+                            جرّب كاميرا أخرى
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => galleryMultiRef.current?.click()}
-                          className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-amber-900 hover:bg-amber-100"
+                          className="rounded-lg bg-sky-600 px-2.5 py-1 text-white hover:bg-sky-700"
                         >
-                          اختيار صورة من الجهاز بدلاً من ذلك
+                          صورة من الجهاز
                         </button>
                       </div>
                     </div>
                   )}
-                </div>
-              )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-                <label className="inline-flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer">
+                  {/* Captured multi-page strip (shown only when manual multi-page mode captures pages) */}
+                  {pages.length > 0 && (
+                    <div className="rounded-xl border border-slate-800 bg-slate-900 p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-slate-200 flex items-center gap-1.5">
+                          <Layers className="h-4 w-4 text-emerald-400" />
+                          الصفحات الملتقطة ({pages.length})
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {pages.length > 1 && (
+                            <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-[10.5px] font-bold">
+                              <button
+                                type="button"
+                                onClick={() => setBatchMode('merge')}
+                                className={`rounded px-2 py-0.5 ${batchMode === 'merge' ? 'bg-violet-600 text-white' : 'text-slate-300'}`}
+                              >
+                                دمج كفاتورة
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setBatchMode('separate')}
+                                className={`rounded px-2 py-0.5 ${batchMode === 'separate' ? 'bg-indigo-600 text-white' : 'text-slate-300'}`}
+                              >
+                                فواتير منفصلة
+                              </button>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={clearAllPages}
+                            className="text-[11px] font-bold text-rose-400 hover:underline"
+                          >
+                            مسح
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+                        {pages.map((pg, idx) => (
+                          <div
+                            key={pg.id}
+                            className="relative rounded-lg border border-slate-700 overflow-hidden bg-slate-800 aspect-[4/3]"
+                          >
+                            <img src={pg.previewUrl} alt={`صفحة ${idx + 1}`} className="w-full h-full object-cover" />
+                            <span className="absolute top-1 right-1 rounded bg-black/75 px-1 text-[10px] font-bold text-white">
+                              #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removePage(pg.id)}
+                              className="absolute top-1 left-1 rounded bg-rose-600/90 p-0.5 text-white"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                        {pages.length < 12 && (
+                          <button
+                            type="button"
+                            onClick={() => captureFrameBlob(false)}
+                            className="flex flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-slate-600 bg-slate-800/60 aspect-[4/3] text-slate-300 hover:bg-slate-800"
+                          >
+                            <Plus className="h-4 w-4" />
+                            <span className="text-[10px] font-bold">صفحة</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Compact Footer Fallback Actions */}
+            <div className="border-t border-slate-800 bg-slate-900 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  disabled={scanning}
+                  onClick={() => galleryMultiRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
+                  اختيار صورة من الجهاز
+                </button>
+                {isMobileDevice && (
+                  <button
+                    type="button"
+                    disabled={scanning}
+                    onClick={() => nativeCameraRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-slate-700"
+                  >
+                    <Camera className="h-3.5 w-3.5 text-emerald-400" />
+                    كاميرا الهاتف
+                  </button>
+                )}
+                <label className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 cursor-pointer mr-1">
                   <input
                     type="checkbox"
                     checked={enhanceDocument}
                     onChange={(e) => setEnhanceDocument(e.target.checked)}
-                    className="h-4 w-4 accent-violet-600"
+                    className="h-3.5 w-3.5 accent-emerald-500"
                   />
-                  تحسين تباين الاسكانر (توضيح النص والأرقام)
+                  تحسين الوضوح
                 </label>
-
-                {pages.length > 1 && (
-                  <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[11px] font-bold">
-                    <button
-                      type="button"
-                      onClick={() => setBatchMode('merge')}
-                      className={`rounded-md px-2.5 py-1 transition-colors ${
-                        batchMode === 'merge'
-                          ? 'bg-violet-600 text-white'
-                          : 'text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      دمج كفاتورة واحدة ({pages.length} صفحات)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBatchMode('separate')}
-                      className={`rounded-md px-2.5 py-1 transition-colors ${
-                        batchMode === 'separate'
-                          ? 'bg-indigo-600 text-white'
-                          : 'text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      فواتير منفصلة ({pages.length} فواتير)
-                    </button>
-                  </div>
-                )}
               </div>
-
-              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
-                    <Layers className="h-4 w-4 text-violet-600" />
-                    الصفحات / الفواتير الملتقطة ({pages.length})
-                  </span>
-                  {pages.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={clearAllPages}
-                      className="text-[11px] font-bold text-rose-600 hover:underline"
-                    >
-                      مسح الكل
-                    </button>
-                  )}
-                </div>
-
-                {pages.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 py-6 px-4 text-center space-y-1.5">
-                    <ScanLine className="h-7 w-7 text-slate-400 mx-auto" />
-                    <p className="text-xs font-bold text-slate-600">
-                      لا توجد صفحات ملتقطة بعد
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      {isMobileDevice
-                        ? 'اضغط «كاميرا الهاتف مباشرة (+صفحة)» للتصوير السريع بدون إذن المتصفح، أو اختر عدة صور من المعرض.'
-                        : 'افتح كاميرا الكمبيوتر المستطيلة لالتقاط الفواتير بالتتابع، أو اختر عدة صور من الجهاز.'}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                    {pages.map((pg, idx) => (
-                      <div
-                        key={pg.id}
-                        className="relative group rounded-xl border border-slate-200 overflow-hidden bg-slate-100 aspect-[4/3]"
-                      >
-                        <img
-                          src={pg.previewUrl}
-                          alt={`صفحة ${idx + 1}`}
-                          className={`w-full h-full object-cover ${
-                            enhanceDocument ? 'contrast-125 brightness-105' : ''
-                          }`}
-                        />
-                        <span className="absolute top-1 right-1 rounded-md bg-slate-900/80 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
-                          #{idx + 1}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => removePage(pg.id)}
-                          title="حذف الصفحة"
-                          className="absolute top-1 left-1 rounded-md bg-rose-600/90 p-1 text-white hover:bg-rose-700"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ))}
-                    {pages.length < 12 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          liveCameraActive
-                            ? handleSnapFromLiveVideo()
-                            : nativeCameraRef.current?.click()
-                        }
-                        className="flex flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-violet-300 bg-violet-50/50 aspect-[4/3] text-violet-700 hover:bg-violet-100/70"
-                      >
-                        <Plus className="h-5 w-5" />
-                        <span className="text-[11px] font-extrabold">إضافة صفحة</span>
-                      </button>
-                    )}
-                  </div>
+              <div className="flex items-center gap-1.5">
+                {pages.length > 0 && !scanning && (
+                  <button
+                    type="button"
+                    onClick={() => void analyzeFilesDirectly(pages.map((p) => p.file))}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-700"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    قراءة وإدراج ({pages.length})
+                  </button>
                 )}
+                <button
+                  type="button"
+                  disabled={scanning}
+                  onClick={handleCloseScanner}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-[11px] font-bold text-slate-300 hover:bg-slate-700"
+                >
+                  {liveCameraActive && <VideoOff className="h-3.5 w-3.5" />}
+                  إغلاق
+                </button>
               </div>
-            </div>
-
-            <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 flex items-center justify-between gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={scanning}
-                onClick={handleCloseScanner}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
-              >
-                إغلاق
-              </button>
-              <button
-                type="button"
-                disabled={scanning || pages.length === 0}
-                onClick={() => void handleAnalyzePages()}
-                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-l from-violet-600 to-indigo-600 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-sm hover:from-violet-700 hover:to-indigo-700 disabled:opacity-50"
-              >
-                {scanning ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>{scanProgress || 'جارٍ المسح...'}</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>
-                      {pages.length <= 1
-                        ? 'قراءة الفاتورة وإدراجها'
-                        : batchMode === 'merge'
-                          ? `قراءة ودمج ${pages.length} صفحات`
-                          : `مسح ${pages.length} فواتير بالتتابع`}
-                    </span>
-                  </>
-                )}
-              </button>
             </div>
           </div>
         </div>

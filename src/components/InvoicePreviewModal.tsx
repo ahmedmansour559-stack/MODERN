@@ -1249,6 +1249,22 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                   />
                 </div>
               )}
+              <div className={`${mobileOptionsOpen ? 'inline-flex' : 'hidden'} sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 py-1 min-h-[36px] sm:min-h-[38px]`}>
+                <Palette className="h-3.5 w-3.5 text-sky-600 shrink-0" />
+                <span className="text-[11px] font-bold text-slate-600 whitespace-nowrap">التصميم:</span>
+                <select
+                  aria-label="اختيار تصميم الفاتورة"
+                  value={templateId}
+                  onChange={(e) => handleTemplateSelect(e.target.value as InvoiceTemplateId)}
+                  className="bg-transparent text-xs font-extrabold text-slate-900 focus:outline-none cursor-pointer pr-1"
+                >
+                  {INVOICE_TEMPLATES.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.nameAr}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50/90 px-2.5 py-1 text-[11px] sm:text-xs font-bold text-amber-950 min-h-[36px] sm:min-h-[38px] whitespace-nowrap">
                 <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                   <input
@@ -1436,29 +1452,6 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                 <X className="h-5 w-5" />
               </button>
             </div>
-          </div>
-
-          {/* 10 Invoice Design Templates Selector (Always visible on sm+, toggleable via خيارات on mobile) */}
-          <div className={`${mobileOptionsOpen ? 'flex' : 'hidden'} sm:flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar`}>
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 shrink-0 pl-1">
-              <Palette className="h-3.5 w-3.5 text-sky-600" />
-              التصميم:
-            </span>
-            {INVOICE_TEMPLATES.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleTemplateSelect(item.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors shrink-0 border whitespace-nowrap ${
-                  templateId === item.id
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
-                }`}
-              >
-                <span className={`h-2.5 w-2.5 rounded-full ring-1 ring-black/15 ${item.swatch}`} />
-                {item.nameAr}
-              </button>
-            ))}
           </div>
         </div>
 

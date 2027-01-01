@@ -296,16 +296,22 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
   );
 
   const activeCustomer = useMemo(() => {
-    if (!selectedCustomerKey) return unifiedCustomers[0] || null;
+    if (!selectedCustomerKey) return null;
     const direct = unifiedCustomers.find(
       (c) => c.key === selectedCustomerKey || c.ledgerId === selectedCustomerKey,
     );
-    return direct || unifiedCustomers[0] || null;
+    return direct || null;
   }, [unifiedCustomers, selectedCustomerKey]);
 
   useEffect(() => {
-    setCustomerInputText(activeCustomer?.name || '');
-  }, [activeCustomer?.key, activeCustomer?.name]);
+    if (!selectedCustomerKey) {
+      setCustomerInputText('');
+      return;
+    }
+    if (activeCustomer?.name) {
+      setCustomerInputText(activeCustomer.name);
+    }
+  }, [selectedCustomerKey, activeCustomer?.name]);
 
   const dualMatch: DualPartyMatch | null = useMemo(() => {
     if (!activeCustomer?.ledgerId || !dualPartyIndex) return null;
@@ -853,8 +859,11 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
               اختر العميل لعرض كشف الحساب التفصيلي ({unifiedCustomers.length} عميل)
             </label>
             <SearchableEntitySelect
-              value={customerInputText || activeCustomer?.name || ''}
-              onChange={(val) => setCustomerInputText(val)}
+              value={customerInputText}
+              onChange={(val) => {
+                setCustomerInputText(val);
+                if (!val.trim()) onSelectCustomerKey('');
+              }}
               onSelectOption={(opt) => {
                 onSelectCustomerKey(opt.id);
                 setCustomerInputText(opt.label);
@@ -862,6 +871,7 @@ export const CustomerStatementReport: React.FC<CustomerStatementReportProps> = (
               options={customerOptions}
               placeholder="ابحث باسم العميل أو رقم الهاتف أو الشركة..."
               allowCustom={false}
+              autoFocus
             />
           </div>
 

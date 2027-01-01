@@ -573,8 +573,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const alertsSummary = useMemo(
-    () => getOperationalAlertsSummary(products, tickets, dismissedAlertSet),
-    [products, tickets, dismissedAlertSet],
+    () => getOperationalAlertsSummary(products, tickets, dismissedAlertSet, invoices),
+    [products, tickets, dismissedAlertSet, invoices],
   );
   const unreadFeedbackCount = useMemo(
     () => feedbackList.filter((f) => f.status === 'new').length,
@@ -3781,6 +3781,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           products={products}
           tickets={tickets}
           dailyLogs={dailyLogs}
+          customersLedger={customersLedger}
+          invoices={invoices}
+          receipts={receipts}
           isOwner={isOwner}
           dismissedKeys={dismissedAlertSet}
           onDismissKeys={handleDismissAlerts}

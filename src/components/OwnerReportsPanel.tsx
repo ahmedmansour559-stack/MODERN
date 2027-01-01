@@ -1424,9 +1424,10 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     });
 
     const filtered = entries.filter(({ ledger, netDebt }) => {
+      // Never show zero-balance customers in the Debts report
+      if (Math.abs(netDebt) <= 0.001) return false;
       if (custDebtFilter === 'debit' && netDebt <= 0.001) return false;
       if (custDebtFilter === 'credit' && netDebt >= -0.001) return false;
-      if (custDebtFilter === 'zero' && Math.abs(netDebt) > 0.001) return false;
       if (!custDebtSearch.trim()) return true;
       return smartMatch(custDebtSearch, ledger.name, ledger.phone, ledger.company, netDebt);
     });
@@ -1492,9 +1493,10 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     });
 
     const filtered = entries.filter(({ supplier, netPayable }) => {
+      // Never show zero-balance suppliers in the Debts report
+      if (Math.abs(netPayable) <= 0.001) return false;
       if (supDebtFilter === 'credit' && netPayable <= 0.001) return false;
       if (supDebtFilter === 'debit' && netPayable >= -0.001) return false;
-      if (supDebtFilter === 'zero' && Math.abs(netPayable) > 0.001) return false;
       if (!supDebtSearch.trim()) return true;
       return smartMatch(supDebtSearch, supplier.name, supplier.phone, supplier.company, netPayable);
     });
@@ -2618,7 +2620,11 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
             <button
               key={tb.id}
               type="button"
-              onClick={() => setSubTab(tb.id)}
+              onClick={() => {
+                if (tb.id === 'customer_statement') setStatementCustomerKey('');
+                if (tb.id === 'supplier_statement') setStatementSupplierKey('');
+                setSubTab(tb.id);
+              }}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-bold transition-all min-h-[34px] ${
                 subTab === tb.id
                   ? 'bg-sky-600 text-white shadow-xs'
@@ -4259,16 +4265,26 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
       {/* 5. DEBTS & RECEIVABLES (Dual-Party Reconciliation + Search + Sort + Filter + Adaptive Pagination) */}
       {subTab === 'debts' && (
         <div className="space-y-4">
-          {dualPartyIndex.dualParties.length > 0 && (
+          {dualPartyIndex.dualParties.filter(
+            (dp) => Math.abs(dp.customerNetDebt) > 0.001 || Math.abs(dp.supplierNetPayable) > 0.001,
+          ).length > 0 && (
             <div className="rounded-xl border-2 border-indigo-200 bg-gradient-to-l from-indigo-50/80 via-white to-violet-50/60 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-xs sm:text-sm font-extrabold text-indigo-950 flex items-center gap-1.5">
                     <ArrowLeftRight className="h-4 w-4 text-indigo-600" />
-                    المقاصة الموحدة — أطراف مشتركة (عميل ومورد في نفس الوقت) ({dualPartyIndex.dualParties.length})
+                    المقاصة الموحدة — أطراف مشتركة (عميل ومورد في نفس الوقت) (
+                    {
+                      dualPartyIndex.dualParties.filter(
+                        (dp) =>
+                          Math.abs(dp.customerNetDebt) > 0.001 ||
+                          Math.abs(dp.supplierNetPayable) > 0.001,
+                      ).length
+                    }
+                    )
                   </h3>
                   <p className="text-[11px] text-slate-600">
-                    يوضح ما عليه كعميل وما له كمورد وصافي الموقف المالي الموحّد لكل طرف مشترك.
+                    يوضح ما عليه كعميل وما له كمورد وصافي الموقف المالي الموحّد لكل طرف مشترك (غير صفري).
                   </p>
                 </div>
               </div>
@@ -4284,7 +4300,13 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {dualPartyIndex.dualParties.map((dp) => {
+                    {dualPartyIndex.dualParties
+                      .filter(
+                        (dp) =>
+                          Math.abs(dp.customerNetDebt) > 0.001 ||
+                          Math.abs(dp.supplierNetPayable) > 0.001,
+                      )
+                      .map((dp) => {
                       const desc = describeDualNetCombined(dp.netCombined);
                       return (
                         <tr key={dp.key} className="hover:bg-indigo-50/40">
@@ -4441,10 +4463,9 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                   }}
                   className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700"
                 >
-                  <option value="all">كل الحالات</option>
+                  <option value="all">كل من له أو عليه</option>
                   <option value="debit">عليه (مدين)</option>
                   <option value="credit">له (دائن)</option>
-                  <option value="zero">خالص (0)</option>
                 </select>
               </div>
             </div>
@@ -4720,10 +4741,9 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
                   }}
                   className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700"
                 >
-                  <option value="all">كل الحالات</option>
+                  <option value="all">كل من له أو عليه</option>
                   <option value="credit">له (مستحق للمورد)</option>
                   <option value="debit">لنا عنده</option>
-                  <option value="zero">خالص (0)</option>
                 </select>
               </div>
             </div>

@@ -165,71 +165,97 @@ function normalizeQuotationCode(raw: string): string {
 interface QuotationCommercialTerm {
   id: string;
   label: string;
+  prefix?: string;
   text: string;
+  options?: string[];
   defaultChecked?: boolean;
 }
 
 const QUOTATION_COMMERCIAL_TERMS: QuotationCommercialTerm[] = [
   {
-    id: 'validity_7',
-    label: 'صلاحية 7 أيام',
+    id: 'validity',
+    label: 'صلاحية عرض السعر',
+    prefix: 'صلاحية عرض السعر: ',
     text: 'الأسعار سارية لمدة 7 أيام من تاريخ إصدار عرض السعر.',
+    options: [
+      'الأسعار سارية لمدة 3 أيام من تاريخ إصدار عرض السعر.',
+      'الأسعار سارية لمدة 7 أيام من تاريخ إصدار عرض السعر.',
+      'الأسعار سارية لمدة 15 يوماً من تاريخ إصدار عرض السعر.',
+      'الأسعار سارية لمدة 30 يوماً من تاريخ إصدار عرض السعر.',
+      'الأسعار سارية حتى نفاد الكمية.',
+    ],
     defaultChecked: true,
   },
   {
-    id: 'validity_15',
-    label: 'صلاحية 15 يوماً',
-    text: 'الأسعار سارية لمدة 15 يوماً من تاريخ إصدار عرض السعر.',
-  },
-  {
-    id: 'vat_excl',
-    label: 'غير شامل VAT',
-    text: 'الأسعار المذكورة غير شاملة ضريبة القيمة المضافة (VAT 5%).',
-  },
-  {
-    id: 'vat_incl',
-    label: 'شامل VAT 5%',
-    text: 'الأسعار المذكورة شاملة ضريبة القيمة المضافة (VAT 5%).',
-  },
-  {
-    id: 'warranty_1y',
-    label: 'ضمان سنة ضد عيوب الصناعة',
-    text: 'يشمل العرض ضماناً رسمياً لمدة سنة واحدة ضد عيوب الصناعة فقط (ولا يشمل الكسر أو السوائل أو سوء الاستخدام أو تذبذب الكهرباء).',
-    defaultChecked: true,
-  },
-  {
-    id: 'delivery_salalah',
-    label: 'التوريد والتركيب (1-3 أيام)',
-    text: 'التوريد والتركيب والتشغيل داخل ولاية صلالة خلال 1 إلى 3 أيام عمل من تاريخ التعميد.',
-  },
-  {
-    id: 'payment_50_50',
-    label: 'دفع 50% مقدم و50% عند التسليم',
-    text: 'شروط الدفع: 50% دفعة مقدمة عند التعميد و50% عند التسليم والتشغيل.',
-  },
-  {
-    id: 'payment_cash',
-    label: 'دفع نقدي / تحويل قبل التسليم',
+    id: 'payment',
+    label: 'طريقة الدفع',
+    prefix: 'طريقة الدفع: ',
     text: 'الدفع نقداً أو بتحويل بنكي قبل التسليم.',
+    options: [
+      'الدفع نقداً أو بتحويل بنكي قبل التسليم.',
+      '50% دفعة مقدمة عند التعميد و50% عند التسليم والتشغيل.',
+      '100% عند التسليم والفحص.',
+      'آجل خلال 15 يوماً (للجهات الحكومية والشركات المعتمدة).',
+      'آجل خلال 30 يوماً من تاريخ الفاتورة الرسمية.',
+    ],
+    defaultChecked: true,
   },
   {
-    id: 'payment_gov_15',
-    label: 'دفع خلال 15 يوماً (جهات حكومية)',
-    text: 'للجهات الحكومية والشركات: السداد خلال 15 يوماً من تاريخ التسليم والفوترة الرسمية.',
+    id: 'warranty',
+    label: 'الضمان',
+    prefix: 'الضمان: ',
+    text: 'ضمان رسمي لمدة سنة واحدة ضد عيوب الصناعة فقط (ولا يشمل الكسر أو السوائل أو سوء الاستخدام أو تذبذب الكهرباء).',
+    options: [
+      'ضمان رسمي لمدة سنة واحدة ضد عيوب الصناعة فقط (ولا يشمل الكسر أو السوائل أو سوء الاستخدام أو تذبذب الكهرباء).',
+      'ضمان لمدة 6 أشهر ضد عيوب الصناعة فقط (ولا يشمل الكسر أو السوائل).',
+      'ضمان لمدة 3 أشهر على الصيانة وقطع الغيار المستبدلة.',
+      'ضمان الوكيل المعتمد لمدة سنتين.',
+      'بدون ضمان (أصناف ومستلزمات استهلاكية).',
+    ],
+    defaultChecked: true,
+  },
+  {
+    id: 'delivery',
+    label: 'وقت التسليم',
+    prefix: 'وقت التسليم: ',
+    text: 'خلال 1 إلى 3 أيام عمل داخل ولاية صلالة من تاريخ التعميد.',
+    options: [
+      'فوري (في نفس اليوم).',
+      'خلال 1 إلى 3 أيام عمل داخل ولاية صلالة من تاريخ التعميد.',
+      'خلال 3 إلى 5 أيام عمل من تاريخ التعميد.',
+      'خلال أسبوع (7 أيام عمل) من تاريخ التعميد.',
+      'خلال 14 يوماً من تاريخ تأكيد الطلب.',
+    ],
+    defaultChecked: true,
+  },
+  {
+    id: 'vat_clause',
+    label: 'ضريبة القيمة المضافة (VAT)',
+    prefix: 'الضريبة: ',
+    text: 'الأسعار المذكورة غير شاملة ضريبة القيمة المضافة (VAT 5%).',
+    options: [
+      'الأسعار المذكورة غير شاملة ضريبة القيمة المضافة (VAT 5%).',
+      'الأسعار المذكورة شاملة ضريبة القيمة المضافة (VAT 5%).',
+    ],
+  },
+  {
+    id: 'installation',
+    label: 'التركيب والتشغيل',
+    text: 'يشمل العرض التوريد والتركيب والتشغيل الأساسي داخل ولاية صلالة.',
   },
   {
     id: 'stock_subject',
-    label: 'خاضع لتوفر المخزون',
+    label: 'توفر المخزون',
     text: 'التوريد خاضع لتوفر الأصناف بالمخزون وقت تأكيد الطلب.',
   },
   {
     id: 'support_30d',
-    label: 'دعم فني وتدريب 30 يوماً',
-    text: 'يشمل العرض تدريباً أساسياً ودعماً فنياً مجانياً لمدة 30 يوماً بعد التسليم والتركيب.',
+    label: 'الدعم الفني والتدريب',
+    text: 'يشمل العرض تدريباً أساسياً ودعماً فنياً مجانياً لمدة 30 يوماً بعد التسليم.',
   },
   {
     id: 'extra_works',
-    label: 'الأعمال الإضافية منفصلة',
+    label: 'الأعمال الإضافية',
     text: 'أي تمديدات كوابل أو أعمال إضافية خارج البنود المذكورة تُحتسب بتكلفة منفصلة بعد موافقة العميل.',
   },
 ];
@@ -238,32 +264,70 @@ const DEFAULT_SELECTED_TERM_IDS = QUOTATION_COMMERCIAL_TERMS.filter((t) => t.def
   (t) => t.id,
 );
 
-function buildNotesFromTerms(selectedIds: string[], customText: string): string {
+const DEFAULT_TERM_CHOICES: Record<string, string> = Object.fromEntries(
+  QUOTATION_COMMERCIAL_TERMS.map((t) => [t.id, t.text]),
+);
+
+function buildNotesFromTerms(
+  selectedIds: string[],
+  customText: string,
+  choices: Record<string, string> = DEFAULT_TERM_CHOICES,
+): string {
   const lines: string[] = [];
   for (const term of QUOTATION_COMMERCIAL_TERMS) {
-    if (selectedIds.includes(term.id)) lines.push(term.text);
+    if (selectedIds.includes(term.id)) {
+      const chosen = choices[term.id] || term.text;
+      lines.push(term.prefix ? `${term.prefix}${chosen}` : chosen);
+    }
   }
   const trimmedCustom = customText.trim();
   if (trimmedCustom) lines.push(trimmedCustom);
   return lines.join('\n');
 }
 
-function parseNotesToTerms(rawNotes: string): { selectedIds: string[]; customText: string } {
+function parseNotesToTerms(rawNotes: string): {
+  selectedIds: string[];
+  choices: Record<string, string>;
+  customText: string;
+} {
   const lines = String(rawNotes || '')
     .split(/\r?\n/)
     .map((l) => l.replace(/^\d+[\)\.\-]\s*/, '').replace(/^[•\-]\s*/, '').trim())
     .filter(Boolean);
   const selectedIds: string[] = [];
+  const choices: Record<string, string> = { ...DEFAULT_TERM_CHOICES };
   const remaining: string[] = [];
+
   for (const line of lines) {
-    const matched = QUOTATION_COMMERCIAL_TERMS.find((t) => t.text === line);
-    if (matched) {
-      if (!selectedIds.includes(matched.id)) selectedIds.push(matched.id);
+    let matchedTerm: QuotationCommercialTerm | undefined;
+    let matchedValue = line;
+
+    for (const term of QUOTATION_COMMERCIAL_TERMS) {
+      if (term.prefix && line.startsWith(term.prefix)) {
+        matchedTerm = term;
+        matchedValue = line.slice(term.prefix.length).trim();
+        break;
+      }
+      if (term.options && term.options.includes(line)) {
+        matchedTerm = term;
+        matchedValue = line;
+        break;
+      }
+      if (term.text === line) {
+        matchedTerm = term;
+        matchedValue = line;
+        break;
+      }
+    }
+
+    if (matchedTerm) {
+      if (!selectedIds.includes(matchedTerm.id)) selectedIds.push(matchedTerm.id);
+      if (matchedValue) choices[matchedTerm.id] = matchedValue;
     } else {
       remaining.push(line);
     }
   }
-  return { selectedIds, customText: remaining.join('\n') };
+  return { selectedIds, choices, customText: remaining.join('\n') };
 }
 
 type QuoteSectionKey = 'header' | 'kpi' | 'client' | 'items' | 'totals' | 'signatures';
@@ -359,9 +423,14 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   );
   const [status, setStatus] = useState<QuotationStatus>('sent');
   const [selectedTermIds, setSelectedTermIds] = useState<string[]>(() => DEFAULT_SELECTED_TERM_IDS);
+  const [termChoices, setTermChoices] = useState<Record<string, string>>(() => ({
+    ...DEFAULT_TERM_CHOICES,
+  }));
   const [customTermsNote, setCustomTermsNote] = useState('');
   const [termsPanelOpen, setTermsPanelOpen] = useState(false);
-  const [notes, setNotes] = useState(() => buildNotesFromTerms(DEFAULT_SELECTED_TERM_IDS, ''));
+  const [notes, setNotes] = useState(() =>
+    buildNotesFromTerms(DEFAULT_SELECTED_TERM_IDS, '', DEFAULT_TERM_CHOICES),
+  );
   const [importingFile, setImportingFile] = useState(false);
   const fileImportInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -416,6 +485,12 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   const [showElectronicSignature, setShowElectronicSignature] = useState(true);
   const [previewVatEnabled, setPreviewVatEnabled] = useState(false);
   const [previewVatPercent, setPreviewVatPercent] = useState(5);
+  const [previewTermsOpen, setPreviewTermsOpen] = useState(false);
+  const [previewTermIds, setPreviewTermIds] = useState<string[]>(() => DEFAULT_SELECTED_TERM_IDS);
+  const [previewTermChoices, setPreviewTermChoices] = useState<Record<string, string>>(() => ({
+    ...DEFAULT_TERM_CHOICES,
+  }));
+  const [previewCustomTermText, setPreviewCustomTermText] = useState('');
   const [quoteSectionOrder, setQuoteSectionOrder] = useState<QuoteSectionKey[]>(() =>
     loadSavedQuoteOrder(),
   );
@@ -428,7 +503,16 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     const initRate = Math.max(0, Number(previewQuotation.taxPercent) || 0);
     setPreviewVatEnabled(initRate > 0 || (Number(previewQuotation.taxAmount) || 0) > 0);
     setPreviewVatPercent(initRate > 0 ? initRate : 5);
-  }, [previewQuotation?.id, previewQuotation?.taxPercent, previewQuotation?.taxAmount]);
+    const parsed = parseNotesToTerms(previewQuotation.notes || '');
+    setPreviewTermIds(
+      parsed.selectedIds.length > 0 || parsed.customText
+        ? parsed.selectedIds
+        : DEFAULT_SELECTED_TERM_IDS,
+    );
+    setPreviewTermChoices(parsed.choices);
+    setPreviewCustomTermText(parsed.customText);
+    setPreviewTermsOpen(false);
+  }, [previewQuotation?.id, previewQuotation?.taxPercent, previewQuotation?.taxAmount, previewQuotation?.notes]);
 
   const updateQuoteSectionOrder = (next: QuoteSectionKey[]) => {
     setQuoteSectionOrder(next);
@@ -540,14 +624,35 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     setSelectedTermIds((prev) => {
       const exists = prev.includes(termId);
       const next = exists ? prev.filter((id) => id !== termId) : [...prev, termId];
-      setNotes(buildNotesFromTerms(next, customTermsNote));
+      setNotes(buildNotesFromTerms(next, customTermsNote, termChoices));
       return next;
     });
   };
 
+  const handleTermChoiceChange = (termId: string, chosenText: string) => {
+    const nextChoices = { ...termChoices, [termId]: chosenText };
+    setTermChoices(nextChoices);
+    const nextIds = selectedTermIds.includes(termId)
+      ? selectedTermIds
+      : [...selectedTermIds, termId];
+    setSelectedTermIds(nextIds);
+    setNotes(buildNotesFromTerms(nextIds, customTermsNote, nextChoices));
+  };
+
   const handleCustomTermsChange = (val: string) => {
     setCustomTermsNote(val);
-    setNotes(buildNotesFromTerms(selectedTermIds, val));
+    setNotes(buildNotesFromTerms(selectedTermIds, val, termChoices));
+  };
+
+  const togglePreviewTerm = (termId: string) => {
+    setPreviewTermIds((prev) =>
+      prev.includes(termId) ? prev.filter((id) => id !== termId) : [...prev, termId],
+    );
+  };
+
+  const handlePreviewTermChoiceChange = (termId: string, chosenText: string) => {
+    setPreviewTermChoices((prev) => ({ ...prev, [termId]: chosenText }));
+    setPreviewTermIds((prev) => (prev.includes(termId) ? prev : [...prev, termId]));
   };
 
   const appendImportedQuotationItems = useCallback(
@@ -561,7 +666,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       if (meta?.customerCompany && !customerCompany.trim()) setCustomerCompany(meta.customerCompany);
       if (meta?.notes && !customTermsNote.trim()) {
         setCustomTermsNote(meta.notes);
-        setNotes(buildNotesFromTerms(selectedTermIds, meta.notes));
+        setNotes(buildNotesFromTerms(selectedTermIds, meta.notes, termChoices));
       }
 
       const vatVal = vatEnabled ? Math.max(0, Math.min(30, Number(vatPercent) || 0)) : 0;
@@ -761,6 +866,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       setStatus(q.status);
       const parsedTerms = parseNotesToTerms(q.notes || '');
       setSelectedTermIds(parsedTerms.selectedIds);
+      setTermChoices(parsedTerms.choices);
       setCustomTermsNote(parsedTerms.customText);
       setNotes(q.notes || '');
       const pct = Number(q.taxPercent || 0);
@@ -805,8 +911,9 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     setValidUntil(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
     setStatus('sent');
     setSelectedTermIds(DEFAULT_SELECTED_TERM_IDS);
+    setTermChoices({ ...DEFAULT_TERM_CHOICES });
     setCustomTermsNote('');
-    setNotes(buildNotesFromTerms(DEFAULT_SELECTED_TERM_IDS, ''));
+    setNotes(buildNotesFromTerms(DEFAULT_SELECTED_TERM_IDS, '', DEFAULT_TERM_CHOICES));
     setRows([]);
     setSelectedRowIdx(-1);
     setDiscountAmount('0');
@@ -2336,9 +2443,9 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
 
             {termsPanelOpen && (
               <div className="w-full rounded-xl border border-sky-200 bg-sky-50/40 p-2.5 space-y-2 mt-1">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[11.5px] font-extrabold text-sky-950">
-                    اختر البنود التجارية التي ستظهر في عرض السعر المطبوع:
+                    الشروط التجارية لعرض السعر — حدّد كل شرط بمربع منفصل واختر الصيغة المناسبة مقابله:
                   </p>
                   <div className="flex items-center gap-2">
                     <button
@@ -2346,7 +2453,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                       onClick={() => {
                         const allIds = QUOTATION_COMMERCIAL_TERMS.map((t) => t.id);
                         setSelectedTermIds(allIds);
-                        setNotes(buildNotesFromTerms(allIds, customTermsNote));
+                        setNotes(buildNotesFromTerms(allIds, customTermsNote, termChoices));
                       }}
                       className="text-[11px] font-bold text-sky-700 hover:underline"
                     >
@@ -2356,7 +2463,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                       type="button"
                       onClick={() => {
                         setSelectedTermIds([]);
-                        setNotes(buildNotesFromTerms([], customTermsNote));
+                        setNotes(buildNotesFromTerms([], customTermsNote, termChoices));
                       }}
                       className="text-[11px] font-bold text-rose-700 hover:underline"
                     >
@@ -2371,31 +2478,51 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                     </button>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
                   {QUOTATION_COMMERCIAL_TERMS.map((term) => {
                     const checked = selectedTermIds.includes(term.id);
+                    const currentChoice = termChoices[term.id] || term.text;
                     return (
-                      <label
+                      <div
                         key={term.id}
-                        className={`flex items-start gap-2 rounded-lg border px-2 py-1.5 cursor-pointer transition-colors ${
+                        className={`flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg border px-2.5 py-1.5 transition-colors ${
                           checked
                             ? 'border-sky-400 bg-white text-slate-900 shadow-2xs'
-                            : 'border-slate-200 bg-white/70 text-slate-600 hover:border-sky-300'
+                            : 'border-slate-200 bg-white/70 text-slate-500 hover:border-sky-300'
                         }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleCommercialTerm(term.id)}
-                          className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-sky-600"
-                        />
-                        <span className="min-w-0 leading-snug">
-                          <span className="block text-[11px] font-extrabold text-slate-900">
+                        <label className="inline-flex items-center gap-2 cursor-pointer shrink-0 min-w-[140px]">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleCommercialTerm(term.id)}
+                            className="h-4 w-4 shrink-0 accent-sky-600"
+                          />
+                          <span className="text-[11.5px] font-extrabold text-slate-900">
                             {term.label}
                           </span>
-                          <span className="block text-[10px] text-slate-500">{term.text}</span>
-                        </span>
-                      </label>
+                        </label>
+                        {term.options ? (
+                          <select
+                            value={currentChoice}
+                            onChange={(e) => handleTermChoiceChange(term.id, e.target.value)}
+                            className="flex-1 min-w-0 rounded-md border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-800 focus:border-sky-600 focus:bg-white focus:outline-none"
+                          >
+                            {!term.options.includes(currentChoice) && (
+                              <option value={currentChoice}>{currentChoice}</option>
+                            )}
+                            {term.options.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="flex-1 text-[10.5px] text-slate-600 leading-snug">
+                            {term.text}
+                          </span>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -2675,6 +2802,35 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
+                    <div className={`${mobilePreviewOptionsOpen ? 'inline-flex' : 'hidden'} sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 py-1 min-h-[36px]`}>
+                      <Palette className="h-3.5 w-3.5 text-sky-700 shrink-0" />
+                      <span className="text-[11px] font-bold text-slate-600 whitespace-nowrap">التصميم:</span>
+                      <select
+                        aria-label="اختيار تصميم عرض السعر"
+                        value={quoteThemeId}
+                        onChange={(e) => handleSelectQuoteTheme(e.target.value as QuotationThemeId)}
+                        className="bg-transparent text-xs font-extrabold text-slate-900 focus:outline-none cursor-pointer pr-1"
+                      >
+                        {QUOTATION_THEMES.map((th) => (
+                          <option key={th.id} value={th.id}>
+                            {th.nameAr}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTermsOpen((v) => !v)}
+                      title="تحديد الشروط التجارية وطريقة الدفع والضمان ووقت التسليم قبل الطباعة"
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold min-h-[36px] whitespace-nowrap transition-colors ${
+                        previewTermsOpen
+                          ? 'border-sky-600 bg-sky-600 text-white'
+                          : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                      }`}
+                    >
+                      <CheckSquare className="h-3.5 w-3.5" />
+                      الشروط ({previewTermIds.length})
+                    </button>
                     <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50/90 px-2.5 py-1 text-xs font-bold text-amber-950 min-h-[36px] whitespace-nowrap">
                       <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                         <input
@@ -2806,29 +2962,108 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                     </button>
                   </div>
                 </div>
-
-                <div className={`${mobilePreviewOptionsOpen ? 'flex' : 'hidden'} sm:flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar`}>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 shrink-0 pl-1">
-                    <Palette className="h-3.5 w-3.5 text-sky-700" />
-                    تصميم العرض:
-                  </span>
-                  {QUOTATION_THEMES.map((th) => (
-                    <button
-                      key={th.id}
-                      type="button"
-                      onClick={() => handleSelectQuoteTheme(th.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-colors shrink-0 border whitespace-nowrap ${
-                        quoteThemeId === th.id
-                          ? 'border-slate-900 bg-slate-900 text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
-                      }`}
-                    >
-                      <span className={`h-2.5 w-2.5 rounded-full ring-1 ring-black/15 ${th.swatch}`} />
-                      {th.nameAr}
-                    </button>
-                  ))}
-                </div>
               </div>
+
+              {/* Print-Time Commercial Terms Selector (Each Term Separate Checkbox + Opposite Choices) */}
+              {previewTermsOpen && (
+                <div className="no-print border-b border-sky-200 bg-sky-50/60 px-4 sm:px-6 py-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-black text-sky-950 flex items-center gap-1.5">
+                      <CheckSquare className="h-4 w-4 text-sky-700" />
+                      تحديد الشروط التجارية وقت الطباعة (كل بند بمربع منفصل ومقابله اختياراته):
+                    </p>
+                    <div className="flex items-center gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewTermIds(QUOTATION_COMMERCIAL_TERMS.map((t) => t.id))
+                        }
+                        className="font-bold text-sky-700 hover:underline"
+                      >
+                        تحديد الكل
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTermIds([])}
+                        className="font-bold text-rose-700 hover:underline"
+                      >
+                        إلغاء الكل
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTermsOpen(false)}
+                        className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white"
+                      >
+                        إخفاء القائمة
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {QUOTATION_COMMERCIAL_TERMS.map((term) => {
+                      const checked = previewTermIds.includes(term.id);
+                      const chosen = previewTermChoices[term.id] || term.text;
+                      return (
+                        <div
+                          key={term.id}
+                          className={`flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg border px-2.5 py-1.5 transition-colors ${
+                            checked
+                              ? 'border-sky-400 bg-white shadow-2xs'
+                              : 'border-slate-200 bg-white/60 opacity-75'
+                          }`}
+                        >
+                          <label className="inline-flex items-center gap-2 cursor-pointer shrink-0 min-w-[145px]">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => togglePreviewTerm(term.id)}
+                              className="h-4 w-4 shrink-0 accent-sky-600"
+                            />
+                            <span className="text-xs font-extrabold text-slate-900">
+                              {term.label}
+                            </span>
+                          </label>
+                          {term.options ? (
+                            <select
+                              value={chosen}
+                              onChange={(e) =>
+                                handlePreviewTermChoiceChange(term.id, e.target.value)
+                              }
+                              className="flex-1 min-w-0 rounded-md border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-800 focus:border-sky-600 focus:bg-white focus:outline-none"
+                            >
+                              {!term.options.includes(chosen) && (
+                                <option value={chosen}>{chosen}</option>
+                              )}
+                              {term.options.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="flex-1 text-[11px] text-slate-600 leading-snug">
+                              {term.text}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold text-slate-700 shrink-0">
+                      ملاحظة إضافية:
+                    </span>
+                    <input
+                      type="text"
+                      value={previewCustomTermText}
+                      onChange={(e) => setPreviewCustomTermText(e.target.value)}
+                      placeholder="أضف أي شرط خاص آخر للطباعة (اختياري)..."
+                      className="flex-1 h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
 
               {showCustSignPad && (
                 <div className="no-print border-b border-sky-200 bg-sky-50/60 px-4 sm:px-6 py-4">
@@ -2885,7 +3120,12 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                     qTaxRate > 0 ? Number(((qNet * qTaxRate) / 100).toFixed(3)) : 0;
                   const qGrandTotal = Number((qNet + qTaxAmt).toFixed(3));
                   const qAmountEn = amountToEnglishOMR(qGrandTotal);
-                  const qTermLines = String(previewQuotation.notes || '')
+                  const liveTermsText = buildNotesFromTerms(
+                    previewTermIds,
+                    previewCustomTermText,
+                    previewTermChoices,
+                  );
+                  const qTermLines = liveTermsText
                     .split(/\r?\n/)
                     .map((l) => l.trim())
                     .filter(Boolean);

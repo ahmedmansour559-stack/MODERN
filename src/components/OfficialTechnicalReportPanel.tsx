@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Building2,
   CheckCircle2,
+  Eye,
   FileBadge2,
   FileCheck2,
   Loader2,
@@ -10,9 +12,11 @@ import {
   Printer,
   Save,
   Search,
+  Share2,
   Sparkles,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
 import { sharePdfToWhatsApp } from '../lib/pdfShare';
@@ -272,6 +276,16 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
   const [showSignature, setShowSignature] = useState(true);
   const [printing, setPrinting] = useState(false);
   const [sharingPdf, setSharingPdf] = useState(false);
+  const [sharingNative, setSharingNative] = useState(false);
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!previewModalOpen) return;
+    document.body.classList.add('has-print-modal');
+    return () => {
+      document.body.classList.remove('has-print-modal');
+    };
+  }, [previewModalOpen]);
 
   // Sync with Local Server SQLite collection when running locally (keeps archive across browsers on shop LAN)
   useEffect(() => {
@@ -400,8 +414,12 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
   const handlePrint = async () => {
     setPrinting(true);
     try {
+      const targetId =
+        previewModalOpen && document.getElementById('printable-official-report-modal')
+          ? 'printable-official-report-modal'
+          : 'printable-official-report';
       await printDocumentReliably({
-        elementId: 'printable-official-report',
+        elementId: targetId,
         fileName: `${draft.reportCode}.pdf`,
         title: `${draft.reportTitleAr} - ${draft.reportCode}`,
         onStatus: (msg, tone) => onToast(msg, tone),
@@ -414,6 +432,10 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
   const handleShareWhatsApp = async () => {
     setSharingPdf(true);
     try {
+      const targetId =
+        previewModalOpen && document.getElementById('printable-official-report-modal')
+          ? 'printable-official-report-modal'
+          : 'printable-official-report';
       const caption = [
         `تقرير فني رسمي رقم ${draft.reportCode}`,
         `من: ${SHOP_INFO.fullTitle}`,
@@ -423,7 +445,7 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
         .filter(Boolean)
         .join('\n');
       await sharePdfToWhatsApp({
-        elementId: 'printable-official-report',
+        elementId: targetId,
         fileName: `${draft.reportCode}.pdf`,
         phone: draft.customerPhone || '',
         caption,
@@ -431,6 +453,44 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
       });
     } finally {
       setSharingPdf(false);
+    }
+  };
+
+  const handleNativeShare = async () => {
+    setSharingNative(true);
+    try {
+      const shareSummary = [
+        `${draft.reportTitleAr} — ${draft.reportCode}`,
+        `الجهة/العميل: ${draft.addressedTo || '—'}`,
+        `الجهاز: ${draft.deviceType} ${draft.deviceBrandModel}`.trim(),
+        draft.serialNumber ? `الرقم التسلسلي: ${draft.serialNumber}` : '',
+        `التوصية: ${draft.recommendationText}`,
+        `— ${SHOP_INFO.fullTitle} (${SHOP_INFO.phonesLine})`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        try {
+          await navigator.share({
+            title: `${draft.reportTitleAr} (${draft.reportCode})`,
+            text: shareSummary,
+          });
+          onToast('تمت مشاركة التقرير بنجاح.', 'success');
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') return;
+        }
+      }
+
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(shareSummary);
+        onToast('تم نسخ ملخص التقرير الرسمي — يمكنك لصقه ومشاركته في أي تطبيق.', 'success');
+      } else {
+        onToast('استخدم زر «طباعة / PDF» أو «إرسال واتساب» لمشاركة التقرير.', 'info');
+      }
+    } finally {
+      setSharingNative(false);
     }
   };
 
@@ -451,6 +511,260 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
         .map((l) => l.trim())
         .filter(Boolean),
     [draft.inspectionFindings],
+  );
+
+  const renderOfficialReportSheet = (elementId: string) => (
+    <div
+      id={elementId}
+      className="a4-sheet rounded-sm border border-slate-300 bg-white text-slate-900 shadow-lg py-[2mm] px-4 sm:py-[2mm] sm:px-[7mm]"
+    >
+      <div className="space-y-3">
+        {/* Official MTC Bilingual Letterhead */}
+        <div className="flex items-start justify-between gap-4 pb-2 border-b-2 border-[#0E4B8A]">
+          <div className="space-y-0.5 max-w-[68%]">
+            <div className="flex items-center gap-2.5">
+              <MtcCircuitLogo
+                stroke="#1E293B"
+                accent="#0E4B8A"
+                bg="#FFFFFF"
+                textColor="#0E4B8A"
+                width={88}
+              />
+              <div>
+                <h1 className="text-[20px] font-black text-[#0E4B8A] leading-tight">
+                  {SHOP_INFO.legalNameAr}
+                </h1>
+                <p
+                  dir="ltr"
+                  className="text-[11.5px] font-black tracking-[0.06em] uppercase text-[#8B1D1D] text-right"
+                >
+                  {SHOP_INFO.legalNameEn}
+                </p>
+              </div>
+            </div>
+            <p className="text-[10.5px] text-slate-600 pt-0.5">
+              {SHOP_INFO.addressAr} · {SHOP_INFO.crLabelAr} ·{' '}
+              <span dir="ltr" className="font-mono font-semibold">
+                TEL: {SHOP_INFO.phonesLine}
+              </span>
+            </p>
+          </div>
+
+          <div className="text-left shrink-0 space-y-0.5 text-[11px]">
+            <div className="flex items-center justify-end gap-2">
+              <span className="text-slate-500 font-bold">المرجع / Ref:</span>
+              <span dir="ltr" className="font-mono font-black text-slate-950">
+                {draft.reportCode}
+              </span>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <span className="text-slate-500 font-bold">التاريخ / Date:</span>
+              <span dir="ltr" className="font-mono font-bold text-slate-800">
+                {draft.reportDate}
+              </span>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <span className="text-slate-500 font-bold">VAT No.:</span>
+              <span dir="ltr" className="font-mono font-semibold text-slate-700">
+                {SHOP_INFO.vatNumber}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Report Title Banner (Clean & Minimal Shading) */}
+        <div className="rounded-lg border border-slate-300 bg-white py-2 px-4 text-center space-y-0.5">
+          <h2 className="text-[17px] font-black text-[#0E3F73]">
+            {draft.reportTitleAr || 'تقرير فني رسمي'}
+          </h2>
+          <p
+            dir="ltr"
+            className="text-[10.5px] font-extrabold tracking-[0.12em] uppercase text-slate-500"
+          >
+            {draft.reportTitleEn}
+          </p>
+        </div>
+
+        {/* Addressed To Block */}
+        <div className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-black text-slate-950 text-[13px]">
+              إلى: {draft.addressedTo || '....................................................'}
+            </p>
+            {draft.customerPhone && (
+              <span dir="ltr" className="font-mono text-[11px] font-bold text-slate-700">
+                Tel: {draft.customerPhone}
+              </span>
+            )}
+          </div>
+          {draft.recipientDept && (
+            <p className="text-[11.5px] font-semibold text-slate-700">
+              عناية: {draft.recipientDept}
+            </p>
+          )}
+          <p className="text-[11px] text-slate-600 pt-0.5">
+            السلام عليكم ورحمة الله وبركاته،،، نفيدكم بنتائج الفحص الفني الذي أجري لدى مركز التقنية الحديثة — صلالة وفق التفاصيل التالية:
+          </p>
+        </div>
+
+        {/* Device / Asset Specifications Table */}
+        <div className="overflow-hidden rounded-lg border border-slate-300">
+          <table className="w-full border-collapse text-[11.5px]">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-300">
+                <th colSpan={4} className="py-1.5 px-3 text-right font-black text-[#0E4B8A]">
+                  أولاً: بيانات الجهاز / الأصل (Device &amp; Asset Details)
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              <tr>
+                <td className="py-1.5 px-2.5 font-bold text-slate-600 w-[18%] bg-slate-50/40">
+                  نوع الجهاز
+                </td>
+                <td className="py-1.5 px-2.5 font-bold text-slate-950 w-[32%]">
+                  {draft.deviceType || '—'}
+                </td>
+                <td className="py-1.5 px-2.5 font-bold text-slate-600 w-[18%] bg-slate-50/40">
+                  الماركة والموديل
+                </td>
+                <td className="py-1.5 px-2.5 font-bold text-slate-950 w-[32%] whitespace-normal break-words">
+                  {draft.deviceBrandModel || '—'}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-1.5 px-2.5 font-bold text-slate-600 bg-slate-50/40">
+                  الرقم التسلسلي S/N
+                </td>
+                <td dir="ltr" className="py-1.5 px-2.5 font-mono font-bold text-slate-900 text-right">
+                  {draft.serialNumber || '—'}
+                </td>
+                <td className="py-1.5 px-2.5 font-bold text-slate-600 bg-slate-50/40">
+                  رقم الأصل / العهدة
+                </td>
+                <td dir="ltr" className="py-1.5 px-2.5 font-mono font-bold text-slate-900 text-right">
+                  {draft.assetTag || '—'}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-1.5 px-2.5 font-bold text-slate-600 bg-slate-50/40">
+                  الحالة الظاهرية
+                </td>
+                <td colSpan={3} className="py-1.5 px-2.5 font-semibold text-slate-900 whitespace-normal break-words">
+                  {draft.physicalCondition || '—'}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        {/* Reported Complaint & Inspection Findings */}
+        <div className="space-y-2 text-xs">
+          <div className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 space-y-1">
+            <p className="font-black text-[#0E4B8A] text-[11.5px]">
+              ثانياً: الشكوى / سبب الإحالة للفحص
+            </p>
+            <p className="text-[11.5px] text-slate-800 leading-snug whitespace-pre-wrap">
+              {draft.reportedComplaint || '—'}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 space-y-1">
+            <p className="font-black text-[#0E4B8A] text-[11.5px]">
+              ثالثاً: نتائج الفحص الفني والتشخيص (Technical Findings)
+            </p>
+            <div className="space-y-1 text-[11.5px] text-slate-800 leading-snug">
+              {findingsLines.length > 0 ? (
+                findingsLines.map((line, idx) => (
+                  <p key={idx} className="whitespace-normal break-words">
+                    {line}
+                  </p>
+                ))
+              ) : (
+                <p>—</p>
+              )}
+            </div>
+            {draft.damagedParts.trim() && (
+              <p className="pt-1 border-t border-slate-100 text-[11px] text-slate-700">
+                <strong className="text-slate-900">الأجزاء المتضررة / المطلوبة: </strong>
+                {draft.damagedParts}
+              </p>
+            )}
+          </div>
+
+          {/* Official Recommendation Box */}
+          <div className="rounded-lg border-2 border-[#0E4B8A]/80 bg-white px-3.5 py-2.5 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-black text-[#0E4B8A] text-[12px] flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4" />
+                رابعاً: التوصية الفنية الرسمية (Official Recommendation)
+              </p>
+              <span className="rounded-md border border-slate-300 px-2 py-0.5 text-[10.5px] font-black text-slate-900">
+                {RECOMMENDATION_PRESETS[draft.recommendationKey].label}
+              </span>
+            </div>
+            <p className="text-[11.5px] font-semibold text-slate-900 leading-relaxed whitespace-pre-wrap">
+              {draft.recommendationText || '—'}
+            </p>
+            {draft.showEstimatedCost && draft.estimatedCost > 0 && (
+              <div className="pt-1.5 mt-1 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                <span className="font-extrabold text-slate-800">
+                  التكلفة التقديرية للإصلاح:{' '}
+                  <span className="font-mono text-sm font-black text-[#0E4B8A]">
+                    {formatOMR(draft.estimatedCost)}
+                  </span>
+                </span>
+                <span dir="ltr" className="text-[11px] font-bold text-slate-700">
+                  ({amountToEnglishOMR(draft.estimatedCost)})
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Official Signatures & Stamp Footer */}
+      <div className="print-avoid-break mt-5 pt-3 border-t border-slate-200">
+        <div className="grid grid-cols-2 gap-6 items-end text-xs">
+          <div className="space-y-1.5">
+            <p className="font-bold text-slate-800">
+              استلام العميل / ممثل الجهة (إن لزم)
+            </p>
+            <div className="pt-10">
+              <div className="w-52 border-b border-slate-400" />
+              <p className="mt-1 text-[10px] text-slate-400">
+                الاسم والتوقيع والتاريخ
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-end justify-end gap-4">
+            {showStamp && <CompanyStamp size="md" />}
+            <div className="text-end space-y-1.5 min-w-[165px]">
+              <p className="font-bold text-slate-800">
+                اعتماد مركز التقنية الحديثة — صلالة
+              </p>
+              {showSignature ? (
+                <ElectronicSignatureGraphic
+                  src={approvedStaffSignature}
+                  signerName={draft.inspectorName || actorName}
+                  subtitle="الفاحص الفني / إدارة المركز"
+                  align="end"
+                />
+              ) : (
+                <div className="pt-10">
+                  <div className="mr-auto w-44 border-b border-slate-400" />
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    {draft.inspectorName || actorName}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+        <StationeryFooterBar />
+      </div>
+    </div>
   );
 
   return (
@@ -526,7 +840,7 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
 
           {filteredArchive.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">
-              لا توجد تقارير محفوظة في الأرشيف بعد — أنشئ تقريراً من شاشة الإعداد ثم اضغط «حفظ في الأرشيف».
+              لا توجد تقارير محفوظة في الأرشيف بعد — أنشئ تقريراً من شاشة الإعداد ثم اضغط «حفظ».
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -577,10 +891,23 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
                               setDraft(rep);
                               setEditingId(rep.id);
                               setActiveView('editor');
+                              setPreviewModalOpen(true);
                             }}
-                            className="rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-900 hover:bg-sky-100"
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-900 hover:bg-sky-100"
                           >
-                            فتح / طباعة
+                            <Eye className="h-3 w-3" />
+                            معاينة
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraft(rep);
+                              setEditingId(rep.id);
+                              setActiveView('editor');
+                            }}
+                            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-800 hover:bg-slate-50"
+                          >
+                            تعديل
                           </button>
                           <button
                             type="button"
@@ -931,326 +1258,240 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
               </div>
             </div>
 
-            {/* Action Buttons */}
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
+            {/* Editor Action Buttons */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200">
               <button
                 type="button"
                 onClick={handleSaveReport}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-700 px-3 py-2 text-xs font-extrabold text-white hover:bg-sky-800"
+                className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-sky-700 px-2.5 py-2 text-xs font-extrabold text-white hover:bg-sky-800 whitespace-nowrap"
               >
-                <Save className="h-4 w-4" />
-                حفظ في الأرشيف
+                <Save className="h-3.5 w-3.5" />
+                حفظ
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewModalOpen(true)}
+                className="inline-flex items-center justify-center gap-1 rounded-xl border border-sky-300 bg-sky-50 px-2.5 py-2 text-xs font-extrabold text-sky-900 hover:bg-sky-100 whitespace-nowrap"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                معاينة
               </button>
               <button
                 type="button"
                 disabled={printing}
                 onClick={handlePrint}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 px-2.5 py-2 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap"
               >
-                {printing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
-                طباعة / PDF
+                {printing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Printer className="h-3.5 w-3.5" />}
+                طباعة
               </button>
               <button
                 type="button"
                 disabled={sharingPdf}
                 onClick={handleShareWhatsApp}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
               >
                 {sharingPdf ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <MessageCircle className="h-4 w-4" />
+                  <MessageCircle className="h-3.5 w-3.5" />
                 )}
                 واتساب
+              </button>
+              <button
+                type="button"
+                disabled={sharingNative}
+                onClick={handleNativeShare}
+                className="inline-flex items-center justify-center gap-1 rounded-xl border border-indigo-300 bg-indigo-50 px-2.5 py-2 text-xs font-extrabold text-indigo-900 hover:bg-indigo-100 disabled:opacity-60 whitespace-nowrap"
+              >
+                {sharingNative ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="h-3.5 w-3.5" />
+                )}
+                مشاركة
               </button>
             </div>
           </div>
 
-          {/* LEFT SIDE: Live Official A4 Document Preview */}
+          {/* LEFT SIDE: Live Official A4 Document Preview Screen */}
           <div className="xl:col-span-7 space-y-2">
             <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs shadow-2xs">
               <span className="inline-flex items-center gap-1.5 font-extrabold text-slate-800">
                 <FileCheck2 className="h-4 w-4 text-sky-700" />
-                معاينة التقرير الرسمي (جاهز للطباعة A4)
+                شاشة عرض التقرير الرسمي (A4)
               </span>
-              <div className="flex items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 font-bold text-sky-900 cursor-pointer">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <label className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 font-bold text-sky-900 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={showStamp}
                     onChange={(e) => setShowStamp(e.target.checked)}
                     className="h-3.5 w-3.5 accent-sky-600"
                   />
-                  إضافة الختم
+                  الختم
                 </label>
-                <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-bold text-indigo-900 cursor-pointer">
+                <label className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 font-bold text-indigo-900 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={showSignature}
                     onChange={(e) => setShowSignature(e.target.checked)}
                     className="h-3.5 w-3.5 accent-indigo-600"
                   />
-                  توقيع المالك
+                  التوقيع
                 </label>
+                <button
+                  type="button"
+                  onClick={() => setPreviewModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 font-extrabold text-sky-900 hover:bg-sky-100 whitespace-nowrap"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  معاينة
+                </button>
+                <button
+                  type="button"
+                  disabled={sharingPdf}
+                  onClick={handleShareWhatsApp}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {sharingPdf ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <MessageCircle className="h-3.5 w-3.5" />
+                  )}
+                  إرسال واتساب
+                </button>
+                <button
+                  type="button"
+                  disabled={sharingNative}
+                  onClick={handleNativeShare}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 font-extrabold text-indigo-900 hover:bg-indigo-100 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {sharingNative ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Share2 className="h-3.5 w-3.5" />
+                  )}
+                  مشاركة
+                </button>
+                <button
+                  type="button"
+                  disabled={printing}
+                  onClick={handlePrint}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 font-extrabold text-white hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {printing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Printer className="h-3.5 w-3.5" />
+                  )}
+                  طباعة
+                </button>
               </div>
             </div>
 
             <A4PreviewViewport titleHint={`معاينة التقرير الرسمي (${draft.reportCode})`}>
-              <div
-                id="printable-official-report"
-                className="a4-sheet rounded-sm border border-slate-300 bg-white text-slate-900 shadow-lg py-[2mm] px-4 sm:py-[2mm] sm:px-[7mm]"
-              >
-                <div className="space-y-3">
-                  {/* Official MTC Bilingual Letterhead */}
-                  <div className="flex items-start justify-between gap-4 pb-2 border-b-2 border-[#0E4B8A]">
-                    <div className="space-y-0.5 max-w-[68%]">
-                      <div className="flex items-center gap-2.5">
-                        <MtcCircuitLogo
-                          stroke="#1E293B"
-                          accent="#0E4B8A"
-                          bg="#FFFFFF"
-                          textColor="#0E4B8A"
-                          width={88}
-                        />
-                        <div>
-                          <h1 className="text-[20px] font-black text-[#0E4B8A] leading-tight">
-                            {SHOP_INFO.legalNameAr}
-                          </h1>
-                          <p
-                            dir="ltr"
-                            className="text-[11.5px] font-black tracking-[0.06em] uppercase text-[#8B1D1D] text-right"
-                          >
-                            {SHOP_INFO.legalNameEn}
-                          </p>
-                        </div>
-                      </div>
-                      <p className="text-[10.5px] text-slate-600 pt-0.5">
-                        {SHOP_INFO.addressAr} · {SHOP_INFO.crLabelAr} ·{' '}
-                        <span dir="ltr" className="font-mono font-semibold">
-                          TEL: {SHOP_INFO.phonesLine}
-                        </span>
-                      </p>
-                    </div>
-
-                    <div className="text-left shrink-0 space-y-0.5 text-[11px]">
-                      <div className="flex items-center justify-end gap-2">
-                        <span className="text-slate-500 font-bold">المرجع / Ref:</span>
-                        <span dir="ltr" className="font-mono font-black text-slate-950">
-                          {draft.reportCode}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-end gap-2">
-                        <span className="text-slate-500 font-bold">التاريخ / Date:</span>
-                        <span dir="ltr" className="font-mono font-bold text-slate-800">
-                          {draft.reportDate}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-end gap-2">
-                        <span className="text-slate-500 font-bold">VAT No.:</span>
-                        <span dir="ltr" className="font-mono font-semibold text-slate-700">
-                          {SHOP_INFO.vatNumber}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Report Title Banner (Clean & Minimal Shading) */}
-                  <div className="rounded-lg border border-slate-300 bg-white py-2 px-4 text-center space-y-0.5">
-                    <h2 className="text-[17px] font-black text-[#0E3F73]">
-                      {draft.reportTitleAr || 'تقرير فني رسمي'}
-                    </h2>
-                    <p
-                      dir="ltr"
-                      className="text-[10.5px] font-extrabold tracking-[0.12em] uppercase text-slate-500"
-                    >
-                      {draft.reportTitleEn}
-                    </p>
-                  </div>
-
-                  {/* Addressed To Block */}
-                  <div className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs space-y-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-black text-slate-950 text-[13px]">
-                        إلى: {draft.addressedTo || '....................................................'}
-                      </p>
-                      {draft.customerPhone && (
-                        <span dir="ltr" className="font-mono text-[11px] font-bold text-slate-700">
-                          Tel: {draft.customerPhone}
-                        </span>
-                      )}
-                    </div>
-                    {draft.recipientDept && (
-                      <p className="text-[11.5px] font-semibold text-slate-700">
-                        عناية: {draft.recipientDept}
-                      </p>
-                    )}
-                    <p className="text-[11px] text-slate-600 pt-0.5">
-                      السلام عليكم ورحمة الله وبركاته،،، نفيدكم بنتائج الفحص الفني الذي أجري لدى مركز التقنية الحديثة — صلالة وفق التفاصيل التالية:
-                    </p>
-                  </div>
-
-                  {/* Device / Asset Specifications Table */}
-                  <div className="overflow-hidden rounded-lg border border-slate-300">
-                    <table className="w-full border-collapse text-[11.5px]">
-                      <thead>
-                        <tr className="bg-slate-50 border-b border-slate-300">
-                          <th colSpan={4} className="py-1.5 px-3 text-right font-black text-[#0E4B8A]">
-                            أولاً: بيانات الجهاز / الأصل (Device &amp; Asset Details)
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        <tr>
-                          <td className="py-1.5 px-2.5 font-bold text-slate-600 w-[18%] bg-slate-50/40">
-                            نوع الجهاز
-                          </td>
-                          <td className="py-1.5 px-2.5 font-bold text-slate-950 w-[32%]">
-                            {draft.deviceType || '—'}
-                          </td>
-                          <td className="py-1.5 px-2.5 font-bold text-slate-600 w-[18%] bg-slate-50/40">
-                            الماركة والموديل
-                          </td>
-                          <td className="py-1.5 px-2.5 font-bold text-slate-950 w-[32%] whitespace-normal break-words">
-                            {draft.deviceBrandModel || '—'}
-                          </td>
-                        </tr>
-                        <tr>
-                          <td className="py-1.5 px-2.5 font-bold text-slate-600 bg-slate-50/40">
-                            الرقم التسلسلي S/N
-                          </td>
-                          <td dir="ltr" className="py-1.5 px-2.5 font-mono font-bold text-slate-900 text-right">
-                            {draft.serialNumber || '—'}
-                          </td>
-                          <td className="py-1.5 px-2.5 font-bold text-slate-600 bg-slate-50/40">
-                            رقم الأصل / العهدة
-                          </td>
-                          <td dir="ltr" className="py-1.5 px-2.5 font-mono font-bold text-slate-900 text-right">
-                            {draft.assetTag || '—'}
-                          </td>
-                        </tr>
-                        <tr>
-                          <td className="py-1.5 px-2.5 font-bold text-slate-600 bg-slate-50/40">
-                            الحالة الظاهرية
-                          </td>
-                          <td colSpan={3} className="py-1.5 px-2.5 font-semibold text-slate-900 whitespace-normal break-words">
-                            {draft.physicalCondition || '—'}
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Reported Complaint & Inspection Findings */}
-                  <div className="space-y-2 text-xs">
-                    <div className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 space-y-1">
-                      <p className="font-black text-[#0E4B8A] text-[11.5px]">
-                        ثانياً: الشكوى / سبب الإحالة للفحص
-                      </p>
-                      <p className="text-[11.5px] text-slate-800 leading-snug whitespace-pre-wrap">
-                        {draft.reportedComplaint || '—'}
-                      </p>
-                    </div>
-
-                    <div className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 space-y-1">
-                      <p className="font-black text-[#0E4B8A] text-[11.5px]">
-                        ثالثاً: نتائج الفحص الفني والتشخيص (Technical Findings)
-                      </p>
-                      <div className="space-y-1 text-[11.5px] text-slate-800 leading-snug">
-                        {findingsLines.length > 0 ? (
-                          findingsLines.map((line, idx) => (
-                            <p key={idx} className="whitespace-normal break-words">
-                              {line}
-                            </p>
-                          ))
-                        ) : (
-                          <p>—</p>
-                        )}
-                      </div>
-                      {draft.damagedParts.trim() && (
-                        <p className="pt-1 border-t border-slate-100 text-[11px] text-slate-700">
-                          <strong className="text-slate-900">الأجزاء المتضررة / المطلوبة: </strong>
-                          {draft.damagedParts}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Official Recommendation Box */}
-                    <div className="rounded-lg border-2 border-[#0E4B8A]/80 bg-white px-3.5 py-2.5 space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="font-black text-[#0E4B8A] text-[12px] flex items-center gap-1.5">
-                          <CheckCircle2 className="h-4 w-4" />
-                          رابعاً: التوصية الفنية الرسمية (Official Recommendation)
-                        </p>
-                        <span className="rounded-md border border-slate-300 px-2 py-0.5 text-[10.5px] font-black text-slate-900">
-                          {RECOMMENDATION_PRESETS[draft.recommendationKey].label}
-                        </span>
-                      </div>
-                      <p className="text-[11.5px] font-semibold text-slate-900 leading-relaxed whitespace-pre-wrap">
-                        {draft.recommendationText || '—'}
-                      </p>
-                      {draft.showEstimatedCost && draft.estimatedCost > 0 && (
-                        <div className="pt-1.5 mt-1 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-                          <span className="font-extrabold text-slate-800">
-                            التكلفة التقديرية للإصلاح:{' '}
-                            <span className="font-mono text-sm font-black text-[#0E4B8A]">
-                              {formatOMR(draft.estimatedCost)}
-                            </span>
-                          </span>
-                          <span dir="ltr" className="text-[11px] font-bold text-slate-700">
-                            ({amountToEnglishOMR(draft.estimatedCost)})
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Official Signatures & Stamp Footer */}
-                <div className="print-avoid-break mt-5 pt-3 border-t border-slate-200">
-                  <div className="grid grid-cols-2 gap-6 items-end text-xs">
-                    <div className="space-y-1.5">
-                      <p className="font-bold text-slate-800">
-                        استلام العميل / ممثل الجهة (إن لزم)
-                      </p>
-                      <div className="pt-10">
-                        <div className="w-52 border-b border-slate-400" />
-                        <p className="mt-1 text-[10px] text-slate-400">
-                          الاسم والتوقيع والتاريخ
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-end justify-end gap-4">
-                      {showStamp && <CompanyStamp size="md" />}
-                      <div className="text-end space-y-1.5 min-w-[165px]">
-                        <p className="font-bold text-slate-800">
-                          اعتماد مركز التقنية الحديثة — صلالة
-                        </p>
-                        {showSignature ? (
-                          <ElectronicSignatureGraphic
-                            src={approvedStaffSignature}
-                            signerName={draft.inspectorName || actorName}
-                            subtitle="الفاحص الفني / إدارة المركز"
-                            align="end"
-                          />
-                        ) : (
-                          <div className="pt-10">
-                            <div className="mr-auto w-44 border-b border-slate-400" />
-                            <p className="mt-1 text-[10px] text-slate-500">
-                              {draft.inspectorName || actorName}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <StationeryFooterBar />
-                </div>
-              </div>
+              {renderOfficialReportSheet('printable-official-report')}
             </A4PreviewViewport>
           </div>
         </div>
       )}
+
+      {/* Full-Screen Official Report Preview Modal (triggered via معاينة button) */}
+      {previewModalOpen &&
+        createPortal(
+          <div
+            className="print-modal-backdrop fixed inset-0 z-50 flex items-start justify-center bg-slate-900/65 backdrop-blur-xs p-2 sm:p-5 overflow-y-auto"
+            onClick={() => setPreviewModalOpen(false)}
+          >
+            <div
+              dir="rtl"
+              className="print-modal-card w-full max-w-[228mm] rounded-2xl bg-white shadow-2xl overflow-hidden my-2 sm:my-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="no-print border-b border-slate-200 bg-slate-50 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileCheck2 className="h-4 w-4 text-sky-700" />
+                  <span className="text-xs sm:text-sm font-black text-slate-900">
+                    معاينة التقرير الفني الرسمي · {draft.reportCode}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <label className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-bold text-sky-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showStamp}
+                      onChange={(e) => setShowStamp(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-sky-600"
+                    />
+                    إضافة الختم
+                  </label>
+                  <label className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 font-bold text-indigo-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showSignature}
+                      onChange={(e) => setShowSignature(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-indigo-600"
+                    />
+                    التوقيع الإلكتروني
+                  </label>
+                  <button
+                    type="button"
+                    disabled={sharingPdf}
+                    onClick={handleShareWhatsApp}
+                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    {sharingPdf ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <MessageCircle className="h-3.5 w-3.5" />
+                    )}
+                    إرسال واتساب
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sharingNative}
+                    onClick={handleNativeShare}
+                    className="inline-flex items-center gap-1 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-extrabold text-indigo-900 hover:bg-indigo-100 disabled:opacity-60"
+                  >
+                    {sharingNative ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Share2 className="h-3.5 w-3.5" />
+                    )}
+                    مشاركة
+                  </button>
+                  <button
+                    type="button"
+                    disabled={printing}
+                    onClick={handlePrint}
+                    className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-1.5 font-extrabold text-white hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    {printing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Printer className="h-3.5 w-3.5" />
+                    )}
+                    طباعة / PDF
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="إغلاق المعاينة"
+                    onClick={() => setPreviewModalOpen(false)}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-200"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+              </div>
+
+              <A4PreviewViewport titleHint={`معاينة كاملة للتقرير (${draft.reportCode})`}>
+                {renderOfficialReportSheet('printable-official-report-modal')}
+              </A4PreviewViewport>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

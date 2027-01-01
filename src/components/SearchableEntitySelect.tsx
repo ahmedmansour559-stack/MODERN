@@ -24,6 +24,7 @@ interface SearchableEntitySelectProps {
   className?: string;
   inputClassName?: string;
   allowCustom?: boolean;
+  autoFocus?: boolean;
 }
 
 export const SearchableEntitySelect: React.FC<SearchableEntitySelectProps> = ({
@@ -39,12 +40,21 @@ export const SearchableEntitySelect: React.FC<SearchableEntitySelectProps> = ({
   className = '',
   inputClassName = '',
   allowCustom = true,
+  autoFocus = false,
 }) => {
   const [open, setOpen] = useState(false);
   const [hasTyped, setHasTyped] = useState(false);
   const [highlightedIdx, setHighlightedIdx] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!autoFocus || disabled) return;
+    const t = window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 30);
+    return () => window.clearTimeout(t);
+  }, [autoFocus, disabled]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {

@@ -259,16 +259,22 @@ export const SupplierStatementReport: React.FC<SupplierStatementReportProps> = (
   );
 
   const activeSupplier = useMemo(() => {
-    if (!selectedSupplierKey) return unifiedSuppliers[0] || null;
+    if (!selectedSupplierKey) return null;
     const direct = unifiedSuppliers.find(
       (s) => s.key === selectedSupplierKey || s.supplierId === selectedSupplierKey,
     );
-    return direct || unifiedSuppliers[0] || null;
+    return direct || null;
   }, [unifiedSuppliers, selectedSupplierKey]);
 
   useEffect(() => {
-    setSupplierInputText(activeSupplier?.name || '');
-  }, [activeSupplier?.key, activeSupplier?.name]);
+    if (!selectedSupplierKey) {
+      setSupplierInputText('');
+      return;
+    }
+    if (activeSupplier?.name) {
+      setSupplierInputText(activeSupplier.name);
+    }
+  }, [selectedSupplierKey, activeSupplier?.name]);
 
   const dualMatch: DualPartyMatch | null = useMemo(() => {
     if (!activeSupplier?.supplierId || !dualPartyIndex) return null;
@@ -780,8 +786,11 @@ export const SupplierStatementReport: React.FC<SupplierStatementReportProps> = (
               اختر المورد لعرض كشف الحساب التفصيلي ({unifiedSuppliers.length} مورد)
             </label>
             <SearchableEntitySelect
-              value={supplierInputText || activeSupplier?.name || ''}
-              onChange={(val) => setSupplierInputText(val)}
+              value={supplierInputText}
+              onChange={(val) => {
+                setSupplierInputText(val);
+                if (!val.trim()) onSelectSupplierKey('');
+              }}
               onSelectOption={(opt) => {
                 onSelectSupplierKey(opt.id);
                 setSupplierInputText(opt.label);
@@ -789,6 +798,7 @@ export const SupplierStatementReport: React.FC<SupplierStatementReportProps> = (
               options={supplierOptions}
               placeholder="ابحث باسم المورد أو رقم الهاتف أو الشركة..."
               allowCustom={false}
+              autoFocus
             />
           </div>
 

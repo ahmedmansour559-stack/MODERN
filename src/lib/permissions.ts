@@ -21,11 +21,9 @@ export const GENERAL_MENU_PERMISSIONS: GeneralMenuPermissionDef[] = [
   { key: 'menu_shortages', label: 'النواقص اليدوية', tabId: 'shortages', coreFallback: 'manageProducts' },
   { key: 'menu_tickets', label: 'متابعة الصيانة', tabId: 'tickets', coreFallback: 'manageMaintenance' },
   { key: 'menu_orders', label: 'متابعة المتجر والطلبات', tabId: 'orders', coreFallback: 'manageOrders' },
-  { key: 'menu_technicians', label: 'الفنيين', tabId: 'technicians', coreFallback: 'manageTechnicians' },
   { key: 'menu_daily_report', label: 'تقرير اليومية', tabId: 'daily_report', coreFallback: 'viewDailyReport' },
   { key: 'menu_reports', label: 'التقارير', tabId: 'reports', coreFallback: 'viewFinancialTotals' },
   { key: 'menu_alerts', label: 'التنبيهات', tabId: 'alerts', coreFallback: 'always_staff' },
-  { key: 'menu_feedback', label: 'آراء العملاء', tabId: 'feedback', coreFallback: 'manageUsers' },
   { key: 'menu_users', label: 'الصلاحيات والمستخدمين', tabId: 'users', coreFallback: 'manageUsers' },
   { key: 'menu_backup', label: 'النسخ الاحتياطي', tabId: 'backup', coreFallback: 'manageUsers' },
 ];

@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ADMIN_EMAILS,
   FIREBASE_AUTH_PROVIDERS_URL,
   FIREBASE_AUTH_SETTINGS_URL,
   formatCustomerPhoneDisplay,
@@ -144,7 +145,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setMode('signin');
       setPassword('');
       if (purpose === 'owner') {
-        setEmail(OWNER_PRIMARY_EMAIL);
+        let savedOwnerEmail = OWNER_PRIMARY_EMAIL;
+        try {
+          const cached = localStorage.getItem('mtc_last_owner_email');
+          if (cached && isOwnerEmail(cached)) savedOwnerEmail = cached;
+        } catch {
+          // ignore
+        }
+        setEmail(savedOwnerEmail);
       } else {
         setEmail('');
       }
@@ -512,11 +520,54 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
 
       if (mode === 'signin' || isStaffPortal) {
-        const cred = await withTimeout(
-          signInWithEmail(resolvedEmail || rawInput, password),
-          15000,
-        );
-        if (isOwnerPortal) applyOwnerPinPreference();
+        let cred;
+        const primaryTarget = resolvedEmail || rawInput;
+        try {
+          cred = await withTimeout(signInWithEmail(primaryTarget, password), 15000);
+        } catch (firstErr) {
+          const firstCode = (firstErr as { code?: string })?.code || '';
+          const isCredErr =
+            firstCode === 'auth/invalid-credential' ||
+            firstCode === 'auth/wrong-password' ||
+            firstCode === 'auth/user-not-found';
+          if (isOwnerPortal && isCredErr && !showOwnerEmailField) {
+            const altEmails = ADMIN_EMAILS.filter(
+              (em) => em.toLowerCase() !== primaryTarget.toLowerCase(),
+            );
+            let matchedCred = null;
+            for (const alt of altEmails) {
+              try {
+                matchedCred = await withTimeout(signInWithEmail(alt, password), 12000);
+                break;
+              } catch {
+                // try next owner email
+              }
+            }
+            if (matchedCred) {
+              cred = matchedCred;
+            } else if (isLocalLanHost && onOfflineLocalLogin) {
+              const localTry = await onOfflineLocalLogin(primaryTarget, password, 'owner');
+              if (localTry.ok) {
+                applyOwnerPinPreference();
+                onClose();
+                return;
+              }
+              throw firstErr;
+            } else {
+              throw firstErr;
+            }
+          } else {
+            throw firstErr;
+          }
+        }
+        if (isOwnerPortal) {
+          applyOwnerPinPreference();
+          try {
+            if (cred.user.email) localStorage.setItem('mtc_last_owner_email', cred.user.email);
+          } catch {
+            // ignore
+          }
+        }
         if ((isOwnerPortal || isStaffPortal) && isLocalLanHost && password.length >= 6) {
           try {
             sessionStorage.setItem('mtc_pending_local_pass', password);
@@ -1368,12 +1419,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </button>
                   </form>
 
-                  {mode !== 'reset' && !isLocalLanHost && (
+                  {mode !== 'reset' && (
                     <button
                       type="button"
                       disabled={loading}
                       onClick={handleGoogle}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-all min-h-[40px] disabled:opacity-60"
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-all min-h-[42px] disabled:opacity-60"
                     >
                       <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                         <path

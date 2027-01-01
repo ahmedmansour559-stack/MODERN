@@ -3223,9 +3223,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }
       >
       {/* REPORTS TAB (Mounted ONLY when active to prevent heavy background recalculations) */}
-      {activeTab === 'reports' && canViewTotals && (
+      {activeTab === 'reports' && allowedTabIds.includes('reports') && (
         <div key={`reports-${tabRefreshKeys.reports || 0}`}>
           <OwnerReportsPanel
+            canViewProfits={
+              isFullAdmin ||
+              hasGranularPerm(
+                currentUserProfile,
+                isOwner,
+                'reports_profit_loss',
+                Boolean(permissions.viewFinancialTotals),
+              )
+            }
             orders={orders}
             tickets={tickets}
             invoices={invoices}

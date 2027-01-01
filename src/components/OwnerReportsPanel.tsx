@@ -80,6 +80,7 @@ import {
 } from '../types';
 
 interface OwnerReportsPanelProps {
+  canViewProfits?: boolean;
   orders: OrderRecord[];
   tickets: MaintenanceTicket[];
   invoices: Invoice[];
@@ -154,6 +155,7 @@ function tsToDateStr(ts?: Timestamp | null): string {
 }
 
 export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
+  canViewProfits = true,
   orders,
   tickets,
   invoices,
@@ -185,7 +187,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     [products],
   );
 
-  const [subTab, setSubTab] = useState<ReportTab>('overview');
+  const [subTab, setSubTab] = useState<ReportTab>(() => (canViewProfits ? 'overview' : 'sales'));
   const [statementCustomerKey, setStatementCustomerKey] = useState<string>('');
   const [statementSupplierKey, setStatementSupplierKey] = useState<string>('');
   const openCustomerStatement = (customerKey: string) => {
@@ -2542,7 +2544,7 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     );
   };
 
-  const tabs: { id: ReportTab; label: string; icon: React.ReactNode }[] = [
+  const allTabs: { id: ReportTab; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: 'الأرباح والخسائر', icon: <BarChart3 className="h-3.5 w-3.5" /> },
     { id: 'categories', label: 'أرباح التصنيفات', icon: <Layers className="h-3.5 w-3.5" /> },
     { id: 'item_movement', label: 'حركة الأصناف', icon: <Package className="h-3.5 w-3.5" /> },
@@ -2572,6 +2574,9 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     { id: 'custom', label: 'تقرير مخصص', icon: <Filter className="h-3.5 w-3.5" /> },
     { id: 'marketing', label: `العملاء (${financial.customers.length})`, icon: <Users className="h-3.5 w-3.5" /> },
   ];
+  const tabs = canViewProfits
+    ? allTabs
+    : allTabs.filter((tb) => tb.id !== 'overview' && tb.id !== 'categories');
 
   return (
     <div ref={reportsRootRef} className="font-formal space-y-4">

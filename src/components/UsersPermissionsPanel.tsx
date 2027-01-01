@@ -154,6 +154,7 @@ const TREASURY_TAB_KEYS = [
 ] as const;
 
 const REPORTS_TAB_KEYS = [
+  'menu_reports',
   'reports_daily',
   'reports_profit_loss',
 ] as const;
@@ -161,9 +162,7 @@ const REPORTS_TAB_KEYS = [
 const GENERAL_OPERATIONS_MENU_KEYS = [
   'menu_tickets',
   'menu_orders',
-  'menu_technicians',
   'menu_alerts',
-  'menu_feedback',
   'menu_users',
   'menu_backup',
 ] as const;
@@ -183,7 +182,6 @@ const PERMISSION_SYNC_GROUPS: readonly (readonly string[])[] = [
   ['menu_expenses', 'expenses_view'],
   ['menu_treasury', 'treasury_view_balances'],
   ['menu_daily_report', 'reports_daily'],
-  ['menu_reports', 'reports_profit_loss', 'sales_view_profits', 'treasury_view_totals'],
 ];
 
 // Parent view -> child actions: turning OFF parent clears children; turning ON child enables parent
@@ -223,6 +221,7 @@ const PERMISSION_SECTION_CHILDREN: Record<string, readonly string[]> = {
   customers_view: ['customers_new', 'customers_edit', 'customers_delete'],
   suppliers_view: ['suppliers_new', 'suppliers_edit', 'suppliers_delete'],
   receipts_view: ['receipts_new', 'receipts_delete'],
+  menu_reports: ['reports_profit_loss'],
   expenses_view: ['expenses_new', 'expenses_delete'],
   treasury_view_balances: ['treasury_transfer'],
 };
@@ -2399,11 +2398,17 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
             <div className="space-y-3 max-w-3xl">
               <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-2.5">
                 <p className="text-xs font-extrabold text-slate-900 pb-2 border-b border-slate-200/80">
-                  التقارير المالية واليومية
+                  شاشة التقارير والتقارير المالية واليومية
                 </p>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <PermCheckbox
-                    label="التقرير اليومي الشامل"
+                    label="شاشة التقارير (المبيعات، المشتريات، كشوف الحساب، حركة الأصناف)"
+                    checked={Boolean(gp.menu_reports)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('menu_reports', v)}
+                  />
+                  <PermCheckbox
+                    label="التقرير اليومي الشامل (اليومية)"
                     checked={Boolean(gp.reports_daily)}
                     disabled={isReadOnlyPermissions}
                     onChange={(v) => setGranularFlag('reports_daily', v)}

@@ -308,17 +308,19 @@ input[role="combobox"] {
   }
 
   @page a5-sheet-page {
-    size: A5 portrait;
-    margin: 2mm 4mm 2mm 4mm;
+    size: 148mm 210mm;
+    margin: 2mm 3.5mm 2mm 3.5mm;
   }
 
   body.print-paper-a5 #printable-receipt,
+  body.print-paper-a5 #printable-invoice,
+  #printable-invoice.a5-sheet,
   .a5-sheet {
     page: a5-sheet-page;
-    width: 140mm !important;
-    max-width: 140mm !important;
-    font-size: 10.5px !important;
-    padding: 2mm 4mm 2mm 4mm !important;
+    width: 100% !important;
+    max-width: 141mm !important;
+    font-size: 9.5px !important;
+    padding: 2mm 3mm 2mm 3mm !important;
   }
 
   html,
@@ -410,6 +412,16 @@ input[role="combobox"] {
     display: block !important;
     overflow: visible !important;
     transform: none !important;
+  }
+
+  /* Ensure A5 Portrait print dimensions win over #printable-invoice specificity */
+  #printable-invoice.a5-sheet,
+  body.print-paper-a5 #printable-invoice {
+    page: a5-sheet-page !important;
+    width: 100% !important;
+    max-width: 141mm !important;
+    margin: 0 auto !important;
+    padding: 2mm 3mm 2mm 3mm !important;
   }
 
   /* Lighten heavy cell/box shading across ALL invoice & quotation designs for crisp, ink-friendly prints */

@@ -241,6 +241,24 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     };
   }, [Boolean(invoice)]);
 
+  // Lock browser print orientation to A5 Portrait (148mm × 210mm) whenever A5 is active (even on Ctrl+P)
+  useEffect(() => {
+    if (!invoice || paperSize !== 'a5') {
+      document.body.classList.remove('print-paper-a5');
+      return;
+    }
+    document.body.classList.add('print-paper-a5');
+    const styleEl = document.createElement('style');
+    styleEl.id = 'mtc-invoice-a5-portrait-page';
+    styleEl.textContent =
+      '@media print { @page { size: 148mm 210mm !important; margin: 2mm 3.5mm 2mm 3.5mm !important; } @page a5-sheet-page { size: 148mm 210mm !important; margin: 2mm 3.5mm 2mm 3.5mm !important; } }';
+    document.head.appendChild(styleEl);
+    return () => {
+      document.body.classList.remove('print-paper-a5');
+      if (styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
+    };
+  }, [Boolean(invoice), paperSize]);
+
   if (!invoice) return null;
 
   const spec = INVOICE_DESIGN_SPECS[templateId] || INVOICE_DESIGN_SPECS.classic_blue;

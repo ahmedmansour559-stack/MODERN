@@ -105,19 +105,25 @@ export async function printDocumentReliably(options: PrintDocumentOptions): Prom
     }
   }
 
-  // Standard direct print (Desktop / Android / fallback with dynamic A4/A5 @page rule)
+  // Standard direct print (Desktop / Android / fallback with explicit A5 Portrait 148mm × 210mm @page rule)
   let dynamicStyleEl: HTMLStyleElement | null = null;
+  const addedA5BodyClass = paperSize === 'a5' && typeof document !== 'undefined' && !document.body.classList.contains('print-paper-a5');
   if (paperSize === 'a5' && typeof document !== 'undefined') {
     try {
+      document.body.classList.add('print-paper-a5');
       dynamicStyleEl = document.createElement('style');
       dynamicStyleEl.id = 'mtc-dynamic-page-size';
-      dynamicStyleEl.textContent = '@page { size: A5 portrait; margin: 2mm; }';
+      dynamicStyleEl.textContent =
+        '@media print { @page { size: 148mm 210mm !important; margin: 2mm 3.5mm 2mm 3.5mm !important; } @page a5-sheet-page { size: 148mm 210mm !important; margin: 2mm 3.5mm 2mm 3.5mm !important; } }';
       document.head.appendChild(dynamicStyleEl);
     } catch {
       dynamicStyleEl = null;
     }
   }
   const cleanupDynamicStyle = () => {
+    if (addedA5BodyClass && typeof document !== 'undefined') {
+      document.body.classList.remove('print-paper-a5');
+    }
     if (dynamicStyleEl && dynamicStyleEl.parentNode) {
       dynamicStyleEl.parentNode.removeChild(dynamicStyleEl);
       dynamicStyleEl = null;
@@ -126,6 +132,10 @@ export async function printDocumentReliably(options: PrintDocumentOptions): Prom
   if (dynamicStyleEl) {
     window.addEventListener('afterprint', cleanupDynamicStyle, { once: true });
     window.setTimeout(cleanupDynamicStyle, 30_000);
+    // Allow browser one animation frame to apply the @page 148mm × 210mm portrait rule before opening print dialog
+    await new Promise<void>((resolve) =>
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())),
+    );
   }
   try {
     window.scrollTo(0, 0);

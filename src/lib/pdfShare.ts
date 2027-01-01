@@ -56,7 +56,7 @@ export async function generatePdfFileFromElement(
         target.style.width = `${targetWidthPx}px`;
         target.style.maxWidth = `${targetWidthPx}px`;
         target.style.minHeight = `${targetMinHeightPx}px`;
-        target.style.padding = isA5 ? '20px 24px' : '36px 40px';
+        target.style.padding = isA5 ? '8px 12px' : '12px 24px';
         target.style.margin = '0';
         target.style.boxSizing = 'border-box';
         target.style.borderRadius = '0';
@@ -66,7 +66,7 @@ export async function generatePdfFileFromElement(
         target.style.overflow = 'visible';
         target.style.display = 'flex';
         target.style.flexDirection = 'column';
-        target.style.justifyContent = 'space-between';
+        target.style.justifyContent = 'flex-start';
       }
     },
   });
@@ -75,7 +75,7 @@ export async function generatePdfFileFromElement(
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: isA5 ? 'a5' : 'a4',
+    format: isA5 ? [148, 210] : 'a4',
     compress: true,
   });
 

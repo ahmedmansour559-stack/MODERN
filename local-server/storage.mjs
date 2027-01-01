@@ -92,7 +92,75 @@ function createSqliteEngine(DatabaseSync, dataDir, backupsDir) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS security_audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_type TEXT NOT NULL,
+      actor TEXT NOT NULL DEFAULT '',
+      ip TEXT NOT NULL DEFAULT '',
+      detail TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sec_audit_time ON security_audit(created_at DESC);
   `);
+
+  // Machine-local AES-256-GCM master key for encrypting sensitive credentials & secrets at rest
+  const keyFilePath = path.join(dataDir, '.mtc-master.key');
+  let masterKeyBuf;
+  try {
+    if (fs.existsSync(keyFilePath)) {
+      const hex = fs.readFileSync(keyFilePath, 'utf8').trim();
+      if (/^[a-f0-9]{64}$/i.test(hex)) {
+        masterKeyBuf = Buffer.from(hex, 'hex');
+      }
+    }
+  } catch {
+    masterKeyBuf = null;
+  }
+  if (!masterKeyBuf) {
+    masterKeyBuf = crypto.randomBytes(32);
+    try {
+      fs.writeFileSync(keyFilePath, masterKeyBuf.toString('hex'), { encoding: 'utf8', mode: 0o600 });
+    } catch {
+      // ignore
+    }
+  }
+
+  const encryptSecret = (plainText) => {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', masterKeyBuf, iv);
+    const enc = Buffer.concat([cipher.update(String(plainText), 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `enc:v1:${iv.toString('base64')}:${tag.toString('base64')}:${enc.toString('base64')}`;
+  };
+
+  const decryptSecret = (stored) => {
+    const raw = String(stored || '');
+    if (!raw) return '';
+    if (!raw.startsWith('enc:v1:')) return raw; // transparent migration for legacy plaintext
+    const parts = raw.split(':');
+    if (parts.length !== 5) return '';
+    try {
+      const iv = Buffer.from(parts[2], 'base64');
+      const tag = Buffer.from(parts[3], 'base64');
+      const data = Buffer.from(parts[4], 'base64');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', masterKeyBuf, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+    } catch {
+      return '';
+    }
+  };
+
+  const insertAuditStmt = db.prepare(
+    'INSERT INTO security_audit(event_type, actor, ip, detail, created_at) VALUES(?, ?, ?, ?, ?)',
+  );
+  const listAuditStmt = db.prepare(
+    'SELECT id, event_type, actor, ip, detail, created_at FROM security_audit ORDER BY created_at DESC LIMIT ?',
+  );
+  const pruneAuditStmt = db.prepare(
+    'DELETE FROM security_audit WHERE id NOT IN (SELECT id FROM security_audit ORDER BY created_at DESC LIMIT 2000)',
+  );
 
   // Compact any bloated WAL file on startup so reads stay fast
   try {
@@ -199,6 +267,29 @@ function createSqliteEngine(DatabaseSync, dataDir, backupsDir) {
     dbPath,
     getMeta,
     setMeta,
+    encryptSecret,
+    decryptSecret,
+    logSecurityEvent(eventType, actor = '', ip = '', detail = '') {
+      try {
+        insertAuditStmt.run(
+          String(eventType || 'event').slice(0, 60),
+          String(actor || '').slice(0, 120),
+          String(ip || '').slice(0, 64),
+          String(detail || '').slice(0, 300),
+          Date.now(),
+        );
+        if (Math.random() < 0.05) pruneAuditStmt.run();
+      } catch {
+        // ignore audit write failure
+      }
+    },
+    listSecurityAudit(maxRows = 100) {
+      try {
+        return listAuditStmt.all(Math.max(1, Math.min(500, Number(maxRows) || 100)));
+      } catch {
+        return [];
+      }
+    },
     runInTransaction,
 
     listCollection(collection) {

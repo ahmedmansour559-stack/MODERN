@@ -69,6 +69,27 @@ function getLanUrls(port) {
 }
 
 const ALLOWED_OWNERS = ['ahmedmansour559@gmail.com', 'ghadmush@gmail.com'];
+const ALLOWED_COLLECTIONS = new Set([
+  'products',
+  'store_categories',
+  'invoices',
+  'quotations',
+  'maintenance',
+  'orders',
+  'customers_ledger',
+  'suppliers',
+  'purchases',
+  'expenses',
+  'customer_receipts',
+  'returns_ledger',
+  'treasury_transfers',
+  'technicians',
+  'shortages',
+  'feedback',
+  'official_reports',
+  'ui_prefs',
+  'daily_activity_logs',
+]);
 const EXPECTED_FIREBASE_PROJECT = firebaseConfig.projectId || 'hopeful-isotope-r4flp';
 const EXPECTED_FIREBASE_ISSUER = `https://securetoken.google.com/${EXPECTED_FIREBASE_PROJECT}`;
 const SESSION_COOKIE_NAME = 'mtc_local_sess';
@@ -410,8 +431,17 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    // 1. Local status HTML page
+    // 1. Local status HTML page (only show detailed internal counts to authenticated sessions!)
     if (pathname === '/local-status' && req.method === 'GET') {
+      const cookies = parseCookies(req);
+      const authed = Boolean(verifyLocalSessionToken(cookies[SESSION_COOKIE_NAME]));
+      if (!authed) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
+        res.end(
+          '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>السيرفر المحلي — مركز التقنية الحديثة</title></head><body style="font-family:Tahoma,Arial;padding:32px;background:#f8fafc;color:#0f172a;text-align:center"><h2>السيرفر المحلي يعمل بنجاح (وضع مؤمّن)</h2><p>سجّل الدخول من التطبيق لعرض التفاصيل الإدارية.</p><a href="/" style="display:inline-block;margin-top:12px;background:#0284c7;color:#fff;padding:10px 20px;border-radius:10px;text-decoration:none;font-weight:bold">فتح صفحة تسجيل الدخول</a></body></html>',
+        );
+        return;
+      }
       const html = renderLocalStatusPage(
         storage.getStats(),
         getLanUrls(PORT),
@@ -451,13 +481,23 @@ const server = http.createServer(async (req, res) => {
     };
     const readLocalCreds = () => {
       try {
-        return JSON.parse(storage.getMeta('local_creds_v1', '{}') || '{}');
+        const raw = storage.getMeta('local_creds_v1', '');
+        if (!raw) return {};
+        const decrypted = typeof storage.decryptSecret === 'function' ? storage.decryptSecret(raw) : raw;
+        const parsed = JSON.parse(decrypted || '{}');
+        // Auto-upgrade legacy plaintext credentials to AES-256-GCM at rest
+        if (raw && !raw.startsWith('enc:v1:') && typeof storage.encryptSecret === 'function') {
+          storage.setMeta('local_creds_v1', storage.encryptSecret(JSON.stringify(parsed)));
+        }
+        return parsed;
       } catch {
         return {};
       }
     };
     const writeLocalCreds = (creds) => {
-      storage.setMeta('local_creds_v1', JSON.stringify(creds));
+      const jsonStr = JSON.stringify(creds);
+      const val = typeof storage.encryptSecret === 'function' ? storage.encryptSecret(jsonStr) : jsonStr;
+      storage.setMeta('local_creds_v1', val);
     };
 
     // Resolve authenticated local session (HttpOnly HMAC cookie OR Firebase Bearer JWT)
@@ -506,9 +546,19 @@ const server = http.createServer(async (req, res) => {
 
     // Logout endpoint: revokes HttpOnly local session cookie
     if (pathname === '/api/local/logout' && req.method === 'POST') {
+      const cur = getAuthSession();
+      storage.logSecurityEvent?.('logout', cur?.email || 'unknown', getReqIp(req), 'user signed out');
       return sendJson(res, 200, { ok: true }, req, {
         'Set-Cookie': buildClearSessionCookieHeader(),
       });
+    }
+
+    // Security audit log endpoint (Owner/Admin ONLY)
+    if (pathname === '/api/local/security-audit' && req.method === 'GET') {
+      if (!requireAdmin()) return;
+      const limitN = Number(urlObj.searchParams.get('limit') || 100);
+      const events = typeof storage.listSecurityAudit === 'function' ? storage.listSecurityAudit(limitN) : [];
+      return sendJson(res, 200, { ok: true, events }, req);
     }
 
     // 2b. Save/sync Owner or Staff password hash + profile/permissions (strictly authenticated!)
@@ -550,17 +600,19 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true }, req);
     }
 
-    // 2c. Strict Password-Protected Offline Local Login (Rate-limited: 10 attempts / 5 min per IP!)
+    // 2c. Strict Password-Protected Offline Local Login (5 failed attempts -> 15 min lockout per IP & account!)
     if (pathname === '/api/local/offline-login' && req.method === 'POST') {
-      const loginRl = checkLocalRateLimit(req, 'offline-login', 10, 5 * 60_000);
+      const reqIp = getReqIp(req);
+      const loginRl = checkLocalRateLimit(req, 'offline-login', 5, 15 * 60_000);
       if (!loginRl.ok) {
+        storage.logSecurityEvent?.('login_lockout', 'ip_blocked', reqIp, `retryAfter=${loginRl.retryAfterSec}s`);
         return sendJson(
           res,
           429,
           {
             ok: false,
             code: 'LOGIN_RATE_LIMITED',
-            message: `تم تجاوز عدد محاولات تسجيل الدخول المسموحة — يرجى الانتظار ${loginRl.retryAfterSec} ثانية.`,
+            message: `تم تعليق محاولات الدخول مؤقتاً للحماية — يرجى الانتظار ${loginRl.retryAfterSec} ثانية.`,
           },
           req,
           { 'Retry-After': String(loginRl.retryAfterSec) },
@@ -575,8 +627,30 @@ const server = http.createServer(async (req, res) => {
       if (!rawInput || password.length < 6) {
         return sendJson(res, 400, {
           ok: false,
-          message: 'يرجى إدخال اسم المستخدم وكلمة المرور (6 أحرف على الأقل).',
+          message: 'بيانات الدخول غير صحيحة.',
         }, req);
+      }
+
+      // Per-account brute-force bucket (prevents distributed guessing against one account)
+      const acctRl = checkLocalRateLimit(
+        { headers: { 'x-forwarded-for': `acct:${rawInput}` } },
+        'offline-login-acct',
+        5,
+        15 * 60_000,
+      );
+      if (!acctRl.ok) {
+        storage.logSecurityEvent?.('login_lockout', rawInput, reqIp, `account locked ${acctRl.retryAfterSec}s`);
+        return sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            code: 'LOGIN_RATE_LIMITED',
+            message: `تم قفل المحاولات لهذا الحساب مؤقتاً — انتظر ${acctRl.retryAfterSec} ثانية.`,
+          },
+          req,
+          { 'Retry-After': String(acctRl.retryAfterSec) },
+        );
       }
 
       const creds = readLocalCreds();
@@ -594,25 +668,20 @@ const server = http.createServer(async (req, res) => {
 
       if (portal === 'owner') {
         if (!ALLOWED_OWNERS.includes(rawInput)) {
-          return sendJson(res, 403, { ok: false, message: 'هذا الحساب غير مصرح له كمالك.' }, req);
+          storage.logSecurityEvent?.('login_failed', rawInput, reqIp, 'owner portal unauthorized email');
+          return sendJson(res, 401, { ok: false, message: 'بيانات الدخول غير صحيحة.' }, req);
         }
         const savedHash = matchedEntry?.passHash || storage.getMeta('owner_local_pass_hash', '');
         if (!savedHash) {
-          const newHash = hashLocalPassword(password);
-          storage.setMeta('owner_local_email', rawInput);
-          storage.setMeta('owner_local_pass_hash', newHash);
-          creds[rawInput] = {
-            uid: 'local-owner',
-            email: rawInput,
-            username: rawInput.split('@')[0],
-            displayName: 'مالك المركز (وضع محلي)',
-            role: 'admin',
-            passHash: newHash,
-            updatedAt: Date.now(),
-          };
-          writeLocalCreds(creds);
-        } else if (!verifyLocalPassword(password, savedHash)) {
-          return sendJson(res, 401, { ok: false, message: 'كلمة مرور المالك غير صحيحة.' }, req);
+          storage.logSecurityEvent?.('login_failed', rawInput, reqIp, 'no local owner password synced yet');
+          return sendJson(res, 401, {
+            ok: false,
+            message: 'يرجى تسجيل الدخول مرة واحدة أثناء اتصال الإنترنت لتفعيل وتشفير كلمة المرور محلياً.',
+          }, req);
+        }
+        if (!verifyLocalPassword(password, savedHash)) {
+          storage.logSecurityEvent?.('login_failed', rawInput, reqIp, 'wrong owner password');
+          return sendJson(res, 401, { ok: false, message: 'بيانات الدخول غير صحيحة.' }, req);
         }
         const sessionObj = {
           uid: matchedEntry?.uid || 'local-owner',
@@ -622,21 +691,16 @@ const server = http.createServer(async (req, res) => {
           emailVerified: true,
           isOwner: true,
         };
+        storage.logSecurityEvent?.('login_success', rawInput, reqIp, 'owner local login');
         return sendJson(res, 200, { ok: true, localSession: sessionObj }, req, {
           'Set-Cookie': buildSessionCookieHeader(sessionObj),
         });
       }
 
-      // Staff offline login: strictly verified against synced staff credentials + permissions
-      if (!matchedEntry) {
-        return sendJson(res, 401, {
-          ok: false,
-          message:
-            'لم يتم حفظ بيانات هذا الموظف محلياً بعد — سجّل الدخول به مرة واحدة أثناء اتصال الإنترنت لتفعيل دخوله أوفلاين بنفس الصلاحيات.',
-        }, req);
-      }
-      if (!verifyLocalPassword(password, matchedEntry.passHash)) {
-        return sendJson(res, 401, { ok: false, message: 'كلمة مرور المستخدم غير صحيحة.' }, req);
+      // Staff offline login: strictly verified against encrypted synced staff credentials + permissions
+      if (!matchedEntry || !verifyLocalPassword(password, matchedEntry.passHash)) {
+        storage.logSecurityEvent?.('login_failed', rawInput, reqIp, 'staff login failed');
+        return sendJson(res, 401, { ok: false, message: 'بيانات الدخول غير صحيحة.' }, req);
       }
       const staffSessionObj = {
         uid: matchedEntry.uid,
@@ -648,6 +712,7 @@ const server = http.createServer(async (req, res) => {
         permissions: matchedEntry.permissions || null,
         granularPermissions: matchedEntry.granularPermissions || null,
       };
+      storage.logSecurityEvent?.('login_success', matchedEntry.email, reqIp, `staff role=${staffSessionObj.role}`);
       return sendJson(res, 200, { ok: true, localSession: staffSessionObj }, req, {
         'Set-Cookie': buildSessionCookieHeader(staffSessionObj),
       });
@@ -803,7 +868,7 @@ const server = http.createServer(async (req, res) => {
       let collectionsProcessed = 0;
       const now = Date.now();
       for (const [col, items] of Object.entries(collections)) {
-        if (!Array.isArray(items)) continue;
+        if (!Array.isArray(items) || !ALLOWED_COLLECTIONS.has(col)) continue;
         collectionsProcessed += 1;
         const r = storage.mirrorCollection(
           col,
@@ -854,11 +919,15 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 6. Local Collections CRUD with Auth, Per-User Isolation & XSS Sanitization
+    // 6. Local Collections CRUD with Allowlist, Auth, Per-User Isolation & XSS Sanitization
     const colMatch = pathname.match(/^\/api\/local\/collections\/([a-z0-9_-]+)(?:\/([^/]+))?$/i);
     if (colMatch) {
       const collection = decodeURIComponent(colMatch[1]);
       const docId = colMatch[2] ? decodeURIComponent(colMatch[2]) : '';
+
+      if (!ALLOWED_COLLECTIONS.has(collection)) {
+        return sendJson(res, 400, { ok: false, message: 'مجموعة بيانات غير مسموحة.' }, req);
+      }
 
       // UI column preferences are non-sensitive layout metadata; all business collections require auth!
       const isUiPrefs = collection === 'ui_prefs';
@@ -1094,22 +1163,38 @@ const server = http.createServer(async (req, res) => {
       }
       const clientAuth = String(req.headers.authorization || '').trim();
       const upstreamAuth = clientAuth || (cloudSync.getAuthToken() ? `Bearer ${cloudSync.getAuthToken()}` : '');
-      const upstream = await fetch('https://modern-pied-tau.vercel.app/api/scan-document', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(upstreamAuth ? { Authorization: upstreamAuth } : {}),
-        },
-        body: JSON.stringify(body),
-      });
-      const text = await upstream.text();
-      res.writeHead(upstream.status, {
-        'Content-Type': 'application/json; charset=utf-8',
-        ...SECURITY_HEADERS,
-        ...buildCorsHeaders(req),
-      });
-      res.end(text);
-      return;
+      if (!upstreamAuth) {
+        return sendJson(res, 401, {
+          ok: false,
+          code: 'CLOUD_AUTH_REQUIRED',
+          message: 'يرجى تسجيل الدخول بحساب السحابة (البريد/Google) لتفعيل قراءة الفواتير بالكاميرا.',
+        }, req);
+      }
+      try {
+        const upstream = await fetch('https://modern-pied-tau.vercel.app/api/scan-document', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: upstreamAuth,
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(45000),
+        });
+        const text = await upstream.text();
+        res.writeHead(upstream.status, {
+          'Content-Type': 'application/json; charset=utf-8',
+          ...SECURITY_HEADERS,
+          ...buildCorsHeaders(req),
+        });
+        res.end(text);
+        return;
+      } catch (err) {
+        return sendJson(res, 502, {
+          ok: false,
+          code: 'UPSTREAM_ERROR',
+          message: 'تعذّر الاتصال بخدمة تحليل الفواتير السحابية مؤقتاً — أعد المحاولة بعد ثوانٍ.',
+        }, req);
+      }
     }
 
     // 11. Serve built production frontend (dist/) over Local Wi-Fi (works 100% offline!)

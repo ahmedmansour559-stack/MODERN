@@ -456,10 +456,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (!isOwnerEmail(resolvedEmail)) {
         setErrorInfo({
           channel: 'account',
-          title: t('مدخل مخصص للمالك فقط', 'Owner Portal Only'),
+          title: t('بيانات الدخول غير صحيحة', 'Invalid credentials'),
           detail: t(
-            `هذا المدخل مخصص لحساب المالك (${OWNER_PRIMARY_EMAIL}) فقط. لدخول الموظفين المصرح لهم (hedia / turky) استخدم زر «دخول المصرح لهم» المجاور.`,
-            `This login is restricted to the system owner (${OWNER_PRIMARY_EMAIL}). Staff users (hedia / turky) should use the Authorized Staff button.`,
+            'تأكد من البريد الإلكتروني وكلمة المرور وحاول مرة أخرى.',
+            'Please check your email and password and try again.',
           ),
         });
         return;
@@ -472,8 +472,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           channel: 'account',
           title: t('اسم المستخدم غير صالح', 'Invalid username'),
           detail: t(
-            'أدخل اسم المستخدم المسجل في النظام (مثل: hedia أو turky).',
-            'Enter the registered staff username (e.g. hedia or turky).',
+            'أدخل اسم المستخدم المسجل في النظام.',
+            'Enter your registered staff username.',
           ),
         });
         return;
@@ -481,10 +481,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (isOwnerEmail(resolvedEmail)) {
         setErrorInfo({
           channel: 'account',
-          title: t('هذا المدخل مخصص للموظفين المصرح لهم فقط', 'Authorized Staff Portal Only'),
+          title: t('بيانات الدخول غير صحيحة', 'Invalid credentials'),
           detail: t(
-            'لدخول المالك استخدم رمز «لوحة التحكم» المجاور، أما هذا الزر فهو لدخول الموظفين المصرح لهم (مثل hedia و turky) حسب صلاحياتهم.',
-            'Use the Dashboard button for Owner sign-in. This portal is exclusively for authorized staff members.',
+            'تأكد من البوابة الصحيحة وبيانات الدخول.',
+            'Please check the selected portal and your credentials.',
           ),
         });
         return;
@@ -707,8 +707,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           channel: 'account',
           title: t('اسم المستخدم أو كلمة المرور غير صحيحة', 'Incorrect username or password'),
           detail: t(
-            'تأكد من كتابة اسم المستخدم المسجّل داخل النظام (مثل hedia أو turky) وكلمة المرور بدقة، أو راجع المالك لتفعيل الحساب من «المستخدمون والصلاحيات».',
-            'Verify your registered username (e.g. hedia or turky) and password, or ask the owner to activate your account in Users & Permissions.',
+            'تأكد من كتابة اسم المستخدم وكلمة المرور بدقة، أو راجع المالك لتفعيل الحساب من «المستخدمون والصلاحيات».',
+            'Verify your username and password, or ask the owner to activate your account in Users & Permissions.',
           ),
         });
       } else {
@@ -790,8 +790,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {isStaffPortal && (
               <p className="mt-1 text-xs text-slate-600 leading-relaxed">
                 {t(
-                  'مخصص للمستخدمين المصرح لهم داخل النظام (مثل: hedia · turky) بنفس اسم المستخدم وكلمة المرور حسب صلاحيات كل مستخدم.',
-                  'For authorized registered staff only (e.g. hedia · turky) using their assigned username and password.',
+                  'مخصص للمستخدمين المصرح لهم داخل النظام بنفس اسم المستخدم وكلمة المرور حسب صلاحيات كل مستخدم.',
+                  'For authorized registered staff only using their assigned username and password.',
                 )}
               </p>
             )}
@@ -1259,7 +1259,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           dir="ltr"
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
-                          placeholder="hedia / turky"
+                          placeholder="username"
                           className="w-full rounded-xl border border-indigo-200 bg-indigo-50/30 pr-10 pl-3.5 py-2.5 text-sm font-semibold text-slate-900 text-end focus:border-indigo-500 focus:bg-white focus:outline-none min-h-[46px]"
                         />
                       </div>

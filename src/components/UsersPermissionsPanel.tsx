@@ -176,7 +176,6 @@ const REPORTS_TAB_KEYS = [
 
 const GENERAL_OPERATIONS_MENU_KEYS = [
   'menu_tickets',
-  'menu_orders',
   'menu_alerts',
   'menu_users',
   'menu_backup',

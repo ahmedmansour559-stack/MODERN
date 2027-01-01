@@ -3671,7 +3671,6 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
               {(
                 [
                   { id: 'maintenance', label: `تذاكر الصيانة (${tickets.length})` },
-                  { id: 'order', label: `طلبات المتجر (${orders.length})` },
                   { id: 'quotation', label: `عروض الأسعار (${quotations.length})` },
                 ] as const
               ).map((tab) => (

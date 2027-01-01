@@ -1,4 +1,14 @@
-import { applyApiSecurityHeaders, checkRateLimit, verifyApiAuth } from './_security';
+const EXPECTED_PROJECT_ID = 'hopeful-isotope-r4flp';
+const EXPECTED_ISSUER = `https://securetoken.google.com/${EXPECTED_PROJECT_ID}`;
+const ALLOWED_ORIGINS = new Set([
+  'https://modern-pied-tau.vercel.app',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+]);
+const rateBuckets = new Map<string, number[]>();
+const verifiedTokenCache = new Map<string, { uid: string; email: string; expMs: number }>();
 
 type VoiceMode = 'ticket' | 'sales' | 'expense' | 'quotation' | 'purchase' | 'global';
 type FocusedMode = 'ticket' | 'sales' | 'expense' | 'quotation' | 'purchase';
@@ -14,6 +24,139 @@ interface VercelRes {
   status: (code: number) => VercelRes;
   json: (data: unknown) => void;
   setHeader: (name: string, value: string) => void;
+}
+
+function getHeader(req: VercelReq, name: string): string {
+  const headers = req.headers || {};
+  const val = headers[name] ?? headers[name.toLowerCase()];
+  return Array.isArray(val) ? String(val[0] || '') : String(val || '');
+}
+
+function applyApiSecurityHeaders(res: VercelRes): void {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+}
+
+function checkRateLimit(
+  req: VercelReq,
+  res: VercelRes,
+  options: { bucket: string; limit: number; windowMs: number },
+): { ok: true; remaining: number } | { ok: false; retryAfterSec: number } {
+  const now = Date.now();
+  const xff = getHeader(req, 'x-forwarded-for').split(',')[0]?.trim();
+  const ip = xff || getHeader(req, 'x-real-ip').trim() || req.socket?.remoteAddress || 'unknown';
+  const key = `${options.bucket}:${ip}`;
+  const cutoff = now - options.windowMs;
+  if (rateBuckets.size > 2000) {
+    for (const [k, times] of rateBuckets.entries()) {
+      const fresh = times.filter((t) => t > cutoff);
+      if (fresh.length === 0) rateBuckets.delete(k);
+      else rateBuckets.set(k, fresh);
+    }
+  }
+  const timestamps = (rateBuckets.get(key) || []).filter((t) => t > cutoff);
+  if (timestamps.length >= options.limit) {
+    const retryAfterSec = Math.max(1, Math.ceil(((timestamps[0] || now) + options.windowMs - now) / 1000));
+    res.setHeader('X-RateLimit-Limit', String(options.limit));
+    res.setHeader('X-RateLimit-Remaining', '0');
+    res.setHeader('Retry-After', String(retryAfterSec));
+    return { ok: false, retryAfterSec };
+  }
+  timestamps.push(now);
+  rateBuckets.set(key, timestamps);
+  const remaining = Math.max(0, options.limit - timestamps.length);
+  res.setHeader('X-RateLimit-Limit', String(options.limit));
+  res.setHeader('X-RateLimit-Remaining', String(remaining));
+  return { ok: true, remaining };
+}
+
+async function verifyApiAuth(
+  req: VercelReq,
+): Promise<{ ok: true; uid: string; email: string } | { ok: false; status: number; message: string }> {
+  const origin = getHeader(req, 'origin').trim();
+  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    try {
+      const u = new URL(origin);
+      const allowed =
+        u.hostname === 'localhost' ||
+        u.hostname === '127.0.0.1' ||
+        u.hostname.endsWith('.vercel.app') ||
+        /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(u.hostname);
+      if (!allowed) return { ok: false, status: 403, message: 'مصدر الطلب غير مصرح به.' };
+    } catch {
+      return { ok: false, status: 403, message: 'مصدر الطلب غير مصرح به.' };
+    }
+  }
+  const authHeader = getHeader(req, 'authorization').trim();
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    return { ok: false, status: 401, message: 'يجب تسجيل الدخول أولاً لاستخدام هذه الخدمة.' };
+  }
+  const now = Date.now();
+  const cached = verifiedTokenCache.get(token);
+  if (cached && cached.expMs > now + 10_000) {
+    return { ok: true, uid: cached.uid, email: cached.email };
+  }
+  let payload: Record<string, unknown> | null = null;
+  try {
+    const parts = token.split('.');
+    if (parts.length === 3) {
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      payload = JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as Record<string, unknown>;
+    }
+  } catch {
+    payload = null;
+  }
+  const expSec = Number(payload?.exp || 0);
+  const aud = String(payload?.aud || '');
+  const iss = String(payload?.iss || '');
+  const sub = String(payload?.sub || '');
+  if (!payload || aud !== EXPECTED_PROJECT_ID || iss !== EXPECTED_ISSUER || !sub || expSec * 1000 <= now) {
+    return { ok: false, status: 401, message: 'جلسة الدخول منتهية أو غير صالحة — يرجى تسجيل الدخول مجدداً.' };
+  }
+  const firebaseWebKey = (process.env.FIREBASE_WEB_API_KEY || '').trim();
+  if (firebaseWebKey) {
+    try {
+      const verifyResp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseWebKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken: token }),
+        },
+      );
+      if (!verifyResp.ok) {
+        return { ok: false, status: 401, message: 'تعذّر التحقق من صلاحية الجلسة — أعد تسجيل الدخول.' };
+      }
+      const data = (await verifyResp.json()) as {
+        users?: Array<{ localId?: string; email?: string; disabled?: boolean }>;
+      };
+      const user = data.users?.[0];
+      if (!user || user.disabled || user.localId !== sub) {
+        return { ok: false, status: 403, message: 'هذا الحساب غير نشط أو غير مصرح له.' };
+      }
+      if (verifiedTokenCache.size > 500) verifiedTokenCache.clear();
+      verifiedTokenCache.set(token, {
+        uid: user.localId,
+        email: String(user.email || ''),
+        expMs: Math.min(expSec * 1000, now + 5 * 60_000),
+      });
+      return { ok: true, uid: user.localId, email: String(user.email || '') };
+    } catch {
+      return { ok: false, status: 503, message: 'تعذّر التحقق من المصادقة حالياً، حاول مجدداً.' };
+    }
+  }
+  const email = String(payload.email || '');
+  if (verifiedTokenCache.size > 500) verifiedTokenCache.clear();
+  verifiedTokenCache.set(token, {
+    uid: sub,
+    email,
+    expMs: Math.min(expSec * 1000, now + 5 * 60_000),
+  });
+  return { ok: true, uid: sub, email };
 }
 
 const EXPENSE_CATEGORY_LIST = [

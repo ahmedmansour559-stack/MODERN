@@ -875,10 +875,10 @@ service cloud.firestore {
       }
     }
 
-    // Public catalog, permission-gated mutations
+    // Private ERP catalog — strictly authenticated Owner/Staff ONLY (public storefront removed)
     match /products/{productId} {
-      allow get: if isValidId(productId);
-      allow list: if true;
+      allow get: if isValidId(productId) && (isOwnerAdmin() || isActiveVerifiedStaff());
+      allow list: if isOwnerAdmin() || isActiveVerifiedStaff();
       allow create: if isValidId(productId)
         && isValidProduct(incoming())
         && (canManageProducts() || canManageSuppliers() || canManageInvoices() || canManageAccounting());
@@ -893,31 +893,17 @@ service cloud.firestore {
       allow delete: if isValidId(productId) && (isAdmin() || (canManageProducts() && canDeleteRecords()));
     }
 
-    // Customer product orders
+    // Legacy orders locked strictly to Owner/Admin only (public storefront removed)
     match /orders/{orderId} {
-      allow get: if isValidId(orderId) && isVerifiedUser()
-        && (existing().ownerId == request.auth.uid || canManageOrders() || canReadReports());
-      allow list: if isVerifiedUser()
-        && (existing().ownerId == request.auth.uid || canManageOrders() || canReadReports());
-      allow create: if isValidId(orderId)
-        && isVerifiedUser()
-        && isValidOrder(incoming())
-        && (
-          isOwnerAdmin() || canManageOrders() || (
-            incoming().ownerId == request.auth.uid
-            && incoming().status == 'new'
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
-          )
-        );
+      allow get: if isValidId(orderId) && (isOwnerAdmin() || canManageOrders());
+      allow list: if isOwnerAdmin() || canManageOrders();
+      allow create: if isValidId(orderId) && isOwnerAdmin() && isValidOrder(incoming());
       allow update: if isValidId(orderId)
-        && isVerifiedUser()
+        && isOwnerAdmin()
         && isValidOrder(incoming())
         && incoming().ownerId == existing().ownerId
         && incoming().orderCode == existing().orderCode
-        && incoming().createdAt == existing().createdAt
-        && (
-          (canManageOrders() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])) ||
+        && incoming().createdAt == existing().createdAt;
           (
             existing().ownerId == request.auth.uid
             && existing().status == 'new'
@@ -1163,13 +1149,15 @@ service cloud.firestore {
       allow delete: if isValidId(transferId) && (isAdmin() || (canManageAccounting() && canDeleteRecords()));
     }
 
-    // Customer Feedback & Complaints (create open to customers with strict ownerId binding, read/manage Owner/Admin only)
+    // Customer Feedback (strictly authenticated users only, Owner/Admin reads & manages)
     match /feedback/{feedbackId} {
       allow get: if isValidId(feedbackId) && (isOwnerAdmin() || canManageUsers());
       allow list: if isOwnerAdmin() || canManageUsers();
       allow create: if isValidId(feedbackId)
+        && isSignedIn()
+        && isVerifiedUser()
         && isValidFeedback(incoming())
-        && (!('ownerId' in incoming()) || (isSignedIn() && incoming().ownerId == request.auth.uid))
+        && incoming().ownerId == request.auth.uid
         && incoming().status == 'new'
         && incoming().createdAt == request.time;
       allow update: if isValidId(feedbackId)
@@ -1193,10 +1181,10 @@ service cloud.firestore {
       allow delete: if isValidId(logId) && isOwnerAdmin();
     }
 
-    // Custom Store Categories (public read for Store tabs; staff with manageProducts can create/update/delete)
+    // Private Product Categories (strictly authenticated Owner/Staff only)
     match /store_categories/{catId} {
-      allow get: if isValidId(catId);
-      allow list: if true;
+      allow get: if isValidId(catId) && (isOwnerAdmin() || isActiveVerifiedStaff());
+      allow list: if isOwnerAdmin() || isActiveVerifiedStaff();
       allow create: if isValidId(catId)
         && canManageProducts()
         && isValidStoreCategory(incoming())

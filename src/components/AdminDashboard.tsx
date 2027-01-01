@@ -1012,13 +1012,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       icon: <Wrench className="h-3.5 w-3.5 shrink-0" />,
     },
     {
-      id: 'orders',
-      label: t('متابعة المتجر', 'Store Orders'),
-      badge: activeOrdersCount,
-      allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_orders', permissions.manageOrders),
-      icon: <ShoppingBag className="h-3.5 w-3.5 shrink-0" />,
-    },
-    {
       id: 'daily_report',
       label: t('تقرير اليومية', 'Daily Report'),
       allowed: hasMenuPerm(
@@ -3061,53 +3054,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </button>
             </div>
 
-            {/* Compact Maintenance & Store Order Shortcuts placed neatly at top of Sidebar to save a full screen row */}
-            {(allowedTabIds.includes('tickets') || allowedTabIds.includes('orders')) && (
+            {/* Compact Maintenance Shortcut placed neatly at top of Sidebar */}
+            {allowedTabIds.includes('tickets') && (
               <div className="p-1.5 border-b border-slate-100 space-y-1 bg-slate-50/40">
-                {allowedTabIds.includes('tickets') && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSplitOpsMode('split');
-                      handleSelectTab('tickets');
-                    }}
-                    className={`w-full flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-[11px] font-extrabold transition-colors ${
-                      activeTab === 'tickets'
-                        ? 'bg-gradient-to-l from-amber-600 to-orange-500 text-white shadow-xs'
-                        : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-1 truncate">
-                      <Wrench className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{t('متابعة الصيانة', 'Maintenance')}</span>
-                    </span>
-                    <span className={`rounded px-1 text-[10px] font-black tabular-nums ${activeTab === 'tickets' ? 'bg-white/25 text-white' : 'bg-amber-600 text-white'}`}>
-                      {activeTicketsCount}
-                    </span>
-                  </button>
-                )}
-                {allowedTabIds.includes('orders') && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSplitOpsMode('split');
-                      handleSelectTab('orders');
-                    }}
-                    className={`w-full flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-[11px] font-extrabold transition-colors ${
-                      activeTab === 'orders'
-                        ? 'bg-gradient-to-l from-emerald-600 to-teal-600 text-white shadow-xs'
-                        : 'bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-1 truncate">
-                      <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{t('متابعة المتجر', 'Store')}</span>
-                    </span>
-                    <span className={`rounded px-1 text-[10px] font-black tabular-nums ${activeTab === 'orders' ? 'bg-white/25 text-white' : 'bg-emerald-600 text-white'}`}>
-                      {activeOrdersCount}
-                    </span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSplitOpsMode('tickets');
+                    handleSelectTab('tickets');
+                  }}
+                  className={`w-full flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-[11px] font-extrabold transition-colors ${
+                    activeTab === 'tickets'
+                      ? 'bg-gradient-to-l from-amber-600 to-orange-500 text-white shadow-xs'
+                      : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1 truncate">
+                    <Wrench className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{t('متابعة الصيانة', 'Maintenance')}</span>
+                  </span>
+                  <span className={`rounded px-1 text-[10px] font-black tabular-nums ${activeTab === 'tickets' ? 'bg-white/25 text-white' : 'bg-amber-600 text-white'}`}>
+                    {activeTicketsCount}
+                  </span>
+                </button>
               </div>
             )}
 
@@ -3970,20 +3939,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* UNIFIED 50/50 SPLIT WORKSPACE: Maintenance (Right - Warm Amber/Orange) & Store Orders (Left - Cool Emerald/Teal) */}
-      {(activeTab === 'tickets' || activeTab === 'orders') &&
-        (allowedTabIds.includes('tickets') || allowedTabIds.includes('orders')) && (() => {
+      {/* MAINTENANCE WORKSPACE (Store removed) */}
+      {activeTab === 'tickets' && allowedTabIds.includes('tickets') && (() => {
         const canSeeTickets = allowedTabIds.includes('tickets');
-        const canSeeOrders = allowedTabIds.includes('orders');
-        const canSplitBoth = canSeeTickets && canSeeOrders;
-        const showTicketsPane =
-          canSeeTickets && (!canSplitBoth || splitOpsMode === 'split' || splitOpsMode === 'tickets');
-        const showOrdersPane =
-          canSeeOrders && (!canSplitBoth || splitOpsMode === 'split' || splitOpsMode === 'orders');
-        const isTwoColumn = showTicketsPane && showOrdersPane;
+        const canSeeOrders = false;
+        const canSplitBoth = false;
+        const showTicketsPane = canSeeTickets;
+        const showOrdersPane = false;
+        const isTwoColumn = false;
         const expandedTicket = expandedId ? tickets.find((tk) => tk.id === expandedId) || null : null;
-        const expandedOrder =
-          expandedId && !expandedTicket ? orders.find((ord) => ord.id === expandedId) || null : null;
+        const expandedOrder = null as OrderRecord | null;
 
         return (
           <div className="space-y-3">
@@ -6182,7 +6147,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  تأكيد حذف الأصناف والفواتير والعملاء والصيانة وطلبات المتجر
+                  تأكيد حذف الأصناف والفواتير والعملاء والصيانة
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
                   سيتم حذف جميع السجلات التالية نهائياً من قاعدة البيانات:
@@ -6206,10 +6171,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="flex justify-between">
                 <span>كروت الصيانة</span>
                 <span className="font-mono tabular-nums">{tickets.length} سجل</span>
-              </div>
-              <div className="flex justify-between">
-                <span>طلبات المتجر</span>
-                <span className="font-mono tabular-nums">{orders.length} سجل</span>
               </div>
             </div>
 

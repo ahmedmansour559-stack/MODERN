@@ -72,15 +72,8 @@ import { sanitizeFormPayload, sanitizePlainText } from './lib/sanitize';
 import { VoiceCommandButton, type VoiceGlobalResult } from './components/VoiceCommandButton';
 import { LoginHomeScreen } from './components/LoginHomeScreen';
 import { AuthModal, OWNER_PINNED_DEVICE_KEY, type AuthPortalPurpose } from './components/AuthModal';
-import { CartDrawer, type CheckoutPaymentMethod } from './components/CartDrawer';
-import { FeedbackSection } from './components/FeedbackSection';
-import { MaintenanceView } from './components/MaintenanceView';
-import { MediaImage } from './components/MediaImage';
-import { ProductCard } from './components/ProductCard';
-import { ProductDetailSheet } from './components/ProductDetailSheet';
-import { OfflineIndicator, AppDownloadButtons } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { type SignaturePayload } from './components/SignaturePadBox';
-import { TrackingView } from './components/TrackingView';
 import {
   getCategoryLabel,
   IMAGES,
@@ -265,11 +258,13 @@ function clearPersistedSessionState() {
 }
 
 function isOwnerDevicePinned(): boolean {
+  // Disabled permanent unauthenticated auto-pinning for stronger login security
   try {
-    return localStorage.getItem(OWNER_PINNED_DEVICE_KEY) === '1';
+    localStorage.removeItem(OWNER_PINNED_DEVICE_KEY);
   } catch {
-    return false;
+    // ignore
   }
+  return false;
 }
 
 export default function App() {
@@ -2280,7 +2275,7 @@ export default function App() {
     deliveryArea?: string;
     deliverySlot?: string;
     deliveryFee?: number;
-    paymentMethod?: CheckoutPaymentMethod;
+    paymentMethod?: string;
     paymentReference?: string;
     address: string;
     notes: string;
@@ -4566,6 +4561,29 @@ export default function App() {
     },
   };
 
+
+  // Automatic Inactivity Lock (30 minutes idle -> sign out & return to hardened login screen)
+  useEffect(() => {
+    const activeAdmin = Boolean((localOfflineSession || user) && canAccessAdmin && dashboardUnlocked);
+    if (!activeAdmin) return;
+    const IDLE_LOCK_MS = 30 * 60 * 1000;
+    let idleTimer: number | null = null;
+    const resetIdleTimer = () => {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => {
+        showToast('تم قفل الجلسة تلقائياً بعد 30 دقيقة من عدم النشاط لحماية البيانات.', 'warning');
+        void handleSignOut();
+      }, IDLE_LOCK_MS);
+    };
+    const events: Array<keyof WindowEventMap> = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, resetIdleTimer, { passive: true }));
+    resetIdleTimer();
+    return () => {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      events.forEach((ev) => window.removeEventListener(ev, resetIdleTimer));
+    };
+  }, [localOfflineSession, user, canAccessAdmin, dashboardUnlocked]);
+
   const [remoteSignPayload, setRemoteSignPayload] = useState<RemoteSignPayload | null>(() =>
     parseRemoteSignFromLocation(),
   );
@@ -4597,8 +4615,9 @@ export default function App() {
   const isLocalMode = isLocalLanOrigin();
   const isAuthenticatedAdmin = Boolean(effectiveUser && canAccessAdmin && dashboardUnlocked);
 
-  // Storefront temporarily detached: show clean Login-Only Home Screen until Owner or Staff signs in
-  if (STOREFRONT_DETACHED && !isAuthenticatedAdmin) {
+
+  // Dedicated ERP Login Screen until Owner or Authorized Staff signs in (Online Store completely removed)
+  if (!isAuthenticatedAdmin) {
     return (
       <>
         <LoginHomeScreen
@@ -4713,29 +4732,6 @@ export default function App() {
             )}
           </div>
 
-          {!STOREFRONT_DETACHED && (
-            <nav
-              className={`hidden lg:flex items-center font-medium text-slate-600 ${
-                view === 'admin' ? 'gap-4 text-xs' : 'gap-6 text-sm'
-              }`}
-            >
-              {navItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => navigate(item.id)}
-                  className={`whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
-                    view === item.id
-                      ? 'border-sky-600 text-slate-900 font-semibold'
-                      : 'border-transparent hover:text-sky-700'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </nav>
-          )}
-
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Prominent AR / EN Language Toggle */}
             <button
@@ -4750,39 +4746,14 @@ export default function App() {
               <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
             </button>
 
-            {/* Separate Customer Login / Account Button */}
-            {!user ? (
-              <button
-                type="button"
-                onClick={openSignIn}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 hover:border-emerald-300 transition-colors whitespace-nowrap shrink-0 ${
-                  view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'
-                }`}
-              >
-                <LogIn className="h-3.5 w-3.5 text-emerald-600" />
-                <span>{t('دخول العملاء', 'Customers')}</span>
-              </button>
-            ) : !canAccessAdmin ? (
-              <button
-                type="button"
-                onClick={() => navigate('tracking')}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0 ${
-                  view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'
-                }`}
-              >
-                <UserIcon className="h-3.5 w-3.5 text-emerald-600" />
-                <span>{t('حسابي', 'Account')}</span>
-              </button>
-            ) : null}
-
             {/* Dedicated Authorized Staff Login Button — hidden while already inside Admin to prevent accidental logout */}
             {!(view === 'admin' && user && canAccessAdmin) && (
               <button
                 type="button"
                 onClick={openStaffLogin}
                 title={t(
-                  'دخول المصرح لهم فقط (الموظفون المسجّلون مثل hedia و turky)',
-                  'Authorized Staff Sign In Only (hedia & turky)',
+                  'دخول المصرح لهم فقط',
+                  'Authorized Staff Sign In Only',
                 )}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/90 px-2.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 hover:border-indigo-300 transition-colors whitespace-nowrap shrink-0 ${
                   view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'
@@ -4791,64 +4762,6 @@ export default function App() {
                 <KeyRound className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
                 <span className="hidden sm:inline">{t('دخول المصرح لهم', 'Staff Login')}</span>
                 <span className="sm:hidden">{t('المصرح لهم', 'Staff')}</span>
-              </button>
-            )}
-
-            {/* Dashboard / Storefront button hidden while storefront is detached inside Admin */}
-            {!STOREFRONT_DETACHED && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (effectiveUser && canAccessAdmin && (!isLocalLanOrigin() || isLocalSessionUnlocked())) {
-                    navigate(view === 'admin' ? 'home' : 'admin');
-                  } else {
-                    openOwnerDashboardLogin();
-                  }
-                }}
-                title={
-                  user && canAccessAdmin
-                    ? view === 'admin'
-                      ? t('زيارة واجهة المتجر', 'Open Storefront')
-                      : t('فتح لوحة التحكم', 'Open Dashboard')
-                    : t('دخول المالك إلى لوحة التحكم', 'Owner Dashboard Login')
-                }
-                className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                  user && canAccessAdmin
-                    ? view === 'admin'
-                      ? 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                      : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
-                    : 'border-amber-300 bg-amber-50/90 text-amber-900 hover:bg-amber-100'
-                } ${view === 'admin' ? 'h-8' : 'h-10 sm:px-3 rounded-xl'}`}
-              >
-                {user && canAccessAdmin && view === 'admin' ? (
-                  <>
-                    <Store className="h-3.5 w-3.5 shrink-0 text-slate-600" />
-                    <span className="text-[11px]">{t('المتجر', 'Store')}</span>
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheck
-                      className={`h-4 w-4 shrink-0 ${
-                        user && canAccessAdmin ? 'text-sky-600' : 'text-amber-600'
-                      }`}
-                    />
-                    <span className="hidden sm:inline">{t('لوحة التحكم', 'Dashboard')}</span>
-                  </>
-                )}
-              </button>
-            )}
-
-            {view !== 'admin' && (
-              <button
-                type="button"
-                onClick={() => setCartOpen(true)}
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-sky-600 to-cyan-600 px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white hover:from-sky-700 hover:to-cyan-700 shadow-xs shadow-sky-600/20 transition-all whitespace-nowrap shrink-0"
-              >
-                <ShoppingBag className="h-4 w-4" />
-                <span>{t('السلة', 'Cart')}</span>
-                {cartCount > 0 && (
-                  <span className="font-mono tabular-nums">({cartCount})</span>
-                )}
               </button>
             )}
           </div>
@@ -4892,577 +4805,7 @@ export default function App() {
         </div>
       )}
 
-      <main className={view === 'admin' ? 'flex-1 pb-2 lg:pb-1' : 'flex-1 pb-24 lg:pb-12'}>
-        {view === 'home' && (
-          <div className="animate-fade-up">
-            {/* Section 1: Vibrant Light-Tech Hero */}
-            <section className="relative overflow-hidden bg-gradient-to-bl from-[#e6f4ff] via-[#f6fbff] to-[#eef2ff] bg-tech-grid border-b border-sky-100/80">
-              <div className="mx-auto w-full max-w-[1280px] lg:max-w-[80%] px-4 sm:px-6 xl:px-10 pt-7 sm:pt-12 pb-10 sm:pb-14">
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-                  <div className="lg:col-span-6 flex flex-col justify-center">
-                    <p className="text-xs font-semibold text-sky-700">
-                      {t(
-                        `صلالة، سلطنة عُمان · السجل التجاري ${SHOP_INFO.crNumber}`,
-                        `Salalah, Oman · C.R ${SHOP_INFO.crNumber}`,
-                      )}
-                    </p>
-                    <h1 className="mt-3 text-3xl sm:text-4xl lg:text-[44px] font-bold tracking-tight text-slate-900 leading-[1.2] text-balance">
-                      {t('تقنية حديثة وصيانة ', 'Modern Tech & ')}
-                      <span className="bg-gradient-to-l from-sky-600 to-cyan-500 bg-clip-text text-transparent">
-                        {t('سريعة وموثوقة', 'Fast Reliable Repair')}
-                      </span>{' '}
-                      {t('في صلالة', 'in Salalah')}
-                    </h1>
-                    <p className="mt-4 text-[15px] sm:text-base leading-relaxed text-slate-600 max-w-xl">
-                      {t(
-                        'اكتشف أحدث اللابتوبات والتجميعات والطابعات والقطع الأصلية، أو احجز صيانة فورية داخل المركز أو في موقعك مع متابعة حية للفنيين.',
-                        'Explore laptops, desktops, printers & genuine parts, or book instant in-shop and on-site repair with live tracking.',
-                      )}
-                    </p>
-
-                    <div className="mt-7 flex flex-wrap items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => navigate('store')}
-                        className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-gradient-to-l from-sky-600 to-cyan-600 px-6 text-sm font-semibold text-white hover:from-sky-700 hover:to-cyan-700 shadow-md shadow-sky-600/20 transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
-                      >
-                        {t('تصفّح المتجر', 'Browse Store')}
-                        <ArrowLeft className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigate('maintenance')}
-                        className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-white border border-sky-200/90 px-6 text-sm font-semibold text-slate-800 hover:border-sky-400 hover:text-sky-700 shadow-xs transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
-                      >
-                        <Wrench className="h-4 w-4 text-sky-600" />
-                        {t('احجز صيانة', 'Book Repair')}
-                      </button>
-                    </div>
-
-                    <div className="mt-8 pt-6 border-t border-sky-200/60 flex flex-wrap items-center gap-4 text-xs text-slate-700">
-                      <a
-                        href={SHOP_INFO.phoneHref}
-                        className="inline-flex items-center gap-1.5 font-bold text-slate-900 hover:text-sky-700 tabular-nums whitespace-nowrap"
-                      >
-                        <Phone className="h-3.5 w-3.5 text-sky-600" />
-                        <span dir="ltr">{SHOP_INFO.phonesLine}</span>
-                      </a>
-                      <span aria-hidden="true" className="text-sky-300">
-                        ·
-                      </span>
-                      <a
-                        href={buildWhatsAppUrl('السلام عليكم مركز التقنية الحديثة - صلالة')}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 hover:underline whitespace-nowrap"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                        {t('واتساب مباشر', 'Direct WhatsApp')}
-                      </a>
-                    </div>
-                  </div>
-
-                  <div className="lg:col-span-6 overflow-hidden rounded-3xl border border-white bg-white shadow-xl shadow-sky-900/10 min-h-[250px]">
-                    <MediaImage
-                      src={IMAGES.heroStudio}
-                      alt="صالة عرض ومعمل مركز التقنية الحديثة في صلالة"
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
-                </div>
-
-                {/* Lively Category Quick-Jump Row */}
-                <div className="mt-8 grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-                  {categoryShortcuts.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveCategory(item.id);
-                        navigate('store');
-                      }}
-                      className="group flex items-center gap-3 rounded-2xl bg-white/90 border border-white p-4 text-start shadow-sm shadow-sky-900/5 transition-all hover:-translate-y-0.5 hover:border-sky-200 hover:bg-white"
-                    >
-                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky-50 group-hover:bg-sky-100 transition-colors">
-                        {item.icon}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-900">{item.label}</p>
-                        <p className="text-xs text-slate-500">{t('تصفّح القسم', 'Explore')}</p>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-
-                {/* Download Buttons for iPhone, Android, Tablet & Windows PC */}
-                <div className="mt-8">
-                  <AppDownloadButtons layout="strip" />
-                </div>
-              </div>
-            </section>
-
-            {/* Section 2: Featured Products */}
-            <section className="mx-auto w-full max-w-[1280px] lg:max-w-[80%] px-4 sm:px-6 xl:px-10 py-10 sm:py-14">
-              <div className="flex items-end justify-between gap-4 mb-6">
-                <div>
-                  <h2 className="text-xl sm:text-2xl font-bold text-slate-900">
-                    {t('أبرز الأجهزة والقطع المتوفرة', 'Featured Devices & Parts')}
-                  </h2>
-                  <p className="mt-1 text-sm text-slate-600">
-                    {t(
-                      'أسعار واضحة بالريال العُماني مع ضمان المركز وفحص قبل التسليم.',
-                      'Transparent OMR pricing with center warranty & pre-delivery check.',
-                    )}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigate('store')}
-                  className="inline-flex items-center gap-1 text-sm font-semibold text-sky-700 hover:text-sky-800 whitespace-nowrap shrink-0 min-h-[40px]"
-                >
-                  {t('عرض الكل', 'View All')}
-                  <ArrowLeft className="h-4 w-4" />
-                </button>
-              </div>
-
-              {!catalogLoaded && remoteProducts.length === 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {[1, 2, 3].map((n) => (
-                    <div
-                      key={n}
-                      className="h-80 rounded-2xl bg-white border border-slate-200 animate-pulse"
-                    />
-                  ))}
-                </div>
-              ) : featuredProducts.length === 0 ? (
-                <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center text-sm text-slate-500">
-                  {t(
-                    'لا توجد أصناف مضافة في المتجر حالياً.',
-                    'No products are currently listed in the store.',
-                  )}
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {featuredProducts.map((product) => (
-                    <ProductCard
-                      key={product.id}
-                      product={product}
-                      customCategories={storeCategories}
-                      onSelect={setSelectedProduct}
-                      onAddToCart={handleAddToCart}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {/* Section 3: Maintenance Showcase */}
-            <section className="mx-auto w-full max-w-[1280px] lg:max-w-[80%] px-4 sm:px-6 xl:px-10 py-6 sm:py-10">
-              <div className="rounded-3xl bg-gradient-to-l from-white via-sky-50/40 to-indigo-50/40 border border-sky-100 overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch shadow-sm">
-                <div className="lg:col-span-5 aspect-[4/3] lg:aspect-auto bg-slate-100">
-                  <MediaImage
-                    src={IMAGES.repairLab}
-                    alt="خدمة صيانة اللابتوبات وأجهزة الكمبيوتر في صلالة"
-                    className="h-full w-full object-cover"
-                  />
-                </div>
-                <div className="lg:col-span-7 p-6 sm:p-10 flex flex-col justify-center">
-                  <p className="text-xs font-semibold text-sky-700">
-                    {t('الصيانة ومتابعة الفنيين', 'Repair & Live Technician Tracking')}
-                  </p>
-                  <h2 className="mt-2 text-2xl font-bold text-slate-900">
-                    {t(
-                      'نصل إليك في صلالة أو نستقبلك في المركز',
-                      'On-Site Across Salalah or In-Shop Lab',
-                    )}
-                  </h2>
-                  <p className="mt-3 text-sm leading-relaxed text-slate-600">
-                    {t(
-                      'نظام متكامل لمتابعة حالة جهازك والفني المسؤول عنه من لحظة الاستلام وحتى التسليم، مع عروض أسعار واضحة وتوقيع إلكتروني ومحادثة مباشرة.',
-                      'Track your repair status from intake to delivery with clear quotes, e-signature approval, and direct chat.',
-                    )}
-                  </p>
-
-                  <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4 pt-5 border-t border-sky-100">
-                    <div className="flex items-start gap-3">
-                      <Building2 className="h-5 w-5 text-sky-600 mt-0.5 shrink-0" />
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900">
-                          {t('داخل المحل', 'In-Shop Center')}
-                        </p>
-                        <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                          {t(SHOP_INFO.addressAr, SHOP_INFO.addressEn)}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-3">
-                      <MapPin className="h-5 w-5 text-indigo-600 mt-0.5 shrink-0" />
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900">
-                          {t('في موقع العميل', 'On-Site Visit')}
-                        </p>
-                        <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                          {t(
-                            'دعم ميداني للمنازل والشركات في السعادة وعوقد والدهاريز وجميع أحياء صلالة.',
-                            'Field support for homes & businesses across Al Saada, Awqad, Dahariz & Salalah.',
-                          )}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-7 flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => navigate('maintenance')}
-                      className="inline-flex h-11 items-center justify-center rounded-xl bg-gradient-to-l from-sky-600 to-cyan-600 px-5 text-sm font-semibold text-white hover:from-sky-700 hover:to-cyan-700 shadow-sm shadow-sky-600/20 transition-all"
-                    >
-                      {t('اطلب صيانة الآن', 'Book Repair Now')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigate('tracking')}
-                      className="inline-flex h-11 items-center justify-center rounded-xl bg-white border border-slate-200 px-5 text-sm font-medium text-slate-700 hover:border-sky-300 hover:text-sky-700 transition-colors"
-                    >
-                      {t('تتبّع تذكرة حالية', 'Track Existing Ticket')}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* Section 4: Customer Feedback, Complaints & Social Follow (Facebook / Instagram) */}
-            <section className="mx-auto w-full max-w-[1280px] lg:max-w-[80%] px-4 sm:px-6 xl:px-10 py-6 sm:py-10">
-              <FeedbackSection
-                defaultName={user?.displayName || ''}
-                defaultPhone={currentUserProfile?.phone || ''}
-                onSubmitFeedback={handleSubmitFeedback}
-              />
-            </section>
-          </div>
-        )}
-
-        {view === 'store' && (
-          <section className="animate-fade-up mx-auto w-full max-w-[1280px] lg:max-w-[80%] px-4 sm:px-6 xl:px-10 py-6 sm:py-10 space-y-6">
-            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-              <div>
-                <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
-                  {t('متجر البضائع والأجهزة', 'Devices & Parts Store')}
-                </h1>
-                <p className="mt-1 text-sm text-slate-600">
-                  {t(
-                    'استعرض كافة الأجهزة والقطع المتوفرة لدى مركز التقنية الحديثة - صلالة.',
-                    'Browse all laptops, desktops, printers & genuine parts at Modern Technology Center.',
-                  )}
-                </p>
-              </div>
-              <div className="relative w-full md:w-80">
-                <Search className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={t('ابحث باسم الجهاز أو المواصفات...', 'Search devices or specs...')}
-                  className="w-full rounded-xl border border-slate-200 bg-white pr-10 pl-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 min-h-[44px]"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                <button
-                  type="button"
-                  onClick={() => setActiveCategory('all')}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
-                    activeCategory === 'all'
-                      ? 'bg-gradient-to-l from-sky-600 to-cyan-600 text-white shadow-xs'
-                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <span>{CATEGORY_LABELS.all}</span>
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                      activeCategory === 'all'
-                        ? 'bg-white/20 text-white'
-                        : 'bg-slate-100 text-slate-600'
-                    }`}
-                  >
-                    {categoryCounts.all || 0}
-                  </span>
-                </button>
-
-                {BUILT_IN_CATEGORY_KEYS.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setActiveCategory(cat)}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
-                      activeCategory === cat
-                        ? 'bg-gradient-to-l from-sky-600 to-cyan-600 text-white shadow-xs'
-                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <span>{CATEGORY_LABELS[cat]}</span>
-                    <span
-                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                        activeCategory === cat
-                          ? 'bg-white/20 text-white'
-                          : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
-                      {categoryCounts[cat] || 0}
-                    </span>
-                  </button>
-                ))}
-
-                {storeCategories.map((customCat) => {
-                  const isActive = activeCategory === customCat.slug;
-                  const canManageCats = isOwner || permissions.manageProducts;
-                  return (
-                    <div
-                      key={customCat.id}
-                      className={`inline-flex items-center rounded-xl transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
-                        isActive
-                          ? 'bg-gradient-to-l from-sky-600 to-cyan-600 text-white shadow-xs'
-                          : 'bg-white border border-sky-200 text-slate-800 hover:bg-sky-50/60'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setActiveCategory(customCat.slug)}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium min-h-[40px]"
-                      >
-                        <Tag className={`h-3.5 w-3.5 ${isActive ? 'text-white' : 'text-sky-600'}`} />
-                        <span>{customCat.label}</span>
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                            isActive
-                              ? 'bg-white/20 text-white'
-                              : 'bg-sky-50 text-sky-700'
-                          }`}
-                        >
-                          {categoryCounts[customCat.slug] || 0}
-                        </span>
-                      </button>
-                      {canManageCats && (
-                        confirmDeleteCatId === customCat.id ? (
-                          <div className="flex items-center gap-1 pl-2 pr-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmDeleteCatId(null);
-                                handleDeleteStoreCategory(customCat.id);
-                              }}
-                              className="rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-700"
-                            >
-                              حذف
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteCatId(null)}
-                              className={`rounded-md px-1 py-0.5 text-[10px] ${
-                                isActive ? 'text-white/90 hover:bg-white/15' : 'text-slate-500 hover:bg-slate-100'
-                              }`}
-                            >
-                              إلغاء
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            title={`حذف تصنيف ${customCat.label}`}
-                            onClick={() => setConfirmDeleteCatId(customCat.id)}
-                            className={`pl-2 pr-1.5 py-2 rounded-l-xl transition-colors ${
-                              isActive
-                                ? 'text-white/80 hover:text-white'
-                                : 'text-slate-400 hover:text-rose-600'
-                            }`}
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        )
-                      )}
-                    </div>
-                  );
-                })}
-
-                {(isOwner || permissions.manageProducts) && (
-                  <button
-                    type="button"
-                    onClick={() => setAddCatOpen((prev) => !prev)}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[40px] border ${
-                      addCatOpen
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
-                    }`}
-                  >
-                    <FolderPlus className="h-4 w-4" />
-                    <span>{t('إضافة تصنيف', 'Add Category')}</span>
-                  </button>
-                )}
-              </div>
-
-              {(isOwner || permissions.manageProducts) && addCatOpen && (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!newCatLabel.trim()) return;
-                    setSavingCat(true);
-                    const createdSlug = await handleAddStoreCategory(newCatLabel, newCatImage);
-                    setSavingCat(false);
-                    if (createdSlug) {
-                      setNewCatLabel('');
-                      setAddCatOpen(false);
-                      setActiveCategory(createdSlug);
-                    }
-                  }}
-                  className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-sky-200 bg-white p-3.5 shadow-xs"
-                >
-                  <div className="flex-1 min-w-[200px]">
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      maxLength={60}
-                      value={newCatLabel}
-                      onChange={(e) => setNewCatLabel(e.target.value)}
-                      placeholder="اسم التصنيف الجديد (مثال: نقاط بيع POS، أجهزة صوتية، مستعمل بحالة ممتازة...)"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs sm:text-sm text-slate-900 focus:border-sky-500 min-h-[40px]"
-                    />
-                  </div>
-                  <select
-                    value={newCatImage}
-                    onChange={(e) => setNewCatImage(e.target.value)}
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 min-h-[40px]"
-                    aria-label="الصورة الافتراضية للتصنيف"
-                  >
-                    {MODEL_IMAGE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        صورة: {opt.labelAr}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={savingCat}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-60 min-h-[40px]"
-                  >
-                    <Plus className="h-4 w-4" />
-                    {savingCat ? 'جاري الحفظ...' : 'حفظ التصنيف'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAddCatOpen(false);
-                      setNewCatLabel('');
-                    }}
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 min-h-[40px]"
-                  >
-                    إلغاء
-                  </button>
-                </form>
-              )}
-            </div>
-
-            {filteredProducts.length === 0 ? (
-              <div className="rounded-2xl bg-white border border-slate-200 p-12 text-center">
-                <p className="text-sm font-medium text-slate-700">
-                  {t('لا توجد أصناف متوفرة حالياً في هذا القسم', 'No available products in this section')}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setActiveCategory('all');
-                  }}
-                  className="mt-3 text-sm font-medium text-sky-700 hover:underline"
-                >
-                  {t('عرض جميع المنتجات المتوفرة', 'Show all available products')}
-                </button>
-              </div>
-            ) : activeCategory === 'all' && !searchQuery.trim() ? (
-              <div className="space-y-8">
-                {groupedStoreSections.map((sec) => (
-                  <div key={sec.category} className="space-y-3.5">
-                    <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                      <h2 className="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
-                        {categoryIconMap[sec.category] || <Tag className="h-4 w-4 text-sky-600" />}
-                        <span>{sec.label}</span>
-                        <span className="rounded-lg bg-sky-50 border border-sky-200 px-2 py-0.5 text-xs font-bold text-sky-700 tabular-nums">
-                          {sec.items.length}
-                        </span>
-                      </h2>
-                      <button
-                        type="button"
-                        onClick={() => setActiveCategory(sec.category)}
-                        className="text-xs font-semibold text-sky-700 hover:underline"
-                      >
-                        {t('عرض هذا القسم فقط', 'View section')}
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                      {sec.items.map((product) => (
-                        <ProductCard
-                          key={product.id}
-                          product={product}
-                          customCategories={storeCategories}
-                          onSelect={setSelectedProduct}
-                          onAddToCart={handleAddToCart}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                {filteredProducts.map((product) => (
-                  <ProductCard
-                    key={product.id}
-                    product={product}
-                    customCategories={storeCategories}
-                    onSelect={setSelectedProduct}
-                    onAddToCart={handleAddToCart}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        {view === 'maintenance' && (
-          <div className="animate-fade-up">
-            <MaintenanceView
-              user={user}
-              defaultPhone={currentUserProfile?.phone || extractPhoneFromCustomerEmail(user?.email)}
-              submitting={submitting}
-              customersLedger={canAccessAdmin ? customersLedger : []}
-              onSignIn={openSignIn}
-              onCreateTicket={handleCreateTicket}
-              onGoToTracking={() => navigate('tracking')}
-            />
-          </div>
-        )}
-
-        {view === 'tracking' && (
-          <div className="animate-fade-up">
-            <TrackingView
-              user={user}
-              authReady={authReady}
-              orders={orders}
-              tickets={tickets}
-              canManageMaintenance={permissions.manageMaintenance || isOwner}
-              onSignIn={openSignIn}
-              onApproveQuote={handleApproveQuote}
-              onCancelTicket={handleCancelTicket}
-              onCancelOrder={handleCancelOrder}
-              onGoToStore={() => navigate('store')}
-              onGoToMaintenance={() => navigate('maintenance')}
-              onToast={showToast}
-            />
-          </div>
-        )}
-
+      <main className="flex-1 pb-2 lg:pb-1">
         {view === 'admin' && !authReady && (
           <div className="flex min-h-[55vh] flex-col items-center justify-center gap-3 text-slate-500">
             <Loader2 className="h-7 w-7 animate-spin text-sky-600" />
@@ -5596,190 +4939,6 @@ export default function App() {
           </div>
         )}
       </main>
-
-      {/* Bilingual Official Footer — Customer-facing screens ONLY */}
-      {view !== 'admin' && (
-      <footer className="no-print border-t border-slate-200/80 bg-white pb-20 lg:pb-0">
-        <div className="mx-auto w-full max-w-[1280px] lg:max-w-[80%] px-4 sm:px-6 xl:px-10 py-8 grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
-          <div className="space-y-1.5">
-            <p className="font-bold text-slate-900">{SHOP_INFO.fullTitle}</p>
-            <p className="text-xs font-semibold text-sky-800">{SHOP_INFO.nameEn}</p>
-            <p className="text-xs text-slate-600">
-              السجل التجاري: <strong className="font-mono">{SHOP_INFO.crNumber}</strong> · C.R: {SHOP_INFO.crNumber}
-            </p>
-            <p className="text-xs text-slate-500">
-              {SHOP_INFO.addressAr}
-              <br />
-              {SHOP_INFO.addressEn}
-            </p>
-            <p className="text-xs leading-relaxed text-slate-500 pt-1">
-              {SHOP_INFO.hours} · {SHOP_INFO.fridayHours}
-            </p>
-          </div>
-
-          <div className="space-y-2.5 text-xs text-slate-600">
-            <p className="font-semibold text-slate-900">
-              {t('التواصل السريع وتحميل التطبيق', 'Contact & App Download')}
-            </p>
-            <a href={SHOP_INFO.phoneHref} className="flex items-center gap-2 hover:text-sky-700">
-              <Phone className="h-3.5 w-3.5 text-sky-600" />
-              <span dir="ltr" className="tabular-nums font-semibold">
-                {SHOP_INFO.phonesLine}
-              </span>
-            </a>
-            <a
-              href={`mailto:${SHOP_INFO.email}`}
-              className="flex items-center gap-2 hover:text-sky-700"
-            >
-              <Mail className="h-3.5 w-3.5 text-sky-600" />
-              <span dir="ltr">{SHOP_INFO.email}</span>
-            </a>
-            <a
-              href={buildWhatsAppUrl('السلام عليكم مركز التقنية الحديثة - صلالة')}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-2 hover:text-emerald-700 font-semibold"
-            >
-              <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
-              <span>{t('محادثة واتساب مباشرة', 'Direct WhatsApp Chat')}</span>
-            </a>
-            <div className="pt-2">
-              <AppDownloadButtons layout="row" />
-            </div>
-          </div>
-
-          <div className="flex flex-col items-start md:items-end justify-between gap-3">
-            {user ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs text-slate-600">
-                  <UserIcon className="h-3.5 w-3.5 text-sky-600" />
-                  {user.displayName || extractPhoneFromCustomerEmail(user.email) || user.email}
-                </span>
-                {canAccessAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => navigate('admin')}
-                    className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-100"
-                  >
-                    {t('لوحة التحكم', 'Dashboard')}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleSignOut}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  {t('خروج', 'Sign Out')}
-                </button>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={openSignIn}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 min-h-[38px]"
-                >
-                  <LogIn className="h-3.5 w-3.5 text-emerald-600" />
-                  {t('دخول العملاء', 'Customer Sign In')}
-                </button>
-                <button
-                  type="button"
-                  onClick={openStaffLogin}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 min-h-[38px]"
-                >
-                  <KeyRound className="h-3.5 w-3.5 text-indigo-600" />
-                  {t('دخول المصرح لهم', 'Authorized Staff')}
-                </button>
-                <button
-                  type="button"
-                  onClick={openOwnerDashboardLogin}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 min-h-[38px]"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5 text-amber-600" />
-                  {t('دخول المالك', 'Owner Login')}
-                </button>
-              </div>
-            )}
-            <p className="text-[11px] text-slate-400 flex items-center gap-1.5">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              © {new Date().getFullYear()} {SHOP_INFO.fullTitle}
-            </p>
-          </div>
-        </div>
-      </footer>
-      )}
-
-      {/* Mobile / Tablet Bottom Tab Bar (Hidden inside Admin Dashboard so bottom browser icons never cover admin screens) */}
-      {view !== 'admin' && (
-      <nav
-        aria-label="التنقل الرئيسي"
-        className="app-mobile-bottom-nav no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 bg-white/92 backdrop-blur-md pb-safe"
-      >
-        <div
-          className={`grid h-16 items-center ${
-            canAccessAdmin ? 'grid-cols-5' : 'grid-cols-4'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => navigate('home')}
-            className={`flex flex-col items-center justify-center gap-1 h-full ${
-              view === 'home' ? 'text-sky-600' : 'text-slate-500'
-            }`}
-          >
-            <Home className="h-5 w-5" />
-            <span className="text-[10px] font-medium">{t('الرئيسية', 'Home')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('store')}
-            className={`flex flex-col items-center justify-center gap-1 h-full ${
-              view === 'store' ? 'text-sky-600' : 'text-slate-500'
-            }`}
-          >
-            <Store className="h-5 w-5" />
-            <span className="text-[10px] font-medium">{t('المتجر', 'Store')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('maintenance')}
-            className={`flex flex-col items-center justify-center gap-1 h-full ${
-              view === 'maintenance' ? 'text-sky-600' : 'text-slate-500'
-            }`}
-          >
-            <Wrench className="h-5 w-5" />
-            <span className="text-[10px] font-medium">{t('الصيانة', 'Repair')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('tracking')}
-            className={`flex flex-col items-center justify-center gap-1 h-full ${
-              view === 'tracking' ? 'text-sky-600' : 'text-slate-500'
-            }`}
-          >
-            <Clock className="h-5 w-5" />
-            <span className="text-[10px] font-medium">{t('طلباتي', 'Orders')}</span>
-          </button>
-
-          {canAccessAdmin && (
-            <button
-              type="button"
-              onClick={() => navigate('admin')}
-              className={`flex flex-col items-center justify-center gap-1 h-full ${
-                view === 'admin' ? 'text-sky-600' : 'text-slate-500'
-              }`}
-            >
-              <ShieldCheck className="h-5 w-5" />
-              <span className="text-[10px] font-medium">{t('التحكم', 'Panel')}</span>
-            </button>
-          )}
-        </div>
-      </nav>
-      )}
 
       {/* Floating Draggable Global Voice Assistant across the entire application */}
       {effectiveUser && canAccessAdmin && (
@@ -5927,28 +5086,6 @@ export default function App() {
             showToast(msg, 'success');
           }
         }}
-      />
-
-      <ProductDetailSheet
-        product={selectedProduct}
-        customCategories={storeCategories}
-        onClose={() => setSelectedProduct(null)}
-        onAddToCart={handleAddToCart}
-      />
-
-      <CartDrawer
-        open={cartOpen}
-        items={cart}
-        user={user}
-        defaultPhone={currentUserProfile?.phone || extractPhoneFromCustomerEmail(user?.email)}
-        submitting={submitting}
-        customersLedger={canAccessAdmin ? customersLedger : []}
-        onClose={() => setCartOpen(false)}
-        onUpdateQty={handleUpdateQty}
-        onRemoveItem={handleRemoveCartItem}
-        onSignIn={openSignIn}
-        onCheckout={handleCheckout}
-        onGoToTracking={() => navigate('tracking')}
       />
 
       <OfflineIndicator />

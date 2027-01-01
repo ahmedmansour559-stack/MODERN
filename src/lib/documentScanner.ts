@@ -401,22 +401,45 @@ export async function scanDocumentWithAI<T>(
     ...(context?.products?.length ? { existingProducts: context.products.slice(0, 350) } : {}),
   };
 
-  const resp = await fetch('/api/scan-document', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: await getApiAuthHeaders(),
-    body: JSON.stringify(payload),
-  });
+  let resp: Response;
+  try {
+    resp = await fetch('/api/scan-document', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: await getApiAuthHeaders(),
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      message: 'تعذّر الوصول إلى الخادم — تحقق من اتصال الشبكة ثم أعد المحاولة.',
+    };
+  }
 
   const text = await resp.text();
   try {
     const json = JSON.parse(text) as ScanApiResponse<T>;
     return json;
   } catch {
+    if (resp.status === 401 || resp.status === 403) {
+      return {
+        ok: false,
+        code: 'UNAUTHORIZED',
+        message: 'يرجى تسجيل الدخول بحساب السحابة أولاً لتفعيل قراءة الفواتير بالكاميرا.',
+      };
+    }
+    if (resp.status === 429) {
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        message: 'تم إرسال طلبات كثيرة — يرجى الانتظار قليلاً ثم المحاولة.',
+      };
+    }
     return {
       ok: false,
-      code: 'BAD_RESPONSE',
-      message: 'تعذّر الاتصال بخدمة قراءة الفواتير، تأكد من توفر الإنترنت وحاول مرة أخرى.',
+      code: 'SERVER_ERROR',
+      message: `تعذّر تحليل الصورة مؤقتاً (رمز ${resp.status}) — يرجى إعادة المحاولة بعد ثوانٍ.`,
     };
   }
 }
@@ -457,21 +480,37 @@ export async function analyzeQuotationPdfWithAI(
     ...(context?.products?.length ? { existingProducts: context.products.slice(0, 350) } : {}),
   };
 
-  const resp = await fetch('/api/scan-document', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: await getApiAuthHeaders(),
-    body: JSON.stringify(payload),
-  });
+  let resp: Response;
+  try {
+    resp = await fetch('/api/scan-document', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: await getApiAuthHeaders(),
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      message: 'تعذّر الوصول إلى الخادم — تحقق من اتصال الشبكة ثم أعد المحاولة.',
+    };
+  }
 
   const text = await resp.text();
   try {
     return JSON.parse(text) as ScanApiResponse<AnalyzedQuotationPdfResult>;
   } catch {
+    if (resp.status === 401 || resp.status === 403) {
+      return {
+        ok: false,
+        code: 'UNAUTHORIZED',
+        message: 'يرجى تسجيل الدخول بحساب السحابة أولاً لتحليل ملفات PDF.',
+      };
+    }
     return {
       ok: false,
-      code: 'BAD_RESPONSE',
-      message: 'تعذّر الاتصال بخدمة تحليل ملفات PDF — تأكد من توفر الإنترنت وحاول مرة أخرى.',
+      code: 'SERVER_ERROR',
+      message: `تعذّر تحليل ملف PDF مؤقتاً (رمز ${resp.status}) — يرجى إعادة المحاولة بعد ثوانٍ.`,
     };
   }
 }

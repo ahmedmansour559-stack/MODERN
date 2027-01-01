@@ -91,7 +91,6 @@ const CLEARABLE_TARGETS: { key: string; label: string; defaultChecked: boolean }
   { key: 'invoices', label: 'جميع الفواتير', defaultChecked: true },
   { key: 'customers_ledger', label: 'جميع سجلات العملاء', defaultChecked: true },
   { key: 'maintenance', label: 'جميع كروت الصيانة', defaultChecked: true },
-  { key: 'orders', label: 'جميع طلبات المتجر', defaultChecked: true },
   { key: 'customer_receipts', label: 'سندات قبض العملاء (اختياري)', defaultChecked: false },
   { key: 'expenses', label: 'سندات الصرف والمصروفات (اختياري)', defaultChecked: false },
   { key: 'purchases', label: 'فواتير المشتريات (اختياري)', defaultChecked: false },
@@ -578,7 +577,7 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
             </div>
             <div>
               <h4 className="text-sm font-bold text-rose-950">
-                حذف وتصفير السجلات (الأصناف · الفواتير · العملاء · الصيانة · طلبات المتجر)
+                حذف وتصفير السجلات (الأصناف · الفواتير · العملاء · الصيانة)
               </h4>
               <p className="text-xs text-rose-800 mt-0.5 leading-relaxed">
                 يمكنك حذف كافة السجلات المحددة نهائياً من قاعدة البيانات للبدء بسجلات نظيفة. يُنصح

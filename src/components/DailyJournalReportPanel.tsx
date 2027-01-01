@@ -736,7 +736,6 @@ export const DailyJournalReportPanel: React.FC<DailyJournalReportPanelProps> = (
             <option value="return">مرتجعات</option>
             <option value="transfer">تحويلات خزينة</option>
             <option value="ticket">كروت صيانة</option>
-            <option value="order">طلبات المتجر</option>
             <option value="quotation">عروض أسعار</option>
           </select>
           <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 cursor-pointer bg-white border border-slate-200 rounded-lg px-2 py-1">

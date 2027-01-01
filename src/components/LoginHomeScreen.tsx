@@ -1,22 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   Mail,
   RefreshCw,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
 import {
-  ADMIN_EMAILS,
   auth,
   getAuthErrorMessage,
   isInAppBrowser,
   isMobileDevice,
   isOwnerEmail,
-  OWNER_PRIMARY_EMAIL,
   PENDING_DASHBOARD_REDIRECT_KEY,
   signInWithEmail,
   signInWithGoogle,
@@ -25,7 +24,36 @@ import {
 } from '../lib/firebase';
 import { SHOP_INFO } from '../data/catalog';
 import { useLang } from '../lib/i18n';
-import { OWNER_PINNED_DEVICE_KEY, type AuthPortalPurpose } from './AuthModal';
+import { type AuthPortalPurpose } from './AuthModal';
+
+const LOGIN_GUARD_STORAGE_KEY = 'mtc_login_guard_v1';
+
+interface LoginGuardState {
+  fails: number;
+  lockUntil: number;
+}
+
+function readLoginGuard(): LoginGuardState {
+  try {
+    const raw = localStorage.getItem(LOGIN_GUARD_STORAGE_KEY);
+    if (!raw) return { fails: 0, lockUntil: 0 };
+    const parsed = JSON.parse(raw) as Partial<LoginGuardState>;
+    return {
+      fails: Math.max(0, Number(parsed.fails) || 0),
+      lockUntil: Math.max(0, Number(parsed.lockUntil) || 0),
+    };
+  } catch {
+    return { fails: 0, lockUntil: 0 };
+  }
+}
+
+function writeLoginGuard(state: LoginGuardState): void {
+  try {
+    localStorage.setItem(LOGIN_GUARD_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore
+  }
+}
 
 interface LoginHomeScreenProps {
   isLocalMode: boolean;
@@ -68,21 +96,52 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
 }) => {
   const { t } = useLang();
   const [portal, setPortal] = useState<'owner' | 'staff'>('owner');
-  const [ownerEmail, setOwnerEmail] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem('mtc_last_owner_email');
-      if (saved && isOwnerEmail(saved)) return saved;
-    } catch {
-      // ignore
-    }
-    return OWNER_PRIMARY_EMAIL;
-  });
-  const [showOwnerEmailField, setShowOwnerEmailField] = useState(false);
+  const [ownerEmail, setOwnerEmail] = useState<string>('');
   const [staffUsername, setStaffUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [guard, setGuard] = useState<LoginGuardState>(() => readLoginGuard());
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const isLocked = guard.lockUntil > nowMs;
+  const remainingSec = isLocked ? Math.ceil((guard.lockUntil - nowMs) / 1000) : 0;
+
+  useEffect(() => {
+    // Purge legacy stored owner email / auto-pin shortcuts for stricter security
+    try {
+      localStorage.removeItem('mtc_last_owner_email');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isLocked) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isLocked]);
+
+  const recordFailedAttempt = () => {
+    const nextFails = guard.fails + 1;
+    let lockUntil = guard.lockUntil;
+    if (nextFails >= 10) {
+      lockUntil = Date.now() + 15 * 60 * 1000;
+    } else if (nextFails >= 5) {
+      lockUntil = Date.now() + 5 * 60 * 1000;
+    }
+    const next = { fails: nextFails, lockUntil };
+    setGuard(next);
+    setNowMs(Date.now());
+    writeLoginGuard(next);
+  };
+
+  const resetLoginGuard = () => {
+    const clean = { fails: 0, lockUntil: 0 };
+    setGuard(clean);
+    writeLoginGuard(clean);
+  };
 
   const inApp = isInAppBrowser();
 
@@ -122,25 +181,23 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
 
   const handleGoogleOwner = async () => {
     setErrorMsg(null);
+    if (isLocked) {
+      setErrorMsg(`تم قفل تسجيل الدخول مؤقتاً للحماية — انتظر ${remainingSec} ثانية.`);
+      return;
+    }
     if (inApp) {
-      setErrorMsg('افتح الرابط في Chrome أو Safari للدخول عبر Google، أو أدخل كلمة المرور مباشرة.');
+      setErrorMsg('افتح الرابط في Chrome أو Safari للدخول عبر Google، أو أدخل بياناتك مباشرة.');
       return;
     }
     setLoading(true);
     try {
-      try {
-        localStorage.setItem(OWNER_PINNED_DEVICE_KEY, '1');
-      } catch {
-        // ignore
-      }
       const cred = await signInWithGoogle();
-      if (cred.user.email) {
-        try {
-          localStorage.setItem('mtc_last_owner_email', cred.user.email);
-        } catch {
-          // ignore
-        }
+      if (!isOwnerEmail(cred.user.email)) {
+        recordFailedAttempt();
+        setErrorMsg('بيانات الدخول غير مصرح بها لهذه البوابة.');
+        return;
       }
+      resetLoginGuard();
       onSuccess(
         t('تم تسجيل الدخول بحساب المالك بنجاح', 'Owner signed in successfully'),
         cred.user.email,
@@ -172,30 +229,37 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
     e.preventDefault();
     setErrorMsg(null);
 
-    const rawInput =
-      portal === 'owner'
-        ? (ownerEmail.trim() || OWNER_PRIMARY_EMAIL)
-        : staffUsername.trim();
-    const resolvedEmail = usernameToEmail(rawInput);
-
-    if (portal === 'owner' && !isOwnerEmail(resolvedEmail)) {
-      setErrorMsg(`هذا البريد غير مسجل كمالك. استخدم تبويب «دخول مستخدم» لدخول الموظفين.`);
+    if (isLocked) {
+      setErrorMsg(`تم تعليق المحاولات مؤقتاً للحماية — يرجى الانتظار ${remainingSec} ثانية.`);
       return;
     }
 
-    if (portal === 'staff') {
-      if (!resolvedEmail) {
-        setErrorMsg('أدخل اسم المستخدم المسجل (مثل: hedia أو turky).');
-        return;
-      }
-      if (isOwnerEmail(resolvedEmail)) {
-        setErrorMsg('هذا حساب المالك — استخدم تبويب «دخول المالك».');
-        return;
-      }
+    const rawInput = portal === 'owner' ? ownerEmail.trim() : staffUsername.trim();
+    const resolvedEmail = usernameToEmail(rawInput);
+
+    if (!rawInput || !resolvedEmail) {
+      setErrorMsg(
+        portal === 'owner'
+          ? 'يرجى إدخال البريد الإلكتروني وكلمة المرور.'
+          : 'يرجى إدخال اسم المستخدم وكلمة المرور.',
+      );
+      return;
     }
 
     if (password.length < 6) {
-      setErrorMsg('يرجى إدخال كلمة المرور (6 أحرف أو أرقام على الأقل).');
+      setErrorMsg('بيانات الدخول غير صحيحة.');
+      return;
+    }
+
+    if (portal === 'owner' && !isOwnerEmail(resolvedEmail)) {
+      recordFailedAttempt();
+      setErrorMsg('بيانات الدخول غير صحيحة.');
+      return;
+    }
+
+    if (portal === 'staff' && isOwnerEmail(resolvedEmail)) {
+      recordFailedAttempt();
+      setErrorMsg('بيانات الدخول غير صحيحة.');
       return;
     }
 
@@ -204,8 +268,13 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
       // Direct local offline login when offline on LAN server
       if (isLocalMode && onOfflineLocalLogin && typeof navigator !== 'undefined' && !navigator.onLine) {
         const localRes = await onOfflineLocalLogin(resolvedEmail || rawInput, password, portal);
-        if (localRes.ok) return;
-        setErrorMsg(localRes.message || 'اسم المستخدم أو كلمة المرور غير صحيحة.');
+        if (localRes.ok) {
+          resetLoginGuard();
+          setPassword('');
+          return;
+        }
+        recordFailedAttempt();
+        setErrorMsg(localRes.message || 'بيانات الدخول غير صحيحة.');
         return;
       }
 
@@ -215,10 +284,6 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
         cred = await withTimeout(signInWithEmail(primaryTarget, password), 12000);
       } catch (firstErr) {
         const firstCode = (firstErr as { code?: string })?.code || '';
-        const isCredErr =
-          firstCode === 'auth/invalid-credential' ||
-          firstCode === 'auth/wrong-password' ||
-          firstCode === 'auth/user-not-found';
         const isNetErr =
           firstCode === 'auth/network-request-failed' ||
           firstCode === 'auth/popup-blocked' ||
@@ -226,47 +291,19 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
 
         if (isNetErr && isLocalMode && onOfflineLocalLogin) {
           const localRes = await onOfflineLocalLogin(primaryTarget, password, portal);
-          if (localRes.ok) return;
-          setErrorMsg(localRes.message || 'تعذّر الدخول المحلي — تحقق من كلمة المرور.');
+          if (localRes.ok) {
+            resetLoginGuard();
+            setPassword('');
+            return;
+          }
+          recordFailedAttempt();
+          setErrorMsg(localRes.message || 'بيانات الدخول غير صحيحة.');
           return;
         }
-
-        if (portal === 'owner' && isCredErr && !showOwnerEmailField) {
-          const altEmails = ADMIN_EMAILS.filter(
-            (em) => em.toLowerCase() !== primaryTarget.toLowerCase(),
-          );
-          let matchedCred = null;
-          for (const alt of altEmails) {
-            try {
-              matchedCred = await withTimeout(signInWithEmail(alt, password), 10000);
-              break;
-            } catch {
-              // try next owner email
-            }
-          }
-          if (matchedCred) {
-            cred = matchedCred;
-          } else if (isLocalMode && onOfflineLocalLogin) {
-            const localTry = await onOfflineLocalLogin(primaryTarget, password, 'owner');
-            if (localTry.ok) return;
-            throw firstErr;
-          } else {
-            throw firstErr;
-          }
-        } else {
-          throw firstErr;
-        }
+        throw firstErr;
       }
 
-      if (portal === 'owner') {
-        try {
-          localStorage.setItem(OWNER_PINNED_DEVICE_KEY, '1');
-          if (cred.user.email) localStorage.setItem('mtc_last_owner_email', cred.user.email);
-        } catch {
-          // ignore
-        }
-      }
-
+      resetLoginGuard();
       saveLocalCredentialHint(
         cred.user.uid,
         cred.user.email || primaryTarget,
@@ -274,6 +311,7 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
         cred.user.displayName || rawInput,
         password,
       );
+      setPassword('');
 
       onSuccess(
         portal === 'owner'
@@ -284,17 +322,16 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
         portal,
       );
     } catch (err) {
+      recordFailedAttempt();
       const code = (err as { code?: string })?.code || '';
       if (
         code === 'auth/invalid-credential' ||
         code === 'auth/wrong-password' ||
         code === 'auth/user-not-found'
       ) {
-        setErrorMsg(
-          portal === 'owner'
-            ? 'كلمة المرور غير مطابقة — تحقق منها أو سجّل الدخول بضغطة Google أدناه.'
-            : 'اسم المستخدم أو كلمة المرور غير صحيحة.',
-        );
+        setErrorMsg('بيانات الدخول غير صحيحة — يرجى التحقق والمحاولة مجدداً.');
+      } else if (code === 'auth/too-many-requests') {
+        setErrorMsg('تم تعليق الدخول مؤقتاً بسبب كثرة المحاولات — انتظر قليلاً ثم أعد المحاولة.');
       } else {
         const parsed = getAuthErrorMessage(err);
         setErrorMsg(parsed.detail || parsed.title);
@@ -403,26 +440,41 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          {isLocked && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs font-bold text-amber-900">
+              <Lock className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>
+                تم تفعيل قفل الحماية المؤقت بعد محاولات فاشلة متكررة — المتبقي{' '}
+                <strong className="font-mono tabular-nums">
+                  {Math.floor(remainingSec / 60)}:{String(remainingSec % 60).padStart(2, '0')}
+                </strong>
+              </span>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} autoComplete="off" className="space-y-3.5">
             {portal === 'owner' ? (
-              showOwnerEmailField && (
-                <div>
-                  <label className="mb-1 block text-xs font-bold text-slate-700">
-                    البريد الإلكتروني للمالك
-                  </label>
-                  <div className="relative">
-                    <Mail className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-amber-600" />
-                    <input
-                      type="email"
-                      dir="ltr"
-                      value={ownerEmail}
-                      onChange={(e) => setOwnerEmail(e.target.value)}
-                      placeholder={OWNER_PRIMARY_EMAIL}
-                      className="w-full rounded-xl border border-amber-200 bg-amber-50/30 pr-10 pl-3.5 py-2.5 text-sm font-semibold text-slate-900 text-end focus:border-amber-500 focus:bg-white focus:outline-none"
-                    />
-                  </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  البريد الإلكتروني للمالك
+                </label>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-amber-600" />
+                  <input
+                    type="email"
+                    required
+                    autoFocus
+                    dir="ltr"
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    autoComplete="username"
+                    value={ownerEmail}
+                    onChange={(e) => setOwnerEmail(e.target.value)}
+                    placeholder="name@domain.com"
+                    className="w-full rounded-xl border border-amber-200 bg-amber-50/30 pr-10 pl-3.5 py-2.5 text-sm font-semibold text-slate-900 text-end focus:border-amber-500 focus:bg-white focus:outline-none"
+                  />
                 </div>
-              )
+              </div>
             ) : (
               <div>
                 <label className="mb-1 block text-xs font-bold text-slate-700">
@@ -435,10 +487,12 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
                     required
                     autoFocus
                     dir="ltr"
+                    spellCheck={false}
+                    autoCapitalize="none"
                     autoComplete="username"
                     value={staffUsername}
                     onChange={(e) => setStaffUsername(e.target.value)}
-                    placeholder="hedia / turky"
+                    placeholder="username"
                     className="w-full rounded-xl border border-slate-300 bg-white pr-10 pl-3.5 py-2.5 text-sm font-semibold text-slate-900 text-end focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -450,23 +504,16 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
                 <label className="text-xs font-bold text-slate-700">
                   {portal === 'owner' ? 'كلمة مرور المالك' : 'كلمة المرور'}
                 </label>
-                {portal === 'owner' && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => setShowOwnerEmailField((v) => !v)}
-                    className="text-[11px] font-semibold text-slate-400 hover:text-amber-700"
-                  >
-                    {showOwnerEmailField ? 'إخفاء البريد' : 'تغيير البريد'}
-                  </button>
-                )}
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
+                  <Lock className="h-3 w-3" />
+                  تشفير وحماية ضد التخمين
+                </span>
               </div>
               <div className="relative">
                 <KeyRound className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
-                  autoFocus={portal === 'owner'}
                   autoComplete="current-password"
                   minLength={6}
                   dir="ltr"
@@ -489,7 +536,7 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || isLocked}
               className={`w-full inline-flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-extrabold text-white shadow-sm transition-all min-h-[46px] disabled:opacity-60 ${
                 portal === 'owner'
                   ? isLocalMode
@@ -512,7 +559,7 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
           {portal === 'owner' && (
             <button
               type="button"
-              disabled={loading}
+              disabled={loading || isLocked}
               onClick={handleGoogleOwner}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-all min-h-[42px] disabled:opacity-60"
             >

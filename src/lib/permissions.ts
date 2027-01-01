@@ -23,6 +23,7 @@ export const GENERAL_MENU_PERMISSIONS: GeneralMenuPermissionDef[] = [
   { key: 'menu_orders', label: 'متابعة المتجر والطلبات', tabId: 'orders', coreFallback: 'manageOrders' },
   { key: 'menu_daily_report', label: 'تقرير اليومية', tabId: 'daily_report', coreFallback: 'viewDailyReport' },
   { key: 'menu_reports', label: 'التقارير', tabId: 'reports', coreFallback: 'viewFinancialTotals' },
+  { key: 'menu_official_reports', label: 'التقارير الفنية والرسمية (حكومية / عملاء)', tabId: 'official_reports', coreFallback: 'manageQuotations' },
   { key: 'menu_alerts', label: 'التنبيهات', tabId: 'alerts', coreFallback: 'always_staff' },
   { key: 'menu_users', label: 'الصلاحيات والمستخدمين', tabId: 'users', coreFallback: 'manageUsers' },
   { key: 'menu_backup', label: 'النسخ الاحتياطي', tabId: 'backup', coreFallback: 'manageUsers' },

@@ -22,15 +22,17 @@ import {
   type ScanCatalogContext,
   type ScannedExpenseResult,
   type ScannedPurchaseResult,
+  type ScannedQuotationResult,
 } from '../lib/documentScanner';
 
 interface CameraScanButtonProps {
-  mode: 'purchase' | 'expense';
+  mode: 'purchase' | 'expense' | 'quotation';
   compact?: boolean;
   label?: string;
   catalogContext?: ScanCatalogContext;
   onScannedPurchase?: (data: ScannedPurchaseResult) => void;
   onScannedExpense?: (data: ScannedExpenseResult) => void;
+  onScannedQuotation?: (data: ScannedQuotationResult) => void;
   onNotify?: (msg: string, tone?: 'success' | 'error' | 'warning' | 'info') => void;
 }
 
@@ -52,6 +54,7 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   catalogContext,
   onScannedPurchase,
   onScannedExpense,
+  onScannedQuotation,
   onNotify,
 }) => {
   const nativeCameraRef = useRef<HTMLInputElement | null>(null);
@@ -99,7 +102,7 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   const [clarityPercent, setClarityPercent] = useState(0);
 
   const [queuedResults, setQueuedResults] = useState<
-    Array<ScannedPurchaseResult | ScannedExpenseResult>
+    Array<ScannedPurchaseResult | ScannedExpenseResult | ScannedQuotationResult>
   >([]);
   const [queuedIdx, setQueuedIdx] = useState(0);
 
@@ -129,14 +132,16 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   }, [stopLiveCamera]);
 
   const applyResult = useCallback(
-    (res: ScannedPurchaseResult | ScannedExpenseResult) => {
+    (res: ScannedPurchaseResult | ScannedExpenseResult | ScannedQuotationResult) => {
       if (mode === 'purchase') {
         onScannedPurchase?.(res as ScannedPurchaseResult);
+      } else if (mode === 'quotation') {
+        onScannedQuotation?.(res as ScannedQuotationResult);
       } else {
         onScannedExpense?.(res as ScannedExpenseResult);
       }
     },
-    [mode, onScannedPurchase, onScannedExpense],
+    [mode, onScannedPurchase, onScannedExpense, onScannedQuotation],
   );
 
   const clearAllPages = useCallback(() => {
@@ -159,7 +164,9 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
               ? `جارٍ قراءة ودمج ${filesToScan.length} صفحات وإدراجها تلقائياً...`
               : 'جارٍ قراءة بيانات الفاتورة وإضافتها تلقائياً للمراجعة...',
           );
-          const res = await scanDocumentWithAI<ScannedPurchaseResult | ScannedExpenseResult>(
+          const res = await scanDocumentWithAI<
+            ScannedPurchaseResult | ScannedExpenseResult | ScannedQuotationResult
+          >(
             mode,
             filesToScan,
             catalogContext,
@@ -175,10 +182,14 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
           setScannerOpen(false);
           onNotify?.('تم التقاط الفاتورة وإدراج بياناتها تلقائياً — راجعها ثم احفظ.', 'success');
         } else {
-          const results: Array<ScannedPurchaseResult | ScannedExpenseResult> = [];
+          const results: Array<
+            ScannedPurchaseResult | ScannedExpenseResult | ScannedQuotationResult
+          > = [];
           for (let i = 0; i < filesToScan.length; i++) {
-            setScanProgress(`جارٍ مسح الفاتورة ${i + 1} من ${filesToScan.length}...`);
-            const res = await scanDocumentWithAI<ScannedPurchaseResult | ScannedExpenseResult>(
+            setScanProgress(`جارٍ مسح المستند ${i + 1} من ${filesToScan.length}...`);
+            const res = await scanDocumentWithAI<
+              ScannedPurchaseResult | ScannedExpenseResult | ScannedQuotationResult
+            >(
               mode,
               filesToScan[i],
               catalogContext,
@@ -647,7 +658,12 @@ export const CameraScanButton: React.FC<CameraScanButtonProps> = ({
   };
 
   const buttonText =
-    label || (mode === 'purchase' ? 'مسح فاتورة بالكاميرا' : 'مسح إيصال بالكاميرا');
+    label ||
+    (mode === 'purchase'
+      ? 'مسح فاتورة بالكاميرا'
+      : mode === 'quotation'
+        ? 'استيراد من صورة'
+        : 'مسح إيصال بالكاميرا');
 
   return (
     <div className="relative inline-flex items-center gap-1.5 flex-wrap">

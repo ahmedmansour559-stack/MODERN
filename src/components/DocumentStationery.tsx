@@ -461,122 +461,125 @@ export interface QuotationThemeOption {
 export const QUOTATION_THEMES: QuotationThemeOption[] = [
   {
     id: 'emerald_gold',
-    nameAr: 'زمردي وذهبي فاخر',
-    swatch: 'bg-gradient-to-r from-[#064E3B] to-[#C59B43]',
-    crestBg: '#063B2D',
-    crestStroke: '#D4AF5A',
-    crestText: '#F5DF9D',
-    bannerBg: 'bg-[#064E3B]',
-    bannerAccentBar: 'bg-[#C59B43]',
-    bannerTitle: 'text-white',
-    bannerSub: 'text-emerald-100/85',
-    bannerGoldText: 'text-[#F2D583]',
-    kpiStripBg: 'bg-[#F5F9F7]',
-    kpiStripBorder: 'border-[#C5DEC9]',
-    kpiAccent: 'text-[#064E3B]',
+    nameAr: 'رسمي هادئ (أخضر خفيف)',
+    swatch: 'bg-gradient-to-r from-[#0F766E] to-[#94A3B8]',
+    crestBg: '#FFFFFF',
+    crestStroke: '#0F766E',
+    crestText: '#0F766E',
+    bannerBg: 'bg-white',
+    bannerAccentBar: 'bg-[#0F766E]',
+    bannerTitle: 'text-slate-900',
+    bannerSub: 'text-slate-500',
+    bannerGoldText: 'text-[#0F766E]',
+    kpiStripBg: 'bg-white',
+    kpiStripBorder: 'border-slate-300',
+    kpiAccent: 'text-slate-900',
     clientCardBg: 'bg-white',
-    clientCardBorder: 'border-[#D1E3D8]',
-    tableHeadBg: 'bg-[#064E3B]',
-    tableHeadText: 'text-white',
-    tableHeadBorder: 'border-[#C59B43]',
-    tableStripeBg: 'bg-[#F8FCF9]',
-    totalCardBg: 'bg-[#FAFBF8]',
-    totalCardBorder: 'border-[#D1E3D8]',
-    grandBarBg: 'bg-[#064E3B]',
-    grandBarText: 'text-emerald-100',
-    grandAmountText: 'text-[#F2D583]',
-    termsBg: 'bg-[#FAF9F4]',
-    termsBorder: 'border-[#E5DEC9]',
-    termsTitle: 'text-[#064E3B]',
+    clientCardBorder: 'border-slate-300',
+    tableHeadBg: 'bg-slate-50',
+    tableHeadText: 'text-slate-900',
+    tableHeadBorder: 'border-slate-700',
+    tableStripeBg: 'bg-[#fcfcfd]',
+    totalCardBg: 'bg-white',
+    totalCardBorder: 'border-slate-300',
+    grandBarBg: 'bg-slate-50 border-t-2 border-slate-800',
+    grandBarText: 'text-slate-700',
+    grandAmountText: 'text-slate-950',
+    termsBg: 'bg-white',
+    termsBorder: 'border-slate-300',
+    termsTitle: 'text-slate-900',
+    isLightBanner: true,
   },
   {
     id: 'royal_proposal',
-    nameAr: 'كحلي مؤسسي',
-    swatch: 'bg-gradient-to-r from-[#0F172A] to-[#1D4ED8]',
-    crestBg: '#172554',
-    crestStroke: '#60A5FA',
-    crestText: '#FFFFFF',
-    bannerBg: 'bg-[#0F172A]',
-    bannerAccentBar: 'bg-[#2563EB]',
-    bannerTitle: 'text-white',
-    bannerSub: 'text-slate-300',
-    bannerGoldText: 'text-sky-300',
-    kpiStripBg: 'bg-[#F4F7FC]',
-    kpiStripBorder: 'border-[#CBD8EE]',
-    kpiAccent: 'text-[#1E3A8A]',
+    nameAr: 'مؤسسي أزرق هادئ',
+    swatch: 'bg-gradient-to-r from-[#1E3A8A] to-[#94A3B8]',
+    crestBg: '#FFFFFF',
+    crestStroke: '#1E3A8A',
+    crestText: '#1E3A8A',
+    bannerBg: 'bg-white',
+    bannerAccentBar: 'bg-[#1E3A8A]',
+    bannerTitle: 'text-slate-900',
+    bannerSub: 'text-slate-500',
+    bannerGoldText: 'text-[#1E3A8A]',
+    kpiStripBg: 'bg-white',
+    kpiStripBorder: 'border-slate-300',
+    kpiAccent: 'text-slate-900',
     clientCardBg: 'bg-white',
-    clientCardBorder: 'border-slate-200',
-    tableHeadBg: 'bg-[#0F172A]',
-    tableHeadText: 'text-white',
-    tableHeadBorder: 'border-[#2563EB]',
-    tableStripeBg: 'bg-[#F8FAFD]',
-    totalCardBg: 'bg-[#F8FAFD]',
-    totalCardBorder: 'border-[#CBD8EE]',
-    grandBarBg: 'bg-[#0F172A]',
-    grandBarText: 'text-slate-300',
-    grandAmountText: 'text-white',
-    termsBg: 'bg-slate-50',
-    termsBorder: 'border-slate-200',
-    termsTitle: 'text-[#0F172A]',
+    clientCardBorder: 'border-slate-300',
+    tableHeadBg: 'bg-slate-50',
+    tableHeadText: 'text-slate-900',
+    tableHeadBorder: 'border-slate-700',
+    tableStripeBg: 'bg-[#fcfcfd]',
+    totalCardBg: 'bg-white',
+    totalCardBorder: 'border-slate-300',
+    grandBarBg: 'bg-slate-50 border-t-2 border-slate-800',
+    grandBarText: 'text-slate-700',
+    grandAmountText: 'text-slate-950',
+    termsBg: 'bg-white',
+    termsBorder: 'border-slate-300',
+    termsTitle: 'text-slate-900',
+    isLightBanner: true,
   },
   {
     id: 'oman_classic',
-    nameAr: 'عنابي رسمي كلاسيكي',
-    swatch: 'bg-gradient-to-r from-[#7F1D1D] to-[#B45309]',
-    crestBg: '#6B1414',
-    crestStroke: '#F59E0B',
-    crestText: '#FEF3C7',
-    bannerBg: 'bg-[#7F1D1D]',
-    bannerAccentBar: 'bg-[#D97706]',
-    bannerTitle: 'text-white',
-    bannerSub: 'text-rose-100/90',
-    bannerGoldText: 'text-amber-200',
-    kpiStripBg: 'bg-[#FDF9F5]',
-    kpiStripBorder: 'border-[#EAD6C3]',
-    kpiAccent: 'text-[#7F1D1D]',
+    nameAr: 'كلاسيكي رسمي خفيف',
+    swatch: 'bg-gradient-to-r from-[#7F1D1D] to-[#CBD5E1]',
+    crestBg: '#FFFFFF',
+    crestStroke: '#7F1D1D',
+    crestText: '#7F1D1D',
+    bannerBg: 'bg-white',
+    bannerAccentBar: 'bg-[#7F1D1D]',
+    bannerTitle: 'text-slate-900',
+    bannerSub: 'text-slate-500',
+    bannerGoldText: 'text-[#7F1D1D]',
+    kpiStripBg: 'bg-white',
+    kpiStripBorder: 'border-slate-300',
+    kpiAccent: 'text-slate-900',
     clientCardBg: 'bg-white',
-    clientCardBorder: 'border-[#EBD9C8]',
-    tableHeadBg: 'bg-[#7F1D1D]',
-    tableHeadText: 'text-white',
-    tableHeadBorder: 'border-[#D97706]',
-    tableStripeBg: 'bg-[#FEFAF6]',
-    totalCardBg: 'bg-[#FDF9F5]',
-    totalCardBorder: 'border-[#EAD6C3]',
-    grandBarBg: 'bg-[#7F1D1D]',
-    grandBarText: 'text-rose-100',
-    grandAmountText: 'text-amber-200',
-    termsBg: 'bg-[#FDF9F5]',
-    termsBorder: 'border-[#EAD6C3]',
-    termsTitle: 'text-[#7F1D1D]',
+    clientCardBorder: 'border-slate-300',
+    tableHeadBg: 'bg-slate-50',
+    tableHeadText: 'text-slate-900',
+    tableHeadBorder: 'border-slate-700',
+    tableStripeBg: 'bg-[#fcfcfd]',
+    totalCardBg: 'bg-white',
+    totalCardBorder: 'border-slate-300',
+    grandBarBg: 'bg-slate-50 border-t-2 border-slate-800',
+    grandBarText: 'text-slate-700',
+    grandAmountText: 'text-slate-950',
+    termsBg: 'bg-white',
+    termsBorder: 'border-slate-300',
+    termsTitle: 'text-slate-900',
+    isLightBanner: true,
   },
   {
     id: 'swiss_proposal',
-    nameAr: 'معماري هادئ (سويسري)',
+    nameAr: 'معماري أبيض وأسود (سويسري)',
     swatch: 'bg-neutral-800',
     crestBg: '#FFFFFF',
     crestStroke: '#171717',
     crestText: '#171717',
     bannerBg: 'bg-white',
-    bannerAccentBar: 'bg-neutral-900',
+    bannerAccentBar: 'bg-neutral-800',
     bannerTitle: 'text-neutral-950',
     bannerSub: 'text-neutral-500',
     bannerGoldText: 'text-neutral-700',
-    kpiStripBg: 'bg-neutral-50',
+    kpiStripBg: 'bg-white',
     kpiStripBorder: 'border-neutral-300',
     kpiAccent: 'text-neutral-950',
     clientCardBg: 'bg-white',
     clientCardBorder: 'border-neutral-300',
-    tableHeadBg: 'bg-neutral-900',
-    tableHeadText: 'text-white',
-    tableHeadBorder: 'border-neutral-900',
-    tableStripeBg: 'bg-neutral-50/70',
+    tableHeadBg: 'bg-neutral-50',
+    tableHeadText: 'text-neutral-900',
+    tableHeadBorder: 'border-neutral-800',
+    tableStripeBg: 'bg-[#fcfcfd]',
     totalCardBg: 'bg-white',
     totalCardBorder: 'border-neutral-300',
-    grandBarBg: 'bg-neutral-900',
-    grandBarText: 'text-neutral-300',
-    grandAmountText: 'text-white',
-    termsBg: 'bg-neutral-50',
-    termsBorder: 'border-neutral-200',
+    grandBarBg: 'bg-neutral-50 border-t-2 border-neutral-900',
+    grandBarText: 'text-neutral-700',
+    grandAmountText: 'text-neutral-950',
+    termsBg: 'bg-white',
+    termsBorder: 'border-neutral-300',
     termsTitle: 'text-neutral-900',
     isLightBanner: true,
   },
@@ -699,6 +702,84 @@ export function amountToArabicOMR(amount: number): string {
   if (baisa > 0) parts.push(`${integerToArabicWords(baisa)} بيسة`);
 
   return `${parts.join(' و')} فقط لا غير`;
+}
+
+// English number-to-words (OMR & Baisas)
+function convertUnder1000English(n: number): string {
+  if (n <= 0) return '';
+  const ones = [
+    '',
+    'One',
+    'Two',
+    'Three',
+    'Four',
+    'Five',
+    'Six',
+    'Seven',
+    'Eight',
+    'Nine',
+    'Ten',
+    'Eleven',
+    'Twelve',
+    'Thirteen',
+    'Fourteen',
+    'Fifteen',
+    'Sixteen',
+    'Seventeen',
+    'Eighteen',
+    'Nineteen',
+  ];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+  const parts: string[] = [];
+  const h = Math.floor(n / 100);
+  const rem = n % 100;
+  if (h > 0) parts.push(`${ones[h]} Hundred`);
+  if (rem > 0) {
+    if (rem < 20) {
+      parts.push(ones[rem]);
+    } else {
+      const t = Math.floor(rem / 10);
+      const u = rem % 10;
+      parts.push(u > 0 ? `${tens[t]}-${ones[u]}` : tens[t]);
+    }
+  }
+  return parts.join(' ');
+}
+
+function integerToEnglishWords(num: number): string {
+  const n = Math.floor(Math.abs(num));
+  if (n === 0) return 'Zero';
+  const billions = Math.floor(n / 1_000_000_000);
+  const millions = Math.floor((n % 1_000_000_000) / 1_000_000);
+  const thousands = Math.floor((n % 1_000_000) / 1000);
+  const rest = n % 1000;
+
+  const parts: string[] = [];
+  if (billions > 0) parts.push(`${convertUnder1000English(billions)} Billion`);
+  if (millions > 0) parts.push(`${convertUnder1000English(millions)} Million`);
+  if (thousands > 0) parts.push(`${convertUnder1000English(thousands)} Thousand`);
+  if (rest > 0) parts.push(convertUnder1000English(rest));
+  return parts.join(' ');
+}
+
+export function amountToEnglishOMR(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  const totalBaisa = Math.round(safe * 1000);
+  const rials = Math.floor(totalBaisa / 1000);
+  const baisa = totalBaisa % 1000;
+
+  if (rials === 0 && baisa === 0) return 'Zero Omani Rials Only';
+
+  const parts: string[] = [];
+  if (rials > 0) {
+    parts.push(`${integerToEnglishWords(rials)} ${rials === 1 ? 'Omani Rial' : 'Omani Rials'}`);
+  }
+  if (baisa > 0) {
+    parts.push(`${integerToEnglishWords(baisa)} ${baisa === 1 ? 'Baisa' : 'Baisas'}`);
+  }
+
+  return `${parts.join(' and ')} Only`;
 }
 
 /**

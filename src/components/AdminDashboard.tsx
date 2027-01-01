@@ -170,6 +170,11 @@ const InvoicesPanel = lazy(() =>
 const OwnerReportsPanel = lazy(() =>
   import('./OwnerReportsPanel').then((m) => ({ default: m.OwnerReportsPanel })),
 );
+const OfficialTechnicalReportPanel = lazy(() =>
+  import('./OfficialTechnicalReportPanel').then((m) => ({
+    default: m.OfficialTechnicalReportPanel,
+  })),
+);
 const QuotationsPanel = lazy(() =>
   import('./QuotationsPanel').then((m) => ({ default: m.QuotationsPanel })),
 );
@@ -345,6 +350,7 @@ type AdminTab =
   | 'suppliers_dir'
   | 'treasury'
   | 'reports'
+  | 'official_reports'
   | 'daily_report'
   | 'technicians'
   | 'alerts'
@@ -1175,6 +1181,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           label: t('التقارير', 'Reports'),
           allowed: hasMenuPerm(currentUserProfile, isOwner, 'menu_reports', canViewTotals),
           icon: <BarChart3 className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'official_reports',
+          label: t('تقارير فنية ورسمية', 'Official Reports'),
+          allowed: hasMenuPerm(
+            currentUserProfile,
+            isOwner,
+            'menu_official_reports',
+            Boolean(
+              permissions.manageQuotations ||
+                permissions.manageMaintenance ||
+                permissions.viewDailyReport,
+            ),
+          ),
+          icon: <FileText className="h-4 w-4 shrink-0" />,
         },
       ],
     },
@@ -3300,6 +3321,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onNotify(`تم تحويل «${prod.name}» من خدمة إلى بضاعة عادية بنجاح.`, 'success');
             }}
             onNotify={onNotify}
+          />
+        </div>
+      )}
+
+      {/* OFFICIAL TECHNICAL & GOVERNMENT REPORTS TAB */}
+      {activeTab === 'official_reports' && allowedTabIds.includes('official_reports') && (
+        <div key={`official_reports-${tabRefreshKeys.official_reports || 0}`}>
+          <OfficialTechnicalReportPanel
+            customersLedger={customersLedger}
+            tickets={tickets}
+            actorName={currentUserProfile?.displayName || user.displayName || 'إدارة المركز'}
+            approvedStaffSignature={
+              usersList.find((u) => isOwnerEmail(u.email) && u.approvedSignature)?.approvedSignature ||
+              currentUserProfile?.approvedSignature ||
+              ''
+            }
+            onToast={onNotify}
           />
         </div>
       )}

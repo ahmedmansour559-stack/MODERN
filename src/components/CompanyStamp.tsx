@@ -5,10 +5,10 @@ interface CompanyStampProps {
   className?: string;
 }
 
-const STAMP_INK = '#153D8F';
-const STAMP_INK_DEEP = '#0F2E70';
-const STAMP_INK_SOFT = 'rgba(21, 61, 143, 0.045)';
-const STAMP_INK_BAND = 'rgba(21, 61, 143, 0.06)';
+const STAMP_INK = '#0C2F7A';
+const STAMP_INK_DEEP = '#071E54';
+const STAMP_INK_SOFT = 'rgba(12, 47, 122, 0.025)';
+const STAMP_INK_BAND = 'rgba(12, 47, 122, 0.032)';
 
 let cachedStampDataUrl: string | null = null;
 let cachedWithFontsLoaded = false;
@@ -135,13 +135,13 @@ function renderOfficialStampDataUrl(): string | null {
     ctx.fill();
   }
 
-  // 4. Curved English Text along Top & Bottom Arcs
+  // 4. Curved English Text along Top & Bottom Arcs (high-contrast crisp lettering)
   ctx.fillStyle = STAMP_INK_DEEP;
-  ctx.font = '700 32px "IBM Plex Sans Arabic", "Segoe UI", Arial, sans-serif';
-  drawCurvedText(ctx, 'MODERN TECHNOLOGY CENTER', cx, cy, 314, 'top', 4.5);
+  ctx.font = '800 34px "IBM Plex Sans Arabic", "Segoe UI", Arial, sans-serif';
+  drawCurvedText(ctx, 'MODERN TECHNOLOGY CENTER', cx, cy, 314, 'top', 4);
 
-  ctx.font = '700 28px "IBM Plex Sans Arabic", "Segoe UI", Arial, sans-serif';
-  drawCurvedText(ctx, 'SALALAH • SULTANATE OF OMAN', cx, cy, 314, 'bottom', 4);
+  ctx.font = '800 30px "IBM Plex Sans Arabic", "Segoe UI", Arial, sans-serif';
+  drawCurvedText(ctx, 'SALALAH • SULTANATE OF OMAN', cx, cy, 314, 'bottom', 3.6);
 
   // 5. Left & Right 8-Point Geometric Stars at 9 o'clock & 3 o'clock
   drawEightPointStar(ctx, cx - 314, cy, 17, 7.5, STAMP_INK);
@@ -189,44 +189,44 @@ function renderOfficialStampDataUrl(): string | null {
 
   ctx.restore();
 
-  // 8. Center Medallion Crisp Typography
+  // 8. Center Medallion Crisp Typography (high contrast & bolder legibility)
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
   // Top Monogram Emblem inside Inner Circle
-  ctx.fillStyle = STAMP_INK;
-  ctx.font = '700 30px "IBM Plex Mono", ui-monospace, monospace';
-  ctx.fillText('MTC', cx, cy - 154);
-  drawEightPointStar(ctx, cx - 64, cy - 155, 9, 4, STAMP_INK);
-  drawEightPointStar(ctx, cx + 64, cy - 155, 9, 4, STAMP_INK);
+  ctx.fillStyle = STAMP_INK_DEEP;
+  ctx.font = '800 34px "IBM Plex Mono", ui-monospace, monospace';
+  ctx.fillText('MTC', cx, cy - 156);
+  drawEightPointStar(ctx, cx - 68, cy - 157, 9, 4, STAMP_INK);
+  drawEightPointStar(ctx, cx + 68, cy - 157, 9, 4, STAMP_INK);
 
   // Small official label under MTC
-  ctx.font = '600 18px "IBM Plex Sans Arabic", "Segoe UI", Arial, sans-serif';
-  ctx.fillStyle = STAMP_INK;
+  ctx.font = '700 21px "IBM Plex Sans Arabic", "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = STAMP_INK_DEEP;
   ctx.fillText('ختم رسمي معتمد', cx, cy - 122);
 
   // Primary Bold Arabic Center Name (100% horizontal & natively shaped)
   ctx.direction = 'rtl';
   ctx.fillStyle = STAMP_INK_DEEP;
-  ctx.font = '700 48px "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif';
-  ctx.fillText('مركز التقنية الحديثة', cx, cy - 38, 430);
+  ctx.font = '800 52px "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif';
+  ctx.fillText('مركز التقنية الحديثة', cx, cy - 38, 444);
 
   // Arabic Location Subtitle
-  ctx.fillStyle = STAMP_INK;
-  ctx.font = '600 30px "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif';
-  ctx.fillText('صلالة — سلطنة عُمان', cx, cy + 20, 410);
+  ctx.fillStyle = STAMP_INK_DEEP;
+  ctx.font = '700 34px "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif';
+  ctx.fillText('صلالة — سلطنة عُمان', cx, cy + 22, 422);
 
   // Commercial Registration Number (Bilingual)
   ctx.direction = 'ltr';
   ctx.fillStyle = STAMP_INK_DEEP;
-  ctx.font = '700 28px "IBM Plex Mono", ui-monospace, monospace';
-  ctx.fillText('C.R: 1464308', cx, cy + 114, 370);
+  ctx.font = '800 31px "IBM Plex Mono", ui-monospace, monospace';
+  ctx.fillText('C.R: 1464308', cx, cy + 114, 385);
 
   // Arabic CR + Phone Footer inside Inner Circle
   ctx.direction = 'rtl';
-  ctx.fillStyle = STAMP_INK;
-  ctx.font = '600 22px "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif';
-  ctx.fillText('س.ت 1464308 · 99500475', cx, cy + 160, 320);
+  ctx.fillStyle = STAMP_INK_DEEP;
+  ctx.font = '700 25px "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif';
+  ctx.fillText('س.ت 1464308 · 99500475', cx, cy + 162, 345);
 
   ctx.restore();
 
@@ -277,14 +277,15 @@ export const CompanyStamp: React.FC<CompanyStampProps> = ({ size = 'md', classNa
     };
   }, []);
 
+  // Reduced by 7% for cleaner document proportions with sharper internal text
   const pixelSize =
     typeof size === 'number'
-      ? Math.max(112, Math.min(220, size))
+      ? Math.max(104, Math.min(205, Math.round(size * 0.93)))
       : size === 'sm'
-        ? 136
+        ? 126
         : size === 'lg'
-          ? 184
-          : 162;
+          ? 171
+          : 151;
 
   if (!stampUrl) {
     return (

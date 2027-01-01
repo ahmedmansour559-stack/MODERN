@@ -22,6 +22,22 @@ export interface ScannedPurchaseResult {
   items: ScannedPurchaseItem[];
 }
 
+export interface ScannedQuotationItem {
+  matchedProductId?: string;
+  name: string;
+  unit?: string;
+  qty: number;
+  unitPrice: number;
+}
+
+export interface ScannedQuotationResult {
+  customerName?: string;
+  customerPhone?: string;
+  customerCompany?: string;
+  notes?: string;
+  items: ScannedQuotationItem[];
+}
+
 export interface ScannedExpenseResult {
   title: string;
   category: string;
@@ -321,7 +337,7 @@ export type ScanApiResponse<T> =
   | { ok: false; code: string; message: string };
 
 export async function scanDocumentWithAI<T>(
-  mode: 'purchase' | 'expense',
+  mode: 'purchase' | 'expense' | 'quotation',
   filesInput: File | File[],
   context?: ScanCatalogContext,
   options?: { enhanceDocument?: boolean },

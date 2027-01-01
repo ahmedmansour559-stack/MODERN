@@ -4,19 +4,24 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  CheckSquare,
   ChevronDown,
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
+  FileUp,
+  GripVertical,
   Loader2,
   MessageCircle,
+  Move,
   PackagePlus,
   Palette,
   PenLine,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   Trash2,
   X,
@@ -28,7 +33,10 @@ import { auth, db } from '../lib/firebase';
 import { normalizeWaPhone, sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
 import { buildQuotationSignUrl } from '../lib/remoteSignLink';
+import { parseQuotationFile } from '../lib/quotationFileImport';
+import { findBestCatalogProduct, type ScannedQuotationResult } from '../lib/documentScanner';
 import { A4PreviewViewport } from './A4PreviewViewport';
+import { CameraScanButton } from './CameraScanButton';
 import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
 import type { VoiceQuotationResult } from './VoiceCommandButton';
 import { resolveSmartVoiceItems } from '../lib/voiceSmartBundle';
@@ -48,6 +56,7 @@ import {
 } from '../types';
 import { CompanyStamp } from './CompanyStamp';
 import {
+  amountToEnglishOMR,
   MtcBrandCrest,
   QUOTATION_THEMES,
   StationeryFooterBar,
@@ -153,6 +162,147 @@ function normalizeQuotationCode(raw: string): string {
   return generateCode('QUO');
 }
 
+interface QuotationCommercialTerm {
+  id: string;
+  label: string;
+  text: string;
+  defaultChecked?: boolean;
+}
+
+const QUOTATION_COMMERCIAL_TERMS: QuotationCommercialTerm[] = [
+  {
+    id: 'validity_7',
+    label: 'صلاحية 7 أيام',
+    text: 'الأسعار سارية لمدة 7 أيام من تاريخ إصدار عرض السعر.',
+    defaultChecked: true,
+  },
+  {
+    id: 'validity_15',
+    label: 'صلاحية 15 يوماً',
+    text: 'الأسعار سارية لمدة 15 يوماً من تاريخ إصدار عرض السعر.',
+  },
+  {
+    id: 'vat_excl',
+    label: 'غير شامل VAT',
+    text: 'الأسعار المذكورة غير شاملة ضريبة القيمة المضافة (VAT 5%).',
+  },
+  {
+    id: 'vat_incl',
+    label: 'شامل VAT 5%',
+    text: 'الأسعار المذكورة شاملة ضريبة القيمة المضافة (VAT 5%).',
+  },
+  {
+    id: 'warranty_1y',
+    label: 'ضمان سنة ضد عيوب الصناعة',
+    text: 'يشمل العرض ضماناً رسمياً لمدة سنة واحدة ضد عيوب الصناعة فقط (ولا يشمل الكسر أو السوائل أو سوء الاستخدام أو تذبذب الكهرباء).',
+    defaultChecked: true,
+  },
+  {
+    id: 'delivery_salalah',
+    label: 'التوريد والتركيب (1-3 أيام)',
+    text: 'التوريد والتركيب والتشغيل داخل ولاية صلالة خلال 1 إلى 3 أيام عمل من تاريخ التعميد.',
+  },
+  {
+    id: 'payment_50_50',
+    label: 'دفع 50% مقدم و50% عند التسليم',
+    text: 'شروط الدفع: 50% دفعة مقدمة عند التعميد و50% عند التسليم والتشغيل.',
+  },
+  {
+    id: 'payment_cash',
+    label: 'دفع نقدي / تحويل قبل التسليم',
+    text: 'الدفع نقداً أو بتحويل بنكي قبل التسليم.',
+  },
+  {
+    id: 'payment_gov_15',
+    label: 'دفع خلال 15 يوماً (جهات حكومية)',
+    text: 'للجهات الحكومية والشركات: السداد خلال 15 يوماً من تاريخ التسليم والفوترة الرسمية.',
+  },
+  {
+    id: 'stock_subject',
+    label: 'خاضع لتوفر المخزون',
+    text: 'التوريد خاضع لتوفر الأصناف بالمخزون وقت تأكيد الطلب.',
+  },
+  {
+    id: 'support_30d',
+    label: 'دعم فني وتدريب 30 يوماً',
+    text: 'يشمل العرض تدريباً أساسياً ودعماً فنياً مجانياً لمدة 30 يوماً بعد التسليم والتركيب.',
+  },
+  {
+    id: 'extra_works',
+    label: 'الأعمال الإضافية منفصلة',
+    text: 'أي تمديدات كوابل أو أعمال إضافية خارج البنود المذكورة تُحتسب بتكلفة منفصلة بعد موافقة العميل.',
+  },
+];
+
+const DEFAULT_SELECTED_TERM_IDS = QUOTATION_COMMERCIAL_TERMS.filter((t) => t.defaultChecked).map(
+  (t) => t.id,
+);
+
+function buildNotesFromTerms(selectedIds: string[], customText: string): string {
+  const lines: string[] = [];
+  for (const term of QUOTATION_COMMERCIAL_TERMS) {
+    if (selectedIds.includes(term.id)) lines.push(term.text);
+  }
+  const trimmedCustom = customText.trim();
+  if (trimmedCustom) lines.push(trimmedCustom);
+  return lines.join('\n');
+}
+
+function parseNotesToTerms(rawNotes: string): { selectedIds: string[]; customText: string } {
+  const lines = String(rawNotes || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\d+[\)\.\-]\s*/, '').replace(/^[•\-]\s*/, '').trim())
+    .filter(Boolean);
+  const selectedIds: string[] = [];
+  const remaining: string[] = [];
+  for (const line of lines) {
+    const matched = QUOTATION_COMMERCIAL_TERMS.find((t) => t.text === line);
+    if (matched) {
+      if (!selectedIds.includes(matched.id)) selectedIds.push(matched.id);
+    } else {
+      remaining.push(line);
+    }
+  }
+  return { selectedIds, customText: remaining.join('\n') };
+}
+
+type QuoteSectionKey = 'header' | 'kpi' | 'client' | 'items' | 'totals' | 'signatures';
+const DEFAULT_QUOTE_SECTION_ORDER: QuoteSectionKey[] = [
+  'header',
+  'kpi',
+  'client',
+  'items',
+  'totals',
+  'signatures',
+];
+const QUOTE_SECTION_LABELS: Record<QuoteSectionKey, string> = {
+  header: 'الترويسة والعنوان',
+  kpi: 'شريط الملخص والرقم',
+  client: 'بيانات العميل والحالة',
+  items: 'جدول الأصناف',
+  totals: 'الشروط والإجماليات',
+  signatures: 'التوقيعات والختم',
+};
+const QUOTE_LAYOUT_STORAGE_KEY = 'mtc_quotation_layout_order_v1';
+
+function loadSavedQuoteOrder(): QuoteSectionKey[] {
+  try {
+    const raw = localStorage.getItem(QUOTE_LAYOUT_STORAGE_KEY);
+    if (!raw) return DEFAULT_QUOTE_SECTION_ORDER;
+    const parsed = JSON.parse(raw);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === DEFAULT_QUOTE_SECTION_ORDER.length &&
+      DEFAULT_QUOTE_SECTION_ORDER.every((k) => parsed.includes(k))
+    ) {
+      return parsed as QuoteSectionKey[];
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_QUOTE_SECTION_ORDER;
+}
+
 export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   quotations,
   products,
@@ -208,7 +358,12 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
   );
   const [status, setStatus] = useState<QuotationStatus>('sent');
-  const [notes, setNotes] = useState('الأسعار سارية لمدة 7 أيام من تاريخ إصدار عرض السعر.');
+  const [selectedTermIds, setSelectedTermIds] = useState<string[]>(() => DEFAULT_SELECTED_TERM_IDS);
+  const [customTermsNote, setCustomTermsNote] = useState('');
+  const [termsPanelOpen, setTermsPanelOpen] = useState(false);
+  const [notes, setNotes] = useState(() => buildNotesFromTerms(DEFAULT_SELECTED_TERM_IDS, ''));
+  const [importingFile, setImportingFile] = useState(false);
+  const fileImportInputRef = useRef<HTMLInputElement | null>(null);
 
   // Quick Entry Bar
   const [quickQuery, setQuickQuery] = useState('');
@@ -259,7 +414,265 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   const [sharingPdf, setSharingPdf] = useState(false);
   const [showStamp, setShowStamp] = useState(true);
   const [showElectronicSignature, setShowElectronicSignature] = useState(true);
+  const [previewVatEnabled, setPreviewVatEnabled] = useState(false);
+  const [previewVatPercent, setPreviewVatPercent] = useState(5);
+  const [quoteSectionOrder, setQuoteSectionOrder] = useState<QuoteSectionKey[]>(() =>
+    loadSavedQuoteOrder(),
+  );
+  const [quoteReorderMode, setQuoteReorderMode] = useState(false);
+  const [draggedQuoteSection, setDraggedQuoteSection] = useState<QuoteSectionKey | null>(null);
   const [mobilePreviewOptionsOpen, setMobilePreviewOptionsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!previewQuotation) return;
+    const initRate = Math.max(0, Number(previewQuotation.taxPercent) || 0);
+    setPreviewVatEnabled(initRate > 0 || (Number(previewQuotation.taxAmount) || 0) > 0);
+    setPreviewVatPercent(initRate > 0 ? initRate : 5);
+  }, [previewQuotation?.id, previewQuotation?.taxPercent, previewQuotation?.taxAmount]);
+
+  const updateQuoteSectionOrder = (next: QuoteSectionKey[]) => {
+    setQuoteSectionOrder(next);
+    try {
+      localStorage.setItem(QUOTE_LAYOUT_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const moveQuoteSectionBy = (key: QuoteSectionKey, delta: -1 | 1) => {
+    const idx = quoteSectionOrder.indexOf(key);
+    if (idx < 0) return;
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= quoteSectionOrder.length) return;
+    const next = [...quoteSectionOrder];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    updateQuoteSectionOrder(next);
+  };
+
+  const reorderQuoteSectionTo = (fromKey: QuoteSectionKey, toKey: QuoteSectionKey) => {
+    if (fromKey === toKey) return;
+    const fromIdx = quoteSectionOrder.indexOf(fromKey);
+    const toIdx = quoteSectionOrder.indexOf(toKey);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = [...quoteSectionOrder];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    updateQuoteSectionOrder(next);
+  };
+
+  const isCustomQuoteOrder = quoteSectionOrder.some(
+    (k, i) => k !== DEFAULT_QUOTE_SECTION_ORDER[i],
+  );
+
+  const renderMovableQuoteSection = (key: QuoteSectionKey, content: React.ReactNode) => {
+    const idx = quoteSectionOrder.indexOf(key);
+    const isDragging = draggedQuoteSection === key;
+    return (
+      <div
+        key={key}
+        draggable
+        onDragStart={(e) => {
+          setDraggedQuoteSection(key);
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', key);
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const sourceKey = (draggedQuoteSection ||
+            e.dataTransfer.getData('text/plain')) as QuoteSectionKey;
+          if (sourceKey && DEFAULT_QUOTE_SECTION_ORDER.includes(sourceKey)) {
+            reorderQuoteSectionTo(sourceKey, key);
+          }
+          setDraggedQuoteSection(null);
+        }}
+        onDragEnd={() => setDraggedQuoteSection(null)}
+        className={`group relative transition-all ${
+          quoteReorderMode
+            ? 'rounded-lg border border-dashed border-sky-400 p-1.5 hover:border-sky-600 bg-sky-50/15'
+            : 'hover:ring-1 hover:ring-sky-200/80 hover:rounded-lg'
+        } ${isDragging ? 'opacity-45 scale-[0.99]' : ''}`}
+      >
+        <div
+          className={`no-print absolute -top-2.5 left-2 z-20 flex items-center gap-1 rounded-full border border-sky-300 bg-white/95 px-2 py-0.5 text-[10px] font-bold text-sky-900 shadow-xs transition-opacity ${
+            quoteReorderMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
+          <span className="inline-flex items-center gap-0.5 cursor-grab active:cursor-grabbing" title="اسحب لتغيير مكان القسم">
+            <GripVertical className="h-3 w-3 text-sky-600" />
+            <span>{QUOTE_SECTION_LABELS[key]}</span>
+          </span>
+          <button
+            type="button"
+            disabled={idx <= 0}
+            onClick={(e) => {
+              e.stopPropagation();
+              moveQuoteSectionBy(key, -1);
+            }}
+            title="تحريك لأعلى"
+            className="rounded p-0.5 hover:bg-sky-100 disabled:opacity-30"
+          >
+            <ArrowUp className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            disabled={idx >= quoteSectionOrder.length - 1}
+            onClick={(e) => {
+              e.stopPropagation();
+              moveQuoteSectionBy(key, 1);
+            }}
+            title="تحريك لأسفل"
+            className="rounded p-0.5 hover:bg-sky-100 disabled:opacity-30"
+          >
+            <ArrowDown className="h-3 w-3" />
+          </button>
+        </div>
+        {content}
+      </div>
+    );
+  };
+
+  const toggleCommercialTerm = (termId: string) => {
+    setSelectedTermIds((prev) => {
+      const exists = prev.includes(termId);
+      const next = exists ? prev.filter((id) => id !== termId) : [...prev, termId];
+      setNotes(buildNotesFromTerms(next, customTermsNote));
+      return next;
+    });
+  };
+
+  const handleCustomTermsChange = (val: string) => {
+    setCustomTermsNote(val);
+    setNotes(buildNotesFromTerms(selectedTermIds, val));
+  };
+
+  const appendImportedQuotationItems = useCallback(
+    (
+      importedItems: Array<{ matchedProductId?: string; description: string; qty: number; unitPrice: number }>,
+      meta?: { customerName?: string; customerPhone?: string; customerCompany?: string; notes?: string },
+      sourceLabel = 'الملف',
+    ) => {
+      if (meta?.customerName && !customerName.trim()) setCustomerName(meta.customerName);
+      if (meta?.customerPhone && !customerPhone.trim()) setCustomerPhone(meta.customerPhone);
+      if (meta?.customerCompany && !customerCompany.trim()) setCustomerCompany(meta.customerCompany);
+      if (meta?.notes && !customTermsNote.trim()) {
+        setCustomTermsNote(meta.notes);
+        setNotes(buildNotesFromTerms(selectedTermIds, meta.notes));
+      }
+
+      const vatVal = vatEnabled ? Math.max(0, Math.min(30, Number(vatPercent) || 0)) : 0;
+      const nextRows: QuoteLineRow[] = importedItems
+        .filter((it) => it.description.trim().length > 0)
+        .map((it) => {
+          const matched = findBestCatalogProduct(it.description, products, it.matchedProductId);
+          const price =
+            Number(it.unitPrice) > 0
+              ? Number(it.unitPrice)
+              : matched
+                ? Number(matched.price) || 0
+                : 0;
+          return {
+            uid: makeUid(),
+            productId: matched?.id || '',
+            sku: generateSmartProductCode(matched?.name || it.description, matched?.brand),
+            name: matched ? matched.name : it.description.trim().slice(0, 180),
+            unit: matched && !isServiceProduct(matched) ? 'قطعة' : 'خدمة',
+            available: matched?.stockQty ?? 0,
+            costPrice: matched ? Number(matched.costPrice) || 0 : 0,
+            qty: Math.max(0.1, Number(it.qty) || 1),
+            price: round3(price),
+            discount: 0,
+            taxPercent: vatVal,
+          };
+        });
+
+      if (nextRows.length === 0) {
+        onToast(`لم يتم العثور على بنود صالحة في ${sourceLabel}.`, 'warning');
+        return;
+      }
+
+      setRows((prev) => {
+        const merged = [...prev, ...nextRows];
+        setSelectedRowIdx(merged.length - 1);
+        return merged;
+      });
+      setViewMode('sahl');
+      onToast(
+        `تم استيراد ${nextRows.length} صنف من ${sourceLabel} — راجع الأسعار والكميات ثم احفظ عرض السعر.`,
+        'success',
+      );
+    },
+    [
+      customerName,
+      customerPhone,
+      customerCompany,
+      customTermsNote,
+      selectedTermIds,
+      vatEnabled,
+      vatPercent,
+      products,
+      onToast,
+    ],
+  );
+
+  const handleScannedQuotation = useCallback(
+    (data: ScannedQuotationResult) => {
+      const mapped = (data.items || []).map((it) => ({
+        matchedProductId: it.matchedProductId,
+        description: it.name,
+        qty: it.qty || 1,
+        unitPrice: it.unitPrice || 0,
+      }));
+      appendImportedQuotationItems(
+        mapped,
+        {
+          customerName: data.customerName,
+          customerPhone: data.customerPhone,
+          customerCompany: data.customerCompany,
+          notes: data.notes,
+        },
+        'الصورة',
+      );
+    },
+    [appendImportedQuotationItems],
+  );
+
+  const handleImportQuoteFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportingFile(true);
+    try {
+      const parsed = await parseQuotationFile(file);
+      appendImportedQuotationItems(
+        parsed.items,
+        {
+          customerName: parsed.customerName,
+          customerPhone: parsed.customerPhone,
+          notes: parsed.notes,
+        },
+        parsed.sourceType === 'word' ? 'ملف Word' : 'ملف Excel',
+      );
+    } catch (err) {
+      onToast(
+        err instanceof Error ? err.message : 'تعذّر استيراد الملف — تأكد من صيغته (.xlsx / .docx).',
+        'error',
+      );
+    } finally {
+      setImportingFile(false);
+    }
+  };
+
+  const scanCatalogContext = useMemo(
+    () => ({
+      products: products.slice(0, 350).map((p) => ({ id: p.id, name: p.name, brand: p.brand })),
+    }),
+    [products],
+  );
   const [quoteThemeId, setQuoteThemeId] = useState<QuotationThemeId>(() => {
     try {
       const saved = localStorage.getItem('mtc_quotation_theme_v1') as QuotationThemeId | null;
@@ -346,6 +759,9 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       setCustomerCompany(q.customerCompany || '');
       setValidUntil(q.validUntil || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
       setStatus(q.status);
+      const parsedTerms = parseNotesToTerms(q.notes || '');
+      setSelectedTermIds(parsedTerms.selectedIds);
+      setCustomTermsNote(parsedTerms.customText);
       setNotes(q.notes || '');
       const pct = Number(q.taxPercent || 0);
       setVatEnabled(pct > 0);
@@ -388,7 +804,9 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     setCustomerCompany('');
     setValidUntil(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
     setStatus('sent');
-    setNotes('الأسعار سارية لمدة 7 أيام من تاريخ إصدار عرض السعر.');
+    setSelectedTermIds(DEFAULT_SELECTED_TERM_IDS);
+    setCustomTermsNote('');
+    setNotes(buildNotesFromTerms(DEFAULT_SELECTED_TERM_IDS, ''));
     setRows([]);
     setSelectedRowIdx(-1);
     setDiscountAmount('0');
@@ -1149,6 +1567,40 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
           </div>
         </div>
 
+        {viewMode === 'sahl' && (
+          <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto justify-end">
+            <input
+              ref={fileImportInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv,.docx"
+              onChange={handleImportQuoteFile}
+              className="hidden"
+            />
+            <CameraScanButton
+              mode="quotation"
+              compact
+              label="استيراد من صورة"
+              catalogContext={scanCatalogContext}
+              onScannedQuotation={handleScannedQuotation}
+              onNotify={onToast}
+            />
+            <button
+              type="button"
+              disabled={importingFile}
+              onClick={() => fileImportInputRef.current?.click()}
+              title="استيراد بنود عرض السعر من ملف Excel (.xlsx/.xls/.csv) أو Word (.docx)"
+              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60 whitespace-nowrap"
+            >
+              {importingFile ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-700" />
+              ) : (
+                <FileUp className="h-3.5 w-3.5 text-emerald-700" />
+              )}
+              <span>استيراد Excel / Word</span>
+            </button>
+          </div>
+        )}
+
         {viewMode === 'list' && (
           <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
             <div className="relative flex-1 sm:w-64">
@@ -1861,13 +2313,94 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
               <span className="text-slate-500">%</span>
             </div>
 
+            <button
+              type="button"
+              onClick={() => setTermsPanelOpen((v) => !v)}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-extrabold transition-colors whitespace-nowrap ${
+                termsPanelOpen
+                  ? 'border-sky-600 bg-sky-600 text-white'
+                  : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+              }`}
+            >
+              <CheckSquare className="h-3.5 w-3.5" />
+              <span>الشروط التجارية ({selectedTermIds.length})</span>
+            </button>
+
             <input
               type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="ملاحظات وشروط عرض السعر..."
-              className="flex-1 min-w-[160px] h-7 rounded-md border border-slate-300 bg-white px-2 text-xs focus:border-sky-600 focus:outline-none"
+              value={customTermsNote}
+              onChange={(e) => handleCustomTermsChange(e.target.value)}
+              placeholder="ملاحظة إضافية مخصصة (اختياري)..."
+              className="flex-1 min-w-[150px] h-7 rounded-md border border-slate-300 bg-white px-2 text-xs focus:border-sky-600 focus:outline-none"
             />
+
+            {termsPanelOpen && (
+              <div className="w-full rounded-xl border border-sky-200 bg-sky-50/40 p-2.5 space-y-2 mt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11.5px] font-extrabold text-sky-950">
+                    اختر البنود التجارية التي ستظهر في عرض السعر المطبوع:
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allIds = QUOTATION_COMMERCIAL_TERMS.map((t) => t.id);
+                        setSelectedTermIds(allIds);
+                        setNotes(buildNotesFromTerms(allIds, customTermsNote));
+                      }}
+                      className="text-[11px] font-bold text-sky-700 hover:underline"
+                    >
+                      تحديد الكل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedTermIds([]);
+                        setNotes(buildNotesFromTerms([], customTermsNote));
+                      }}
+                      className="text-[11px] font-bold text-rose-700 hover:underline"
+                    >
+                      إلغاء الكل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTermsPanelOpen(false)}
+                      className="rounded-md bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white"
+                    >
+                      تم
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                  {QUOTATION_COMMERCIAL_TERMS.map((term) => {
+                    const checked = selectedTermIds.includes(term.id);
+                    return (
+                      <label
+                        key={term.id}
+                        className={`flex items-start gap-2 rounded-lg border px-2 py-1.5 cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-sky-400 bg-white text-slate-900 shadow-2xs'
+                            : 'border-slate-200 bg-white/70 text-slate-600 hover:border-sky-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleCommercialTerm(term.id)}
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-sky-600"
+                        />
+                        <span className="min-w-0 leading-snug">
+                          <span className="block text-[11px] font-extrabold text-slate-900">
+                            {term.label}
+                          </span>
+                          <span className="block text-[10px] text-slate-500">{term.text}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="flex lg:hidden items-center gap-1.5 w-full pt-1">
               <button
@@ -2142,6 +2675,56 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
+                    <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50/90 px-2.5 py-1 text-xs font-bold text-amber-950 min-h-[36px] whitespace-nowrap">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={previewVatEnabled}
+                          onChange={(e) => setPreviewVatEnabled(e.target.checked)}
+                          className="h-4 w-4 accent-amber-600"
+                        />
+                        <span>ضريبة VAT</span>
+                      </label>
+                      {previewVatEnabled && (
+                        <div className="inline-flex items-center gap-0.5 border-r border-amber-300/80 pr-1.5 mr-0.5">
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={0.5}
+                            value={previewVatPercent}
+                            onChange={(e) =>
+                              setPreviewVatPercent(Math.max(0, Number(e.target.value) || 0))
+                            }
+                            className="w-11 rounded border border-amber-300 bg-white px-1 py-0.5 text-center font-mono text-[11px] font-bold text-slate-900 focus:outline-none"
+                          />
+                          <span className="text-[10px] font-mono">%</span>
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQuoteReorderMode((p) => !p)}
+                      title="تفعيل أو إيقاف تحريك وترتيب أقسام عرض السعر"
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold min-h-[36px] whitespace-nowrap transition-colors ${
+                        quoteReorderMode
+                          ? 'border-sky-600 bg-sky-600 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-sky-300 hover:text-sky-700'
+                      }`}
+                    >
+                      <Move className="h-3.5 w-3.5" />
+                      تحريك التصميم
+                    </button>
+                    {isCustomQuoteOrder && (
+                      <button
+                        type="button"
+                        onClick={() => updateQuoteSectionOrder(DEFAULT_QUOTE_SECTION_ORDER)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-600 hover:text-rose-700 hover:border-rose-300 min-h-[36px] whitespace-nowrap"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        إعادة الترتيب
+                      </button>
+                    )}
                     <label className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50/80 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-sky-900 cursor-pointer select-none min-h-[36px]">
                       <input
                         type="checkbox"
@@ -2285,227 +2868,292 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
               <A4PreviewViewport
                 titleHint={`معاينة عرض السعر (${previewQuotation.customerName}) · ${previewQuotation.items.length} صنف`}
               >
-                <div
-                  id="printable-quotation"
-                  className="a4-sheet rounded-sm border border-slate-300 shadow-lg pt-0 px-5 pb-5 sm:pt-0 sm:px-[8mm] sm:pb-[8mm] bg-white text-slate-900"
-                >
-                  <div className="space-y-3">
-                    <div
-                      className={`overflow-hidden rounded-b-xl ${activeQuoteTheme.bannerBg} ${
-                        activeQuoteTheme.isLightBanner ? 'border-2 border-neutral-900' : ''
-                      }`}
-                    >
-                      <div className={`h-1 w-full ${activeQuoteTheme.bannerAccentBar}`} />
-                      <div className="px-5 py-3 space-y-2.5">
-                        <div className="flex items-start justify-between gap-4">
-                          <div className="flex items-start gap-3">
-                            <MtcBrandCrest
-                              bg={activeQuoteTheme.crestBg}
-                              stroke={activeQuoteTheme.crestStroke}
-                              text={activeQuoteTheme.crestText}
-                              size={48}
-                            />
-                            <div className="space-y-0.5">
-                              <h1 className={`text-[19px] font-black leading-tight ${activeQuoteTheme.bannerTitle}`}>
-                                {SHOP_INFO.name}
-                              </h1>
-                              <p dir="ltr" className={`text-[11px] font-extrabold uppercase tracking-wider text-right ${activeQuoteTheme.bannerGoldText}`}>
-                                {SHOP_INFO.nameEn}
+                {(() => {
+                  const qTaxRate = previewVatEnabled ? Math.max(0, Number(previewVatPercent) || 0) : 0;
+                  const qSubtotal =
+                    Number(previewQuotation.subtotal) > 0
+                      ? Number(previewQuotation.subtotal)
+                      : (previewQuotation.items || []).reduce(
+                          (s, it) => s + Number(it.qty || 0) * Number(it.unitPrice || 0),
+                          0,
+                        );
+                  const qNet = Math.max(
+                    0,
+                    Number((qSubtotal - (Number(previewQuotation.discount) || 0)).toFixed(3)),
+                  );
+                  const qTaxAmt =
+                    qTaxRate > 0 ? Number(((qNet * qTaxRate) / 100).toFixed(3)) : 0;
+                  const qGrandTotal = Number((qNet + qTaxAmt).toFixed(3));
+                  const qAmountEn = amountToEnglishOMR(qGrandTotal);
+                  const qTermLines = String(previewQuotation.notes || '')
+                    .split(/\r?\n/)
+                    .map((l) => l.trim())
+                    .filter(Boolean);
+
+                  const quoteSectionsMap: Record<QuoteSectionKey, React.ReactNode> = {
+                    header: (
+                      <div className={`overflow-hidden rounded-lg border border-slate-300 ${activeQuoteTheme.bannerBg}`}>
+                        <div className={`h-1 w-full ${activeQuoteTheme.bannerAccentBar}`} />
+                        <div className="px-4 py-2.5 space-y-2">
+                          <div className="flex items-start justify-between gap-4">
+                            <div className="flex items-start gap-3">
+                              <MtcBrandCrest
+                                bg={activeQuoteTheme.crestBg}
+                                stroke={activeQuoteTheme.crestStroke}
+                                text={activeQuoteTheme.crestText}
+                                size={46}
+                              />
+                              <div className="space-y-0.5">
+                                <h1 className={`text-[18px] font-black leading-tight ${activeQuoteTheme.bannerTitle}`}>
+                                  {SHOP_INFO.name}
+                                </h1>
+                                <p dir="ltr" className={`text-[11px] font-extrabold uppercase tracking-wider text-right ${activeQuoteTheme.bannerGoldText}`}>
+                                  {SHOP_INFO.nameEn}
+                                </p>
+                                <p className={`text-[10px] ${activeQuoteTheme.bannerSub}`}>
+                                  {SHOP_INFO.crLabelAr} · <span dir="ltr" className="font-mono">{SHOP_INFO.crLabelEn}</span>
+                                </p>
+                              </div>
+                            </div>
+                            <div dir="ltr" className="text-left shrink-0">
+                              <p className={`text-[20px] font-black tracking-tight leading-tight ${activeQuoteTheme.bannerTitle}`}>
+                                QUOTATION
                               </p>
-                              <p className={`text-[10px] ${activeQuoteTheme.bannerSub}`}>
-                                {SHOP_INFO.crLabelAr} · <span dir="ltr" className="font-mono">{SHOP_INFO.crLabelEn}</span>
+                              <p dir="rtl" className={`text-[14px] font-black text-left ${activeQuoteTheme.bannerGoldText}`}>
+                                عرض سعر
                               </p>
                             </div>
                           </div>
-                          <div dir="ltr" className="text-left shrink-0">
-                            <p className={`text-[9.5px] font-extrabold tracking-[0.2em] uppercase ${activeQuoteTheme.bannerGoldText}`}>
-                              COMMERCIAL PROPOSAL
-                            </p>
-                            <p className={`text-[20px] font-black tracking-tight leading-tight ${activeQuoteTheme.bannerTitle}`}>
-                              QUOTATION
-                            </p>
-                            <p dir="rtl" className={`text-[11px] font-bold text-left ${activeQuoteTheme.bannerSub}`}>
-                              عرض سعر فني ومالي معتمد
-                            </p>
+                          <div className="pt-1.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600">
+                            <span>{SHOP_INFO.addressAr}</span>
+                            <span dir="ltr" className="font-mono tabular-nums font-semibold">
+                              Tel: {SHOP_INFO.phonesLine} · {SHOP_INFO.email}
+                            </span>
                           </div>
                         </div>
-                        <div
-                          className={`pt-2 border-t ${
-                            activeQuoteTheme.isLightBanner ? 'border-neutral-200' : 'border-white/15'
-                          } flex flex-wrap items-center justify-between gap-2 text-[10px] ${activeQuoteTheme.bannerSub}`}
-                        >
-                          <span>{SHOP_INFO.addressAr}</span>
-                          <span dir="ltr" className="font-mono tabular-nums font-semibold">
-                            Tel: {SHOP_INFO.phonesLine} · {SHOP_INFO.email}
+                      </div>
+                    ),
+                    kpi: (
+                      <div className={`grid grid-cols-4 divide-x divide-x-reverse rounded-lg border ${activeQuoteTheme.kpiStripBorder} bg-white overflow-hidden text-[11px]`}>
+                        <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">رقم العرض:</span>
+                          <span dir="ltr" className={`font-mono text-xs font-black ${activeQuoteTheme.kpiAccent}`}>
+                            {previewQuotation.quotationCode}
+                          </span>
+                        </div>
+                        <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">التاريخ:</span>
+                          <span className="text-[11px] font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                            {formatShortDate(previewQuotation.createdAt)}
+                          </span>
+                        </div>
+                        <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">الصلاحية:</span>
+                          <span className={`text-[11px] font-extrabold tabular-nums truncate ${activeQuoteTheme.kpiAccent}`}>
+                            {previewQuotation.validUntil || '7 أيام'}
+                          </span>
+                        </div>
+                        <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">الإجمالي:</span>
+                          <span className={`font-mono text-xs font-black tabular-nums whitespace-nowrap ${activeQuoteTheme.kpiAccent}`}>
+                            {formatOMR(qGrandTotal)}
                           </span>
                         </div>
                       </div>
-                      <div className={`h-0.5 w-full ${activeQuoteTheme.bannerAccentBar}`} />
-                    </div>
-
-                    <div className={`grid grid-cols-4 divide-x divide-x-reverse rounded-lg border ${activeQuoteTheme.kpiStripBorder} bg-white overflow-hidden text-[11px]`}>
-                      <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
-                        <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">رقم العرض:</span>
-                        <span dir="ltr" className={`font-mono text-xs font-black ${activeQuoteTheme.kpiAccent}`}>
-                          {previewQuotation.quotationCode}
-                        </span>
-                      </div>
-                      <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
-                        <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">التاريخ:</span>
-                        <span className="text-[11px] font-bold text-slate-900 tabular-nums whitespace-nowrap">
-                          {formatShortDate(previewQuotation.createdAt)}
-                        </span>
-                      </div>
-                      <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
-                        <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">الصلاحية:</span>
-                        <span className={`text-[11px] font-extrabold tabular-nums truncate ${activeQuoteTheme.kpiAccent}`}>
-                          {previewQuotation.validUntil || '7 أيام'}
-                        </span>
-                      </div>
-                      <div className="px-2.5 py-1.5 flex items-center justify-between gap-1">
-                        <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">الإجمالي:</span>
-                        <span className={`font-mono text-xs font-black tabular-nums whitespace-nowrap ${activeQuoteTheme.kpiAccent}`}>
-                          {formatOMR(previewQuotation.totalAmount)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-12 gap-3 text-[11px]">
-                      <div className={`col-span-7 rounded-lg border ${activeQuoteTheme.clientCardBorder} bg-white px-3 py-2 space-y-0.5`}>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap shrink-0">العميل / Customer:</span>
-                          <span className="text-[13px] font-black text-slate-950 truncate">{previewQuotation.customerName}</span>
+                    ),
+                    client: (
+                      <div className="grid grid-cols-12 gap-3 text-[11px]">
+                        <div className={`col-span-7 rounded-lg border ${activeQuoteTheme.clientCardBorder} bg-white px-3 py-1.5 space-y-0.5`}>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap shrink-0">العميل / Customer:</span>
+                            <span className="text-[13px] font-black text-slate-950 truncate">{previewQuotation.customerName}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                            <span className="inline-flex items-center gap-1">
+                              <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">الهاتف / Tel:</span>
+                              <span dir="ltr" className="font-mono font-semibold text-slate-700 tabular-nums">{previewQuotation.customerPhone}</span>
+                            </span>
+                            {previewQuotation.customerCompany && (
+                              <span className="text-slate-600 font-semibold truncate">· {previewQuotation.customerCompany}</span>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                          <span className="inline-flex items-center gap-1">
-                            <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">الهاتف / Tel:</span>
-                            <span dir="ltr" className="font-mono font-semibold text-slate-700 tabular-nums">{previewQuotation.customerPhone}</span>
-                          </span>
-                          {previewQuotation.customerCompany && (
-                            <span className="text-slate-600 font-semibold truncate">· {previewQuotation.customerCompany}</span>
-                          )}
+                        <div className={`col-span-5 rounded-lg border ${activeQuoteTheme.clientCardBorder} bg-white px-3 py-1.5 space-y-0.5`}>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-500 whitespace-nowrap">حالة العرض:</span>
+                            <span className="font-bold text-slate-900">{QUOTATION_STATUS_LABELS[previewQuotation.status]}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-500 whitespace-nowrap">معدّ العرض:</span>
+                            <span className="font-bold text-slate-900 truncate">{previewQuotation.createdByName}</span>
+                          </div>
                         </div>
                       </div>
-                      <div className={`col-span-5 rounded-lg border ${activeQuoteTheme.clientCardBorder} bg-white px-3 py-2 space-y-0.5`}>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500 whitespace-nowrap">حالة العرض:</span>
-                          <span className="font-bold text-slate-900">{QUOTATION_STATUS_LABELS[previewQuotation.status]}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500 whitespace-nowrap">معدّ العرض:</span>
-                          <span className="font-bold text-slate-900 truncate">{previewQuotation.createdByName}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="overflow-hidden rounded-lg border border-slate-200">
-                      <table className="w-full border-collapse text-xs">
-                        <thead>
-                          <tr className={`${activeQuoteTheme.tableHeadBg} ${activeQuoteTheme.tableHeadText} border-b-2 ${activeQuoteTheme.tableHeadBorder}`}>
-                            <th className="py-3 px-3 text-center w-10 font-bold">#</th>
-                            <th className="py-3 px-3 text-start font-bold">البند والمواصفات الفنية / Scope</th>
-                            <th className="py-3 px-3 text-center w-20 font-bold">الكمية</th>
-                            <th className="py-3 px-3 text-end w-28 font-bold">سعر الوحدة</th>
-                            <th className="py-3 px-3 text-end w-32 font-bold">الإجمالي</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200">
-                          {previewQuotation.items.map((it, idx) => (
-                            <tr key={idx} className={idx % 2 === 1 ? activeQuoteTheme.tableStripeBg : 'bg-white'}>
-                              <td className="py-3 px-3 text-center font-mono text-[11px] font-semibold text-slate-500">{String(idx + 1).padStart(2, '0')}</td>
-                              <td className="py-3 px-3 font-semibold text-slate-900 leading-relaxed">{it.description}</td>
-                              <td className="py-3 px-3 text-center font-mono font-semibold text-slate-800">{it.qty}</td>
-                              <td className="py-3 px-3 text-end font-mono text-slate-700 whitespace-nowrap">{formatOMR(it.unitPrice)}</td>
-                              <td className="py-3 px-3 text-end font-mono font-bold text-slate-950 whitespace-nowrap">{formatOMR(it.qty * it.unitPrice)}</td>
+                    ),
+                    items: (
+                      <div className="overflow-hidden rounded-lg border border-slate-300">
+                        <table className="w-full border-collapse text-[11.5px]">
+                          <thead>
+                            <tr className={`${activeQuoteTheme.tableHeadBg} ${activeQuoteTheme.tableHeadText} border-b-2 ${activeQuoteTheme.tableHeadBorder}`}>
+                              <th className="py-1.5 px-2 text-center w-9 font-bold">#</th>
+                              <th className="py-1.5 px-2.5 text-start font-bold">البند والمواصفات / Item Description</th>
+                              <th className="py-1.5 px-2 text-center w-14 font-bold">الكمية</th>
+                              <th className="py-1.5 px-2 text-end w-24 font-bold">سعر الوحدة</th>
+                              {qTaxRate > 0 && (
+                                <th className="py-1.5 px-2 text-end w-20 font-bold">VAT {qTaxRate}%</th>
+                              )}
+                              <th className="py-1.5 px-2 text-end w-26 font-bold">الإجمالي</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="grid grid-cols-12 gap-5 items-start pt-1">
-                      <div className={`col-span-7 rounded-xl border ${activeQuoteTheme.termsBorder} ${activeQuoteTheme.termsBg} p-4 text-xs space-y-2`}>
-                        <p className={`text-[11px] font-extrabold ${activeQuoteTheme.termsTitle}`}>
-                          الشروط التجارية وملاحظات العرض / Commercial Terms
-                        </p>
-                        <p className="text-[11px] text-slate-700 leading-relaxed">
-                          {previewQuotation.notes || 'الأسعار سارية خلال فترة صلاحية العرض المحددة أعلاه.'}
-                        </p>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200">
+                            {previewQuotation.items.map((it, idx) => {
+                              const lineBase = it.qty * it.unitPrice;
+                              const lineVat = qTaxRate > 0 ? (lineBase * qTaxRate) / 100 : 0;
+                              const lineTotal = lineBase + lineVat;
+                              return (
+                                <tr key={idx} className={idx % 2 === 1 ? activeQuoteTheme.tableStripeBg : 'bg-white'}>
+                                  <td className="py-1.5 px-2 text-center align-top font-mono text-[11px] font-semibold text-slate-500 tabular-nums">
+                                    {String(idx + 1).padStart(2, '0')}
+                                  </td>
+                                  <td className="py-1.5 px-2.5 align-top font-semibold text-slate-900 leading-snug whitespace-normal break-words">
+                                    {it.description}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-center align-top font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap">
+                                    {it.qty}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-end align-top font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                                    {formatOMR(it.unitPrice)}
+                                  </td>
+                                  {qTaxRate > 0 && (
+                                    <td className="py-1.5 px-2 text-end align-top font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                                      {lineVat.toFixed(3)}
+                                    </td>
+                                  )}
+                                  <td className="py-1.5 px-2 text-end align-top font-mono font-bold text-slate-950 tabular-nums whitespace-nowrap">
+                                    {formatOMR(lineTotal)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
                       </div>
-                      <div className={`col-span-5 overflow-hidden rounded-xl border ${activeQuoteTheme.totalCardBorder} ${activeQuoteTheme.totalCardBg}`}>
-                        <div className="p-3.5 space-y-2 text-xs">
-                          <div className="flex items-center justify-between text-slate-600">
-                            <span>المجموع الفرعي</span>
-                            <span className="font-mono font-semibold text-slate-900">{formatOMR(previewQuotation.subtotal)}</span>
-                          </div>
-                          {previewQuotation.discount > 0 && (
-                            <div className="flex items-center justify-between text-rose-700">
-                              <span>الخصم الخاص</span>
-                              <span className="font-mono font-semibold">-{formatOMR(previewQuotation.discount)}</span>
-                            </div>
-                          )}
-                          {previewQuotation.taxAmount > 0 && (
-                            <div className="flex items-center justify-between text-slate-600">
-                              <span>الضريبة ({previewQuotation.taxPercent}%)</span>
-                              <span className="font-mono font-semibold text-slate-900">{formatOMR(previewQuotation.taxAmount)}</span>
-                            </div>
-                          )}
-                        </div>
-                        <div className={`px-4 py-3 flex items-center justify-between ${activeQuoteTheme.grandBarBg}`}>
-                          <div>
-                            <p className={`text-[11px] font-bold ${activeQuoteTheme.grandBarText}`}>إجمالي عرض السعر</p>
-                            <p className={`text-[9.5px] uppercase tracking-wider opacity-80 ${activeQuoteTheme.grandBarText}`}>QUOTATION TOTAL (OMR)</p>
-                          </div>
-                          <span className={`font-mono text-lg font-black tabular-nums ${activeQuoteTheme.grandAmountText}`}>
-                            {formatOMR(previewQuotation.totalAmount)}
+                    ),
+                    totals: (
+                      <div className="space-y-2">
+                        <div className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 flex items-center justify-between gap-3 text-xs">
+                          <span className="font-bold text-slate-600 shrink-0">Amount in Words / المبلغ:</span>
+                          <span dir="ltr" className="font-extrabold text-slate-900 text-left">
+                            {qAmountEn}
                           </span>
                         </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="print-avoid-break mt-6 pt-4 border-t border-slate-200">
-                    <div className="grid grid-cols-2 gap-6 items-end text-xs">
-                      <div className="space-y-1.5">
-                        <p className="font-bold text-slate-800">توقيع العميل بالموافقة / Client Acceptance</p>
-                        {previewQuotation.customerSignature ? (
-                          <div className="space-y-1">
-                            <div className="min-h-[68px] border-b border-slate-400 flex items-end max-w-[230px]">
-                              <SignatureImage src={previewQuotation.customerSignature} alt="توقيع العميل" className="h-16 w-auto object-contain" />
-                            </div>
-                            <p className="text-[11px] font-bold text-slate-900">
-                              {previewQuotation.customerSignedName || previewQuotation.customerName}
+                        <div className="grid grid-cols-12 gap-4 items-start">
+                          <div className={`col-span-7 rounded-lg border ${activeQuoteTheme.termsBorder} ${activeQuoteTheme.termsBg} p-3 text-xs space-y-1.5`}>
+                            <p className={`text-[11px] font-extrabold ${activeQuoteTheme.termsTitle}`}>
+                              الشروط التجارية / Commercial Terms
                             </p>
+                            {qTermLines.length > 0 ? (
+                              <ol className="list-decimal pr-4 space-y-0.5 text-[10.5px] text-slate-700 leading-snug">
+                                {qTermLines.map((line, i) => (
+                                  <li key={i}>{line}</li>
+                                ))}
+                              </ol>
+                            ) : (
+                              <p className="text-[10.5px] text-slate-700 leading-snug">
+                                الأسعار سارية خلال فترة صلاحية العرض المحددة أعلاه.
+                              </p>
+                            )}
                           </div>
-                        ) : (
-                          <div className="pt-11">
-                            <div className="w-52 border-b border-slate-400" />
-                            <p className="mt-1 text-[10px] text-slate-400">الاسم والتوقيع والختم</p>
+                          <div className={`col-span-5 overflow-hidden rounded-lg border ${activeQuoteTheme.totalCardBorder} ${activeQuoteTheme.totalCardBg}`}>
+                            <div className="p-3 space-y-1.5 text-xs">
+                              <div className="flex items-center justify-between text-slate-600">
+                                <span>المجموع الفرعي</span>
+                                <span className="font-mono font-semibold text-slate-900 tabular-nums">{formatOMR(qSubtotal)}</span>
+                              </div>
+                              {previewQuotation.discount > 0 && (
+                                <div className="flex items-center justify-between text-rose-700">
+                                  <span>الخصم الخاص</span>
+                                  <span className="font-mono font-semibold tabular-nums">-{formatOMR(previewQuotation.discount)}</span>
+                                </div>
+                              )}
+                              {qTaxAmt > 0 && (
+                                <div className="flex items-center justify-between text-slate-600">
+                                  <span>الضريبة VAT ({qTaxRate}%)</span>
+                                  <span className="font-mono font-semibold text-slate-900 tabular-nums">{formatOMR(qTaxAmt)}</span>
+                                </div>
+                              )}
+                            </div>
+                            <div className={`px-3.5 py-2.5 flex items-center justify-between ${activeQuoteTheme.grandBarBg}`}>
+                              <div>
+                                <p className={`text-[11px] font-bold ${activeQuoteTheme.grandBarText}`}>إجمالي عرض السعر</p>
+                                <p className={`text-[9.5px] uppercase tracking-wider opacity-80 ${activeQuoteTheme.grandBarText}`}>QUOTATION TOTAL (OMR)</p>
+                              </div>
+                              <span className={`font-mono text-lg font-black tabular-nums ${activeQuoteTheme.grandAmountText}`}>
+                                {formatOMR(qGrandTotal)}
+                              </span>
+                            </div>
                           </div>
+                        </div>
+                      </div>
+                    ),
+                    signatures: (
+                      <div className="print-avoid-break mt-4 pt-3 border-t border-slate-200">
+                        <div className="grid grid-cols-2 gap-6 items-end text-xs">
+                          <div className="space-y-1.5">
+                            <p className="font-bold text-slate-800">توقيع العميل بالموافقة / Client Acceptance</p>
+                            {previewQuotation.customerSignature ? (
+                              <div className="space-y-1">
+                                <div className="min-h-[64px] border-b border-slate-400 flex items-end max-w-[230px]">
+                                  <SignatureImage src={previewQuotation.customerSignature} alt="توقيع العميل" className="h-15 w-auto object-contain" />
+                                </div>
+                                <p className="text-[11px] font-bold text-slate-900">
+                                  {previewQuotation.customerSignedName || previewQuotation.customerName}
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="pt-10">
+                                <div className="w-52 border-b border-slate-400" />
+                                <p className="mt-1 text-[10px] text-slate-400">الاسم والتوقيع والختم</p>
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-end justify-end gap-4">
+                            {showStamp && <CompanyStamp size="md" />}
+                            <div className="text-end space-y-1.5 min-w-[160px]">
+                              <p className="font-bold text-slate-800">توقيع الموظف / معدّ العرض</p>
+                              {showElectronicSignature ? (
+                                <ElectronicSignatureGraphic
+                                  src={previewQuotation.staffSignature || approvedStaffSignature}
+                                  signerName={previewQuotation.staffSignedName || previewQuotation.createdByName}
+                                  align="end"
+                                />
+                              ) : (
+                                <div className="pt-10">
+                                  <div className="mr-auto w-44 border-b border-slate-400" />
+                                  <p className="mt-1 text-[10px] text-slate-400">{previewQuotation.createdByName}</p>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <StationeryFooterBar />
+                      </div>
+                    ),
+                  };
+
+                  return (
+                    <div
+                      id="printable-quotation"
+                      className="a4-sheet rounded-sm border border-slate-300 shadow-lg py-[2mm] px-4 sm:py-[2mm] sm:px-[7mm] bg-white text-slate-900"
+                    >
+                      <div className="flex flex-1 flex-col justify-between gap-2.5">
+                        {quoteSectionOrder.map((key) =>
+                          renderMovableQuoteSection(key, quoteSectionsMap[key]),
                         )}
                       </div>
-                      <div className="flex items-end justify-end gap-4">
-                        {showStamp && <CompanyStamp size="md" />}
-                        <div className="text-end space-y-1.5 min-w-[160px]">
-                          <p className="font-bold text-slate-800">توقيع الفني / الموظف المعتمد</p>
-                          {showElectronicSignature ? (
-                            <ElectronicSignatureGraphic
-                              src={previewQuotation.staffSignature || approvedStaffSignature}
-                              signerName={previewQuotation.staffSignedName || previewQuotation.createdByName}
-                              align="end"
-                            />
-                          ) : (
-                            <div className="pt-12">
-                              <div className="mr-auto w-44 border-b border-slate-400" />
-                              <p className="mt-1 text-[10px] text-slate-400">{previewQuotation.createdByName}</p>
-                            </div>
-                          )}
-                        </div>
-                      </div>
                     </div>
-                    <StationeryFooterBar />
-                  </div>
-                </div>
+                  );
+                })()}
               </A4PreviewViewport>
             </div>
           </div>,

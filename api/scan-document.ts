@@ -1,4 +1,4 @@
-type ScanMode = 'purchase' | 'expense';
+type ScanMode = 'purchase' | 'expense' | 'quotation';
 
 interface VercelReq {
   method?: string;
@@ -59,7 +59,12 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     return res.status(400).json({ ok: false, code: 'INVALID_BODY', message: 'صيغة البيانات غير صالحة.' });
   }
 
-  const mode: ScanMode = body.mode === 'expense' ? 'expense' : 'purchase';
+  const mode: ScanMode =
+    body.mode === 'expense'
+      ? 'expense'
+      : body.mode === 'quotation'
+        ? 'quotation'
+        : 'purchase';
   const normalizedImages: Array<{ mimeType: string; data: string }> = [];
   if (Array.isArray(body.images) && body.images.length > 0) {
     for (const img of body.images.slice(0, 10)) {
@@ -107,7 +112,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     : '';
 
   const productsList =
-    mode === 'purchase' && Array.isArray(body.existingProducts)
+    (mode === 'purchase' || mode === 'quotation') && Array.isArray(body.existingProducts)
       ? body.existingProducts
           .slice(0, 350)
           .map((p) => `${p.id}|${p.name}${p.brand && p.brand !== '0' ? ` [${p.brand}]` : ''}`)
@@ -115,7 +120,28 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       : '';
 
   const prompt =
-    mode === 'purchase'
+    mode === 'quotation'
+      ? [
+          'أنت خبير مبيعات وعروض أسعار لقراءة طلبات الأسعار وقوائم الأصناف والفواتير باللغة العربية والإنجليزية في سلطنة عمان (الريال العماني OMR، 3 خانات عشرية).',
+          normalizedImages.length > 1
+            ? `مرفق ${normalizedImages.length} صور — اقرأ جميع الصور بالكامل واجمع كل الأصناف المطلوبة بدون تكرار.`
+            : '',
+          'استخرج من الصورة تفاصيل عرض السعر المطلوب بدقة عالية وبصيغة JSON فقط:',
+          '- customerName: اسم العميل أو الشركة أو الجهة إن وُجد في الصورة (وإلا "").',
+          '- customerPhone: رقم هاتف العميل إن وُجد (وإلا "").',
+          '- customerCompany: اسم الشركة أو الوزارة أو الجهة إن وُجد (وإلا "").',
+          '- notes: أي ملاحظات أو شروط مختصرة مذكورة في الصورة.',
+          '- items: قائمة جميع الأصناف أو الخدمات المطلوبة في الصورة، لكل صنف:',
+          '  * matchedProductId: طابق الصنف بذكاء دلالي مع قائمة أصناف المخزن أدناه إن وُجد تطابق حقيقي، وأعد معرّفه (id) بالضبط، وإلا أعد "".',
+          '  * name: وصف الصنف ومواصفاته كاملة بوضوح.',
+          '  * unit: قطعة/حبة/علبة/طقم/متر/خدمة.',
+          '  * qty: الكمية كرقم > 0 (الافتراضي 1).',
+          '  * unitPrice: سعر الوحدة إن كان مذكوراً في الصورة كرقم (وإلا 0).',
+          productsList ? `\nقائمة أصناف المخزن المسجلة (id|اسم الصنف [الماركة]):\n${productsList}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : mode === 'purchase'
       ? [
           'أنت محاسب خبير لقراءة فواتير المشتريات باللغة العربية والإنجليزية في سلطنة عمان (الريال العماني OMR، 3 خانات عشرية).',
           normalizedImages.length > 1
@@ -163,7 +189,32 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           .join('\n');
 
   const responseSchema =
-    mode === 'purchase'
+    mode === 'quotation'
+      ? {
+          type: 'OBJECT',
+          properties: {
+            customerName: { type: 'STRING' },
+            customerPhone: { type: 'STRING' },
+            customerCompany: { type: 'STRING' },
+            notes: { type: 'STRING' },
+            items: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  matchedProductId: { type: 'STRING' },
+                  name: { type: 'STRING' },
+                  unit: { type: 'STRING' },
+                  qty: { type: 'NUMBER' },
+                  unitPrice: { type: 'NUMBER' },
+                },
+                required: ['name', 'qty', 'unitPrice'],
+              },
+            },
+          },
+          required: ['items'],
+        }
+      : mode === 'purchase'
       ? {
           type: 'OBJECT',
           properties: {

@@ -170,7 +170,7 @@ input[role="combobox"] {
   justify-content: space-between;
 }
 
-/* Ultra-light cell shading across ALL invoice & quotation designs (both preview and print) */
+/* Ultra-light cell shading across ALL invoice, quotation & official report designs (both preview and print) */
 #printable-invoice .bg-stone-100,
 #printable-invoice .bg-slate-50,
 #printable-invoice .bg-slate-100,
@@ -190,17 +190,23 @@ input[role="combobox"] {
 #printable-quotation .bg-indigo-50,
 #printable-quotation .bg-rose-50,
 #printable-quotation .bg-neutral-50,
-#printable-quotation .bg-neutral-100 {
+#printable-quotation .bg-neutral-100,
+#printable-official-report .bg-slate-50,
+#printable-official-report .bg-slate-100,
+#printable-official-report .bg-sky-50,
+#printable-official-report .bg-emerald-50 {
   background-color: #ffffff !important;
 }
 
 #printable-invoice tbody tr:nth-child(even),
-#printable-quotation tbody tr:nth-child(even) {
+#printable-quotation tbody tr:nth-child(even),
+#printable-official-report tbody tr:nth-child(even) {
   background-color: #fcfcfd !important;
 }
 
 #printable-invoice thead tr,
-#printable-quotation thead tr {
+#printable-quotation thead tr,
+#printable-official-report thead tr {
   background-color: #f8fafc !important;
   color: #0f172a !important;
   border-top: 1.5px solid #334155 !important;
@@ -208,19 +214,20 @@ input[role="combobox"] {
 }
 
 #printable-invoice thead th,
-#printable-quotation thead th {
+#printable-quotation thead th,
+#printable-official-report thead th {
   color: #0f172a !important;
 }
 
 @media print {
   @page {
     size: A4 portrait;
-    margin: 0 4mm 4mm 4mm;
+    margin: 2mm 4mm 2mm 4mm;
   }
 
   @page a5-sheet-page {
     size: A5 portrait;
-    margin: 0 4mm 4mm 4mm;
+    margin: 2mm 4mm 2mm 4mm;
   }
 
   body.print-paper-a5 #printable-receipt,
@@ -229,7 +236,7 @@ input[role="combobox"] {
     width: 140mm !important;
     max-width: 140mm !important;
     font-size: 10.5px !important;
-    padding: 0 4mm 3mm 4mm !important;
+    padding: 2mm 4mm 2mm 4mm !important;
   }
 
   html,
@@ -302,6 +309,7 @@ input[role="combobox"] {
   #printable-invoice,
   #printable-quotation,
   #printable-receipt,
+  #printable-official-report,
   .a4-sheet {
     position: static !important;
     width: 100% !important;
@@ -310,7 +318,7 @@ input[role="combobox"] {
     min-height: 0 !important;
     height: auto !important;
     margin: 0 auto !important;
-    padding: 0 4mm 4mm 4mm !important;
+    padding: 2mm 4mm 2mm 4mm !important;
     box-sizing: border-box !important;
     background: #ffffff !important;
     color: #0f172a !important;
@@ -363,7 +371,8 @@ input[role="combobox"] {
      customer metadata or line-item tables during AirPrint / PDF rendering. */
   #printable-invoice > div,
   #printable-quotation > div,
-  #printable-receipt > div {
+  #printable-receipt > div,
+  #printable-official-report > div {
     display: block !important;
     height: auto !important;
     overflow: visible !important;
@@ -372,15 +381,18 @@ input[role="combobox"] {
   #printable-invoice .overflow-hidden,
   #printable-quotation .overflow-hidden,
   #printable-receipt .overflow-hidden,
+  #printable-official-report .overflow-hidden,
   #printable-invoice .overflow-x-auto,
   #printable-quotation .overflow-x-auto,
-  #printable-receipt .overflow-x-auto {
+  #printable-receipt .overflow-x-auto,
+  #printable-official-report .overflow-x-auto {
     overflow: visible !important;
   }
 
   #printable-invoice table,
   #printable-quotation table,
-  #printable-receipt table {
+  #printable-receipt table,
+  #printable-official-report table {
     display: table !important;
     width: 100% !important;
     max-width: 100% !important;
@@ -390,19 +402,22 @@ input[role="combobox"] {
 
   #printable-invoice thead,
   #printable-quotation thead,
-  #printable-receipt thead {
+  #printable-receipt thead,
+  #printable-official-report thead {
     display: table-header-group !important;
   }
 
   #printable-invoice tbody,
   #printable-quotation tbody,
-  #printable-receipt tbody {
+  #printable-receipt tbody,
+  #printable-official-report tbody {
     display: table-row-group !important;
   }
 
   #printable-invoice tr,
   #printable-quotation tr,
   #printable-receipt tr,
+  #printable-official-report tr,
   .print-avoid-break {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
@@ -410,7 +425,8 @@ input[role="combobox"] {
 
   #printable-invoice tr,
   #printable-quotation tr,
-  #printable-receipt tr {
+  #printable-receipt tr,
+  #printable-official-report tr {
     display: table-row !important;
   }
 
@@ -419,7 +435,9 @@ input[role="combobox"] {
   #printable-quotation th,
   #printable-quotation td,
   #printable-receipt th,
-  #printable-receipt td {
+  #printable-receipt td,
+  #printable-official-report th,
+  #printable-official-report td {
     display: table-cell !important;
     visibility: visible !important;
   }

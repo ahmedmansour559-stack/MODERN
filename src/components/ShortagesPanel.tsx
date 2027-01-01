@@ -4,11 +4,14 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   Keyboard,
+  Loader2,
   MessageCircle,
   Plus,
   Search,
   Trash2,
+  Upload,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { exportTableToExcel } from '../lib/excelUtils';
 import { smartMatch } from '../lib/smartSearch';
 import {
@@ -65,6 +68,8 @@ export const ShortagesPanel: React.FC<ShortagesPanelProps> = ({
   const [supplierName, setSupplierName] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [importingFile, setImportingFile] = useState(false);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ShortageItem['status']>('open');
@@ -187,6 +192,82 @@ export const ShortagesPanel: React.FC<ShortagesPanelProps> = ({
     }
   };
 
+  const handleImportCsvOrExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportingFile(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array', codepage: 65001 });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+      if (!rows.length) {
+        onToast('الملف فارغ — لم يتم العثور على أصناف نواقص.', 'warning');
+        return;
+      }
+      const existingNames = new Set(
+        shortages.map((s) => String(s.name || '').trim().toLowerCase()),
+      );
+      let added = 0;
+      let skipped = 0;
+      for (const row of rows) {
+        const entries = Object.entries(row);
+        const findCol = (re: RegExp) => {
+          const hit = entries.find(([k]) => re.test(k.trim()));
+          return hit ? String(hit[1] ?? '').trim() : '';
+        };
+        const rawName =
+          findCol(/القطعة|الصنف|اسم|name|item/i) || String(entries[0]?.[1] ?? '').trim();
+        const cleanName = rawName.slice(0, 160);
+        if (!cleanName) continue;
+        if (existingNames.has(cleanName.toLowerCase())) {
+          skipped += 1;
+          continue;
+        }
+        existingNames.add(cleanName.toLowerCase());
+        const rawQty = findCol(/الكمية|qty|quantity|العدد/i) || String(entries[1]?.[1] ?? '1');
+        const qty = Math.max(1, Math.min(99999, Number(rawQty) || 1));
+        const rawDevice = findCol(/جهاز|device|ticket/i);
+        const rawStatus = findCol(/الحالة|status/i);
+        const rawNotes = findCol(/ملاحظ|مورد|notes|supplier/i);
+        const noteParts: string[] = [];
+        if (rawDevice && rawDevice !== 'عام') noteParts.push(`جهاز: ${rawDevice}`);
+        if (rawNotes) noteParts.push(rawNotes);
+        const status: ShortageItem['status'] = /تم التوفير|مكتمل|done/i.test(rawStatus)
+          ? 'done'
+          : /تم الطلب|ordered/i.test(rawStatus)
+            ? 'ordered'
+            : 'open';
+        const matchedProd = products.find(
+          (p) => p.name.trim().toLowerCase() === cleanName.toLowerCase(),
+        );
+        await onAddShortage({
+          name: cleanName,
+          ...(matchedProd ? { productId: matchedProd.id } : {}),
+          qty,
+          priority: 'normal',
+          supplierName: '',
+          notes: noteParts.join(' | ').slice(0, 400),
+          status,
+          createdBy: actorId || 'owner',
+          createdByName: (actorName || 'إدارة المركز').slice(0, 100),
+        });
+        added += 1;
+      }
+      onToast(
+        added > 0
+          ? `تم استيراد ${added} صنف نواقص بنجاح${skipped > 0 ? ` (تم تخطي ${skipped} مكرر)` : ''}`
+          : 'جميع الأصناف في الملف مسجلة بالفعل في النواقص.',
+        added > 0 ? 'success' : 'info',
+      );
+    } catch {
+      onToast('تعذّر قراءة ملف النواقص — تأكد من صيغة CSV أو Excel.', 'error');
+    } finally {
+      setImportingFile(false);
+    }
+  };
+
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -265,6 +346,26 @@ export const ShortagesPanel: React.FC<ShortagesPanelProps> = ({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            ref={importFileRef}
+            type="file"
+            accept=".csv,.xlsx,.xls"
+            className="hidden"
+            onChange={handleImportCsvOrExcel}
+          />
+          <button
+            type="button"
+            disabled={importingFile}
+            onClick={() => importFileRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+          >
+            {importingFile ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Upload className="h-3.5 w-3.5" />
+            )}
+            <span>استيراد CSV / Excel</span>
+          </button>
           <button
             type="button"
             onClick={handleCopyShareList}

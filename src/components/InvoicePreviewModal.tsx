@@ -1,19 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  ArrowDown,
-  ArrowUp,
   FileDown,
   FileSpreadsheet,
-  GripVertical,
   Loader2,
   MessageCircle,
-  Move,
   Palette,
   Pencil,
   PenLine,
   Printer,
-  RotateCcw,
   X,
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
@@ -49,39 +44,10 @@ export const INVOICE_WARRANTY_CLAUSE =
 export const INVOICE_WARRANTY_CLAUSE_EN =
   'Warranty covers manufacturing defects only and excludes misuse, breakage, or liquid damage.';
 
-type InvoiceSectionKey = 'header' | 'meta' | 'items' | 'totals' | 'signatures';
-const DEFAULT_INVOICE_SECTION_ORDER: InvoiceSectionKey[] = [
-  'header',
-  'meta',
-  'items',
-  'totals',
-  'signatures',
-];
-const INVOICE_SECTION_LABELS: Record<InvoiceSectionKey, string> = {
-  header: 'الترويسة والعنوان',
-  meta: 'بيانات العميل والفاتورة',
-  items: 'جدول الأصناف',
-  totals: 'الإجماليات والضمان',
-  signatures: 'التوقيعات والختم',
-};
-const INVOICE_LAYOUT_STORAGE_KEY = 'mtc_invoice_layout_order_v1';
+const INVOICE_PAPER_SIZE_KEY = 'mtc_invoice_paper_size_v1';
 
-function loadSavedInvoiceOrder(): InvoiceSectionKey[] {
-  try {
-    const raw = localStorage.getItem(INVOICE_LAYOUT_STORAGE_KEY);
-    if (!raw) return DEFAULT_INVOICE_SECTION_ORDER;
-    const parsed = JSON.parse(raw);
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === DEFAULT_INVOICE_SECTION_ORDER.length &&
-      DEFAULT_INVOICE_SECTION_ORDER.every((k) => parsed.includes(k))
-    ) {
-      return parsed as InvoiceSectionKey[];
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return DEFAULT_INVOICE_SECTION_ORDER;
+function isA5Template(id?: InvoiceTemplateId): boolean {
+  return Boolean(id && id.startsWith('a5_'));
 }
 
 export function buildInvoiceFromTicket(
@@ -216,14 +182,20 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   const [sharingPdf, setSharingPdf] = useState(false);
   const [printingDoc, setPrintingDoc] = useState(false);
   const [templateId, setTemplateId] = useState<InvoiceTemplateId>('classic_blue');
+  const [paperSize, setPaperSize] = useState<'a4' | 'a5'>(() => {
+    try {
+      const saved = localStorage.getItem(INVOICE_PAPER_SIZE_KEY);
+      if (saved === 'a5' || saved === 'a4') return saved;
+    } catch {
+      // ignore
+    }
+    return 'a4';
+  });
   const [showStamp, setShowStamp] = useState(true);
   const [showElectronicSignature, setShowElectronicSignature] = useState(true);
   const [customerVatOverride, setCustomerVatOverride] = useState('');
   const [previewVatEnabled, setPreviewVatEnabled] = useState(false);
   const [previewVatPercent, setPreviewVatPercent] = useState(5);
-  const [sectionOrder, setSectionOrder] = useState<InvoiceSectionKey[]>(() => loadSavedInvoiceOrder());
-  const [reorderMode, setReorderMode] = useState(false);
-  const [draggedSection, setDraggedSection] = useState<InvoiceSectionKey | null>(null);
   const [mobileOptionsOpen, setMobileOptionsOpen] = useState(false);
   const [localStaffSig, setLocalStaffSig] = useState<{
     signatureDataUrl: string;
@@ -240,7 +212,11 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     setShowCustomerSignPad(false);
     setLocalStaffSig(null);
     setLocalCustomerSig(null);
-    setTemplateId(invoice.templateId || 'classic_blue');
+    const initTpl = invoice.templateId || 'classic_blue';
+    setTemplateId(initTpl);
+    if (isA5Template(initTpl)) {
+      setPaperSize('a5');
+    }
     setCustomerVatOverride(invoice.customerTaxNumber || '');
     const initialTaxRate = Math.max(0, Number(invoice.taxPercent) || 0);
     const hasInitialVat = initialTaxRate > 0 || (Number(invoice.taxAmount) || 0) > 0;
@@ -313,110 +289,27 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     ? TREASURY_ACCOUNT_LABELS[invoice.paymentAccount]?.ar
     : undefined;
 
-  const updateSectionOrder = (next: InvoiceSectionKey[]) => {
-    setSectionOrder(next);
+  const isA5 = paperSize === 'a5';
+  const salesStampSize: 'md' | number = isPurchaseDoc
+    ? isA5
+      ? 92
+      : 'md'
+    : isA5
+      ? 80
+      : 120;
+
+  const handlePaperSizeChange = (nextSize: 'a4' | 'a5') => {
+    setPaperSize(nextSize);
     try {
-      localStorage.setItem(INVOICE_LAYOUT_STORAGE_KEY, JSON.stringify(next));
+      localStorage.setItem(INVOICE_PAPER_SIZE_KEY, nextSize);
     } catch {
-      // ignore storage errors
+      // ignore
     }
-  };
-
-  const moveSectionBy = (key: InvoiceSectionKey, delta: -1 | 1) => {
-    const idx = sectionOrder.indexOf(key);
-    if (idx < 0) return;
-    const targetIdx = idx + delta;
-    if (targetIdx < 0 || targetIdx >= sectionOrder.length) return;
-    const next = [...sectionOrder];
-    const [moved] = next.splice(idx, 1);
-    next.splice(targetIdx, 0, moved);
-    updateSectionOrder(next);
-  };
-
-  const reorderSectionTo = (fromKey: InvoiceSectionKey, toKey: InvoiceSectionKey) => {
-    if (fromKey === toKey) return;
-    const fromIdx = sectionOrder.indexOf(fromKey);
-    const toIdx = sectionOrder.indexOf(toKey);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const next = [...sectionOrder];
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
-    updateSectionOrder(next);
-  };
-
-  const isCustomLayoutOrder = sectionOrder.some(
-    (k, i) => k !== DEFAULT_INVOICE_SECTION_ORDER[i],
-  );
-
-  const renderMovableSection = (key: InvoiceSectionKey, content: React.ReactNode) => {
-    const idx = sectionOrder.indexOf(key);
-    const isDragging = draggedSection === key;
-    return (
-      <div
-        key={key}
-        draggable
-        onDragStart={(e) => {
-          setDraggedSection(key);
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('text/plain', key);
-        }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          const sourceKey = (draggedSection ||
-            e.dataTransfer.getData('text/plain')) as InvoiceSectionKey;
-          if (sourceKey && DEFAULT_INVOICE_SECTION_ORDER.includes(sourceKey)) {
-            reorderSectionTo(sourceKey, key);
-          }
-          setDraggedSection(null);
-        }}
-        onDragEnd={() => setDraggedSection(null)}
-        className={`group relative transition-all ${
-          reorderMode
-            ? 'rounded-lg border border-dashed border-sky-300/90 p-1.5 hover:border-sky-500 bg-sky-50/15'
-            : 'hover:ring-1 hover:ring-sky-200/80 hover:rounded-lg'
-        } ${isDragging ? 'opacity-45 scale-[0.99]' : ''}`}
-      >
-        <div
-          className={`no-print absolute -top-2.5 left-2 z-20 flex items-center gap-1 rounded-full border border-sky-300 bg-white/95 px-2 py-0.5 text-[10px] font-bold text-sky-900 shadow-xs transition-opacity ${
-            reorderMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-          }`}
-        >
-          <span className="inline-flex items-center gap-0.5 cursor-grab active:cursor-grabbing" title="اسحب لتغيير مكان القسم">
-            <GripVertical className="h-3 w-3 text-sky-600" />
-            <span>{INVOICE_SECTION_LABELS[key]}</span>
-          </span>
-          <button
-            type="button"
-            disabled={idx <= 0}
-            onClick={(e) => {
-              e.stopPropagation();
-              moveSectionBy(key, -1);
-            }}
-            title="تحريك لأعلى"
-            className="rounded p-0.5 hover:bg-sky-100 disabled:opacity-30"
-          >
-            <ArrowUp className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            disabled={idx >= sectionOrder.length - 1}
-            onClick={(e) => {
-              e.stopPropagation();
-              moveSectionBy(key, 1);
-            }}
-            title="تحريك لأسفل"
-            className="rounded p-0.5 hover:bg-sky-100 disabled:opacity-30"
-          >
-            <ArrowDown className="h-3 w-3" />
-          </button>
-        </div>
-        {content}
-      </div>
-    );
+    if (nextSize === 'a5' && !isA5Template(templateId)) {
+      setTemplateId('a5_official');
+    } else if (nextSize === 'a4' && isA5Template(templateId)) {
+      setTemplateId('classic_blue');
+    }
   };
 
   const taxRate = previewVatEnabled ? Math.max(0, Number(previewVatPercent) || 0) : 0;
@@ -465,6 +358,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
         elementId: 'printable-invoice',
         fileName: `${invoice.invoiceCode}.pdf`,
         title: `${isPurchaseDoc ? 'فاتورة مشتريات' : 'فاتورة بيع'} ${invoice.invoiceCode}`,
+        paperSize,
         onStatus: (msg, tone) => onToast?.(msg, tone),
       });
     } finally {
@@ -496,6 +390,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
         fileName: `${invoice.invoiceCode}.pdf`,
         phone: viewerRole === 'customer' ? '96899500475' : invoice.customerPhone,
         caption,
+        paperSize,
         onStatus: (msg) => onToast?.(msg, 'info'),
       });
     } finally {
@@ -505,6 +400,13 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
 
   const handleTemplateSelect = async (next: InvoiceTemplateId) => {
     setTemplateId(next);
+    const nextPaper: 'a4' | 'a5' = isA5Template(next) ? 'a5' : 'a4';
+    setPaperSize(nextPaper);
+    try {
+      localStorage.setItem(INVOICE_PAPER_SIZE_KEY, nextPaper);
+    } catch {
+      // ignore
+    }
     if (viewerRole === 'admin' && canEditInvoices && onChangeTemplate) {
       await onChangeTemplate(invoice, next);
     }
@@ -541,10 +443,10 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   };
 
   // =========================================================================
-  // SIGNATURE OFFICIAL MTC INVOICE (movable sections, compact -20% rows, English words, live VAT)
+  // SIGNATURE OFFICIAL MTC INVOICE (compact A4/A5 layout, zero empty gaps between tables)
   // =========================================================================
   const renderMtcSignatureInvoice = () => {
-    const sectionsMap: Record<InvoiceSectionKey, React.ReactNode> = {
+    const sectionsMap = {
       header: (
         <div className="flex items-start justify-between gap-4 pb-2 border-b border-slate-200">
           {/* Right / Brand Identity Block */}
@@ -555,7 +457,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                 accent="#0E4B8A"
                 bg="#FFFFFF"
                 textColor="#0E4B8A"
-                width={92}
+                width={isA5 ? 62 : 92}
               />
               <h1 className="text-[21px] font-black text-[#0E4B8A] leading-tight tracking-tight">
                 {SHOP_INFO.legalNameAr}
@@ -843,10 +745,10 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
               )}
             </div>
 
-            {/* Seller's Signature + Optional Official Circular Stamp */}
-            <div className="flex items-end justify-end gap-4">
-              {showStamp && <CompanyStamp size="md" />}
-              <div className="text-end space-y-1.5 min-w-[165px]">
+            {/* Seller's Signature + Optional Official Circular Stamp (smaller on Sales Invoice) */}
+            <div className="flex items-end justify-end gap-3">
+              {showStamp && <CompanyStamp size={salesStampSize} />}
+              <div className="text-end space-y-1.5 min-w-[140px]">
                 <p className="font-bold text-slate-800">
                   {isPurchaseDoc
                     ? "توقيع المستلم / Receiver's signature"
@@ -881,8 +783,12 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     };
 
     return (
-      <div className="flex flex-1 flex-col justify-between gap-2.5">
-        {sectionOrder.map((key) => renderMovableSection(key, sectionsMap[key]))}
+      <div className={`flex flex-1 flex-col ${isA5 ? 'gap-1.5' : 'gap-2.5'}`}>
+        {sectionsMap.header}
+        {sectionsMap.meta}
+        {sectionsMap.items}
+        {sectionsMap.totals}
+        <div className="mt-auto">{sectionsMap.signatures}</div>
       </div>
     );
   };
@@ -1290,30 +1196,31 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                   </div>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setReorderMode((p) => !p)}
-                title="تفعيل أو إيقاف تحريك وترتيب أقسام الفاتورة"
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] sm:text-xs font-bold min-h-[36px] sm:min-h-[38px] whitespace-nowrap transition-colors ${
-                  reorderMode
-                    ? 'border-sky-600 bg-sky-600 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:border-sky-300 hover:text-sky-700'
-                }`}
-              >
-                <Move className="h-3.5 w-3.5" />
-                <span>تحريك التصميم</span>
-              </button>
-              {isCustomLayoutOrder && (
+              {/* A4 / A5 Paper Size Toggle */}
+              <div className="inline-flex items-center rounded-xl border border-slate-300 bg-white p-0.5 min-h-[36px] sm:min-h-[38px]">
                 <button
                   type="button"
-                  onClick={() => updateSectionOrder(DEFAULT_INVOICE_SECTION_ORDER)}
-                  title="إعادة ترتيب الأقسام للوضع الافتراضي"
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-600 hover:text-rose-700 hover:border-rose-300 min-h-[36px] sm:min-h-[38px] whitespace-nowrap"
+                  onClick={() => handlePaperSizeChange('a4')}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors ${
+                    !isA5
+                      ? 'bg-sky-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  إعادة الترتيب
+                  A4
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => handlePaperSizeChange('a5')}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors ${
+                    isA5
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  A5
+                </button>
+              </div>
               <label className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50/80 px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-sky-900 cursor-pointer select-none min-h-[36px] sm:min-h-[38px] whitespace-nowrap">
                 <input
                   type="checkbox"
@@ -1494,18 +1401,23 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
           </div>
         )}
 
-        {/* Actual Printable A4 Invoice Surface (210mm × 297mm) with 2mm Top/Bottom Margins & Movable Sections */}
+        {/* Actual Printable A4 / A5 Invoice Surface with 2mm Top/Bottom Margins */}
         <A4PreviewViewport
-          titleHint={`معاينة الفاتورة (${invoice.customerName}) · ${invoice.items.length} صنف`}
+          sheetWidthPx={isA5 ? 559 : 794}
+          titleHint={`معاينة الفاتورة ${isA5 ? 'A5' : 'A4'} (${invoice.customerName}) · ${invoice.items.length} صنف`}
         >
           <div
             id="printable-invoice"
-            className="a4-sheet bg-white text-slate-900 rounded-sm border border-slate-300 shadow-lg py-[2mm] px-4 sm:py-[2mm] sm:px-[7mm]"
+            className={`${
+              isA5
+                ? 'a5-sheet invoice-a5-compact py-[2mm] px-[3.5mm]'
+                : 'a4-sheet py-[2mm] px-4 sm:py-[2mm] sm:px-[7mm]'
+            } bg-white text-slate-900 rounded-sm border border-slate-300 shadow-lg`}
           >
             {spec.layout === 'mtc_signature' ? (
               renderMtcSignatureInvoice()
             ) : (() => {
-              const genericSections: Record<InvoiceSectionKey, React.ReactNode> = {
+              const genericSections = {
                 header: renderLetterhead(),
                 meta: (
                   <div className={`grid grid-cols-12 rounded-xl border ${spec.metaBorder} ${spec.metaBg} overflow-hidden text-xs`}>
@@ -1748,9 +1660,9 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-end justify-end gap-4">
-                        {showStamp && <CompanyStamp size="md" />}
-                        <div className="text-end space-y-1.5 min-w-[160px]">
+                      <div className="flex items-end justify-end gap-3">
+                        {showStamp && <CompanyStamp size={salesStampSize} />}
+                        <div className="text-end space-y-1.5 min-w-[140px]">
                           <p className="font-bold text-slate-800">
                             {isPurchaseDoc ? 'توقيع المستلم / مسؤول المشتريات' : 'توقيع الفني / الموظف'}
                           </p>
@@ -1786,11 +1698,15 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                 <div
                   className={
                     spec.isFramedPage
-                      ? `flex flex-1 flex-col justify-between gap-2.5 border-2 ${spec.frameColor} p-3 sm:p-4`
-                      : 'flex flex-1 flex-col justify-between gap-2.5'
+                      ? `flex flex-1 flex-col ${isA5 ? 'gap-1.5 p-2' : 'gap-2.5 p-3 sm:p-4'} border-2 ${spec.frameColor}`
+                      : `flex flex-1 flex-col ${isA5 ? 'gap-1.5' : 'gap-2.5'}`
                   }
                 >
-                  {sectionOrder.map((key) => renderMovableSection(key, genericSections[key]))}
+                  {genericSections.header}
+                  {genericSections.meta}
+                  {genericSections.items}
+                  {genericSections.totals}
+                  <div className="mt-auto">{genericSections.signatures}</div>
                 </div>
               );
             })()}

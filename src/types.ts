@@ -66,26 +66,33 @@ export type InvoiceTemplateId =
   | 'royal_navy'
   | 'slate_minimal'
   | 'emerald_tech'
-  | 'bilingual_pro';
+  | 'bilingual_pro'
+  | 'a5_official'
+  | 'a5_minimal'
+  | 'a5_express';
 
 export interface InvoiceTemplateOption {
   id: InvoiceTemplateId;
   nameAr: string;
   nameEn: string;
   swatch: string;
+  paperSize?: 'a4' | 'a5';
 }
 
 export const INVOICE_TEMPLATES: InvoiceTemplateOption[] = [
-  { id: 'classic_blue', nameAr: 'تصميم المركز الرسمي', nameEn: 'MTC Official', swatch: 'bg-gradient-to-r from-[#0E4B8A] to-[#991B1B]' },
-  { id: 'minimal_clean', nameAr: 'بسيط وأنيق', nameEn: 'Minimal Clean', swatch: 'bg-slate-400' },
-  { id: 'crimson_red', nameAr: 'أحمر عصري', nameEn: 'Crimson Red', swatch: 'bg-red-700' },
-  { id: 'executive_black', nameAr: 'أسود فاخر', nameEn: 'Executive Black', swatch: 'bg-slate-950' },
-  { id: 'blue_red_duo', nameAr: 'أزرق وأحمر', nameEn: 'Blue & Red Duo', swatch: 'bg-gradient-to-r from-blue-700 to-red-600' },
-  { id: 'obsidian_red', nameAr: 'أسود وأحمر', nameEn: 'Black & Red', swatch: 'bg-gradient-to-r from-slate-900 to-red-700' },
-  { id: 'royal_navy', nameAr: 'كحلي ملكي', nameEn: 'Royal Navy', swatch: 'bg-indigo-950' },
-  { id: 'slate_minimal', nameAr: 'رمادي مبسّط', nameEn: 'Slate Minimal', swatch: 'bg-slate-700' },
-  { id: 'emerald_tech', nameAr: 'أخضر تقني', nameEn: 'Emerald Tech', swatch: 'bg-emerald-700' },
-  { id: 'bilingual_pro', nameAr: 'ثنائي اللغة رسمي', nameEn: 'Bilingual Pro', swatch: 'bg-gradient-to-r from-sky-800 to-slate-900' },
+  { id: 'classic_blue', nameAr: 'تصميم المركز الرسمي (A4)', nameEn: 'MTC Official (A4)', swatch: 'bg-gradient-to-r from-[#0E4B8A] to-[#991B1B]', paperSize: 'a4' },
+  { id: 'a5_official', nameAr: 'A5 تصميم المركز المضغوط', nameEn: 'A5 MTC Compact', swatch: 'bg-gradient-to-r from-[#0E4B8A] to-sky-500', paperSize: 'a5' },
+  { id: 'a5_minimal', nameAr: 'A5 بسيط وخفيف (توفير حبر)', nameEn: 'A5 Clean Minimal', swatch: 'bg-slate-400', paperSize: 'a5' },
+  { id: 'a5_express', nameAr: 'A5 إيصال بيع سريع', nameEn: 'A5 Express Sale', swatch: 'bg-gradient-to-r from-emerald-700 to-teal-500', paperSize: 'a5' },
+  { id: 'minimal_clean', nameAr: 'بسيط وأنيق', nameEn: 'Minimal Clean', swatch: 'bg-slate-400', paperSize: 'a4' },
+  { id: 'crimson_red', nameAr: 'أحمر عصري', nameEn: 'Crimson Red', swatch: 'bg-red-700', paperSize: 'a4' },
+  { id: 'executive_black', nameAr: 'أسود فاخر', nameEn: 'Executive Black', swatch: 'bg-slate-950', paperSize: 'a4' },
+  { id: 'blue_red_duo', nameAr: 'أزرق وأحمر', nameEn: 'Blue & Red Duo', swatch: 'bg-gradient-to-r from-blue-700 to-red-600', paperSize: 'a4' },
+  { id: 'obsidian_red', nameAr: 'أسود وأحمر', nameEn: 'Black & Red', swatch: 'bg-gradient-to-r from-slate-900 to-red-700', paperSize: 'a4' },
+  { id: 'royal_navy', nameAr: 'كحلي ملكي', nameEn: 'Royal Navy', swatch: 'bg-indigo-950', paperSize: 'a4' },
+  { id: 'slate_minimal', nameAr: 'رمادي مبسّط', nameEn: 'Slate Minimal', swatch: 'bg-slate-700', paperSize: 'a4' },
+  { id: 'emerald_tech', nameAr: 'أخضر تقني', nameEn: 'Emerald Tech', swatch: 'bg-emerald-700', paperSize: 'a4' },
+  { id: 'bilingual_pro', nameAr: 'ثنائي اللغة رسمي', nameEn: 'Bilingual Pro', swatch: 'bg-gradient-to-r from-sky-800 to-slate-900', paperSize: 'a4' },
 ];
 
 export const TREASURY_ACCOUNT_LABELS: Record<TreasuryAccount, { ar: string; en: string }> = {

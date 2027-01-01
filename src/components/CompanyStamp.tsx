@@ -277,10 +277,11 @@ export const CompanyStamp: React.FC<CompanyStampProps> = ({ size = 'md', classNa
     };
   }, []);
 
-  // Reduced by 7% for cleaner document proportions with sharper internal text
+  // Reduced by 7% for cleaner document proportions with sharper internal text;
+  // explicit numeric sizes (e.g. A5 / compact Sales Invoice) are respected down to 68px
   const pixelSize =
     typeof size === 'number'
-      ? Math.max(104, Math.min(205, Math.round(size * 0.93)))
+      ? Math.max(68, Math.min(205, Math.round(size)))
       : size === 'sm'
         ? 126
         : size === 'lg'

@@ -2973,29 +2973,6 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                         </div>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setQuoteReorderMode((p) => !p)}
-                      title="تفعيل أو إيقاف تحريك وترتيب أقسام عرض السعر"
-                      className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold min-h-[36px] whitespace-nowrap transition-colors ${
-                        quoteReorderMode
-                          ? 'border-sky-600 bg-sky-600 text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:border-sky-300 hover:text-sky-700'
-                      }`}
-                    >
-                      <Move className="h-3.5 w-3.5" />
-                      تحريك التصميم
-                    </button>
-                    {isCustomQuoteOrder && (
-                      <button
-                        type="button"
-                        onClick={() => updateQuoteSectionOrder(DEFAULT_QUOTE_SECTION_ORDER)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-600 hover:text-rose-700 hover:border-rose-300 min-h-[36px] whitespace-nowrap"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        إعادة الترتيب
-                      </button>
-                    )}
                     <label className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50/80 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-sky-900 cursor-pointer select-none min-h-[36px]">
                       <input
                         type="checkbox"
@@ -3501,10 +3478,12 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                       id="printable-quotation"
                       className="a4-sheet rounded-sm border border-slate-300 shadow-lg py-[2mm] px-4 sm:py-[2mm] sm:px-[7mm] bg-white text-slate-900"
                     >
-                      <div className="flex flex-1 flex-col justify-between gap-2.5">
-                        {quoteSectionOrder.map((key) =>
-                          renderMovableQuoteSection(key, quoteSectionsMap[key]),
-                        )}
+                      <div className="flex flex-1 flex-col gap-2.5">
+                        {quoteSectionsMap.header}
+                        {quoteSectionsMap.meta}
+                        {quoteSectionsMap.items}
+                        {quoteSectionsMap.totals}
+                        <div className="mt-auto">{quoteSectionsMap.signatures}</div>
                       </div>
                     </div>
                   );

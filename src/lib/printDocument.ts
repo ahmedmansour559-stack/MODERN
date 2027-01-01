@@ -105,7 +105,28 @@ export async function printDocumentReliably(options: PrintDocumentOptions): Prom
     }
   }
 
-  // Standard direct print (Desktop / Android / fallback with fixed @media print rules)
+  // Standard direct print (Desktop / Android / fallback with dynamic A4/A5 @page rule)
+  let dynamicStyleEl: HTMLStyleElement | null = null;
+  if (paperSize === 'a5' && typeof document !== 'undefined') {
+    try {
+      dynamicStyleEl = document.createElement('style');
+      dynamicStyleEl.id = 'mtc-dynamic-page-size';
+      dynamicStyleEl.textContent = '@page { size: A5 portrait; margin: 2mm; }';
+      document.head.appendChild(dynamicStyleEl);
+    } catch {
+      dynamicStyleEl = null;
+    }
+  }
+  const cleanupDynamicStyle = () => {
+    if (dynamicStyleEl && dynamicStyleEl.parentNode) {
+      dynamicStyleEl.parentNode.removeChild(dynamicStyleEl);
+      dynamicStyleEl = null;
+    }
+  };
+  if (dynamicStyleEl) {
+    window.addEventListener('afterprint', cleanupDynamicStyle, { once: true });
+    window.setTimeout(cleanupDynamicStyle, 30_000);
+  }
   try {
     window.scrollTo(0, 0);
   } catch {

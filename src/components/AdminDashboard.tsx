@@ -682,7 +682,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const { productCategoryMap, categoryCountsMap } = useMemo(() => {
     const map = new Map<string, ProductCategory>();
     const counts = new Map<string, number>();
-    if (activeTab !== 'products') return { productCategoryMap: map, categoryCountsMap: counts };
     for (let i = 0; i < products.length; i++) {
       const p = products[i];
       const eff = resolveProductCategory(p, customCategories);
@@ -690,10 +689,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       counts.set(eff, (counts.get(eff) || 0) + 1);
     }
     return { productCategoryMap: map, categoryCountsMap: counts };
-  }, [activeTab, products, customCategories]);
+  }, [products, customCategories]);
 
   const productSearchIndex = useMemo(() => {
-    if (activeTab !== 'products') return [];
     return buildSearchIndex(products, (p) => {
       const effCat = productCategoryMap.get(p.id) || p.category;
       return [
@@ -706,10 +704,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         p.price,
       ];
     });
-  }, [activeTab, products, productCategoryMap, customCategories]);
+  }, [products, productCategoryMap, customCategories]);
 
   const sortedProducts = useMemo(() => {
-    if (activeTab !== 'products') return [];
     const matched = deferredProdSearch.trim()
       ? filterSearchIndex(productSearchIndex, deferredProdSearch)
       : products;
@@ -760,7 +757,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
       return ((Number(a.stockQty) || 0) - (Number(b.stockQty) || 0)) * dir;
     });
-  }, [activeTab, products, productCategoryMap, productSearchIndex, deferredProdSearch, prodStatusFilter, prodCategoryFilter, prodSortBy, prodSortDir, customCategories]);
+  }, [products, productCategoryMap, productSearchIndex, deferredProdSearch, prodStatusFilter, prodCategoryFilter, prodSortBy, prodSortDir, customCategories]);
 
   const filteredTickets = useMemo(() => {
     if (!deferredTicketSearch.trim()) return tickets;

@@ -38,6 +38,29 @@ export interface ScannedQuotationResult {
   items: ScannedQuotationItem[];
 }
 
+export interface AnalyzedQuotationPdfItem {
+  matchedProductId?: string;
+  name: string;
+  category?: string;
+  unit?: string;
+  qty: number;
+  unitPrice: number;
+  specsNote?: string;
+}
+
+export interface AnalyzedQuotationPdfResult {
+  documentTitle: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerCompany?: string;
+  referenceNumber?: string;
+  deadlineDate?: string;
+  executiveSummary: string;
+  keyRequirements: string[];
+  warningsOrNotes: string[];
+  items: AnalyzedQuotationPdfItem[];
+}
+
 export interface ScannedExpenseResult {
   title: string;
   category: string;
@@ -378,6 +401,60 @@ export async function scanDocumentWithAI<T>(
       ok: false,
       code: 'BAD_RESPONSE',
       message: 'تعذّر الاتصال بخدمة قراءة الفواتير، تأكد من توفر الإنترنت وحاول مرة أخرى.',
+    };
+  }
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('تعذّر قراءة ملف PDF.'));
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const idx = dataUrl.indexOf(',');
+      resolve(idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function analyzeQuotationPdfWithAI(
+  file: File,
+  context?: ScanCatalogContext,
+): Promise<ScanApiResponse<AnalyzedQuotationPdfResult>> {
+  if (!file) {
+    return { ok: false, code: 'MISSING_FILE', message: 'يرجى اختيار ملف PDF صالح.' };
+  }
+  if (file.size > 18 * 1024 * 1024) {
+    return {
+      ok: false,
+      code: 'FILE_TOO_LARGE',
+      message: 'حجم ملف PDF يتجاوز 18 ميجابايت — يرجى ضغط الملف أو تقسيمه ثم إعادة المحاولة.',
+    };
+  }
+
+  const pdfBase64 = await readFileAsBase64(file);
+  const payload: Record<string, unknown> = {
+    mode: 'quotation_pdf',
+    imageBase64: pdfBase64,
+    mimeType: 'application/pdf',
+    ...(context?.products?.length ? { existingProducts: context.products.slice(0, 350) } : {}),
+  };
+
+  const resp = await fetch('/api/scan-document', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  const text = await resp.text();
+  try {
+    return JSON.parse(text) as ScanApiResponse<AnalyzedQuotationPdfResult>;
+  } catch {
+    return {
+      ok: false,
+      code: 'BAD_RESPONSE',
+      message: 'تعذّر الاتصال بخدمة تحليل ملفات PDF — تأكد من توفر الإنترنت وحاول مرة أخرى.',
     };
   }
 }

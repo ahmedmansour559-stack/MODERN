@@ -1,9 +1,30 @@
 import * as XLSX from 'xlsx';
+import { getCategoryLabel, resolveProductCategory } from '../data/catalog';
+import type { Product, StoreCategory } from '../types';
+import { findBestCatalogProduct } from './documentScanner';
 
 export interface ImportedQuotationItem {
   description: string;
   qty: number;
   unitPrice: number;
+  categoryHint?: string;
+  specsNote?: string;
+  matchedProductId?: string;
+}
+
+export interface CategorizedImportReviewItem {
+  uid: string;
+  selected: boolean;
+  description: string;
+  qty: number;
+  unitPrice: number;
+  categoryKey: string;
+  categoryLabel: string;
+  matchedProductId: string;
+  matchedProductName?: string;
+  catalogPrice?: number;
+  stockQty?: number;
+  specsNote?: string;
 }
 
 export interface ImportedQuotationPayload {
@@ -12,6 +33,73 @@ export interface ImportedQuotationPayload {
   notes?: string;
   items: ImportedQuotationItem[];
   sourceType: 'excel' | 'word';
+}
+
+const NOISE_ONLY_PATTERN =
+  /^(ملاحظات|ملاحظة|التوقيع|الختم|التاريخ|رقم|صفحة|page|signature|stamp|terms|conditions|thank you|شكراً|شكرا|مجموع|الاجمالي|الإجمالي|subtotal|total|vat|ضريبة|الضريبة|خصم|discount|مرفق|عنوان|هاتف|ايميل|email|tel|fax|cr\.?|س\.ت)\b/i;
+
+export function classifyAndEnrichQuotationItems(
+  rawItems: ImportedQuotationItem[],
+  products: Product[],
+  customCategories: StoreCategory[] = [],
+): CategorizedImportReviewItem[] {
+  const enriched: CategorizedImportReviewItem[] = [];
+
+  rawItems.forEach((it, idx) => {
+    const desc = String(it.description || '').trim();
+    if (desc.length < 2) return;
+
+    const matched = findBestCatalogProduct(desc, products, it.matchedProductId);
+
+    const syntheticCategory = matched
+      ? resolveProductCategory(matched, customCategories)
+      : resolveProductCategory(
+          {
+            name: `${desc} ${it.categoryHint || ''}`.trim(),
+            brand: '',
+            specs: it.specsNote || '',
+            category: 'accessories',
+          },
+          customCategories,
+        );
+
+    const categoryLabel =
+      (it.categoryHint && it.categoryHint.trim()) ||
+      getCategoryLabel(syntheticCategory, customCategories);
+
+    const isLikelyNoise =
+      NOISE_ONLY_PATTERN.test(desc) ||
+      (desc.length < 4 && !matched && (Number(it.unitPrice) || 0) <= 0);
+
+    const effectivePrice =
+      Number(it.unitPrice) > 0
+        ? Number(it.unitPrice)
+        : matched
+          ? Number(matched.price) || 0
+          : 0;
+
+    enriched.push({
+      uid: `imp-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      selected: !isLikelyNoise,
+      description: matched ? matched.name : desc.slice(0, 180),
+      qty: Math.max(0.1, Number(it.qty) || 1),
+      unitPrice: Number(effectivePrice.toFixed(3)),
+      categoryKey: syntheticCategory,
+      categoryLabel,
+      matchedProductId: matched?.id || '',
+      matchedProductName: matched?.name,
+      catalogPrice: matched ? Number(matched.price) || 0 : undefined,
+      stockQty: matched ? Number(matched.stockQty) || 0 : undefined,
+      specsNote: it.specsNote?.trim() || (matched && matched.name !== desc ? desc : undefined),
+    });
+  });
+
+  // Group & sort cleanly by category so items of the same category stay together
+  return enriched.sort((a, b) => {
+    const catCmp = a.categoryLabel.localeCompare(b.categoryLabel, 'ar');
+    if (catCmp !== 0) return catCmp;
+    return a.description.localeCompare(b.description, 'ar');
+  });
 }
 
 function normalizeDigits(raw: string): string {

@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
+  FileText,
   FileUp,
   GripVertical,
   Loader2,
@@ -33,10 +34,21 @@ import { auth, db } from '../lib/firebase';
 import { normalizeWaPhone, sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
 import { buildQuotationSignUrl } from '../lib/remoteSignLink';
-import { parseQuotationFile } from '../lib/quotationFileImport';
-import { findBestCatalogProduct, type ScannedQuotationResult } from '../lib/documentScanner';
+import {
+  classifyAndEnrichQuotationItems,
+  parseQuotationFile,
+} from '../lib/quotationFileImport';
+import {
+  analyzeQuotationPdfWithAI,
+  findBestCatalogProduct,
+  type ScannedQuotationResult,
+} from '../lib/documentScanner';
 import { A4PreviewViewport } from './A4PreviewViewport';
 import { CameraScanButton } from './CameraScanButton';
+import {
+  QuotationImportReviewModal,
+  type QuotationImportReportState,
+} from './QuotationImportReviewModal';
 import { generateSmartProductCode, smartMatch } from '../lib/smartSearch';
 import type { VoiceQuotationResult } from './VoiceCommandButton';
 import { resolveSmartVoiceItems } from '../lib/voiceSmartBundle';
@@ -396,7 +408,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
   // Open directly on new quotation editor alongside quotations list (matching Sales/Purchases)
   const [viewMode, setViewMode] = useState<'sahl' | 'list'>('sahl');
 
-  // Resizable & Show/Hide Table Columns (persisted)
+  // Resizable & Show/Hide Table Columns (persisted automatically)
   const {
     columnDefs,
     visibleColumns,
@@ -404,6 +416,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     visible,
     totalTableWidth,
     toggleColumn,
+    applyToAllScreens,
     resetColumns,
     startResize,
   } = useInvoiceTableColumns('mtc_quotation_cols_v1', 'sales');
@@ -432,7 +445,12 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     buildNotesFromTerms(DEFAULT_SELECTED_TERM_IDS, '', DEFAULT_TERM_CHOICES),
   );
   const [importingFile, setImportingFile] = useState(false);
+  const [importingPdf, setImportingPdf] = useState(false);
+  const [importReviewReport, setImportReviewReport] = useState<QuotationImportReportState | null>(
+    null,
+  );
   const fileImportInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfImportInputRef = useRef<HTMLInputElement | null>(null);
 
   // Quick Entry Bar
   const [quickQuery, setQuickQuery] = useState('');
@@ -753,15 +771,34 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
     setImportingFile(true);
     try {
       const parsed = await parseQuotationFile(file);
-      appendImportedQuotationItems(
+      const enriched = classifyAndEnrichQuotationItems(
         parsed.items,
-        {
-          customerName: parsed.customerName,
-          customerPhone: parsed.customerPhone,
-          notes: parsed.notes,
-        },
-        parsed.sourceType === 'word' ? 'ملف Word' : 'ملف Excel',
+        products,
+        customCategories,
       );
+      const selectedCount = enriched.filter((it) => it.selected).length;
+      const matchedCount = enriched.filter((it) => Boolean(it.matchedProductId)).length;
+      const distinctCats = Array.from(new Set(enriched.map((it) => it.categoryLabel)));
+
+      setImportReviewReport({
+        sourceType: parsed.sourceType,
+        fileName: file.name,
+        documentTitle:
+          parsed.sourceType === 'word'
+            ? `استيراد بنود من ملف Word: ${file.name}`
+            : `استيراد وتصنيف بنود من ملف Excel: ${file.name}`,
+        customerName: parsed.customerName,
+        customerPhone: parsed.customerPhone,
+        executiveSummary: `تمت قراءة الملف وتصنيف ${enriched.length} بنداً تلقائياً ضمن ${distinctCats.length} تصنيفات (${distinctCats.slice(0, 6).join('، ')}). تم تحديد ${selectedCount} بنداً مناسباً للإضافة، منها ${matchedCount} صنفاً متطابقاً مع المخزون والأسعار.`,
+        keyRequirements: [],
+        warningsOrNotes:
+          selectedCount < enriched.length
+            ? [
+                `تم استبعاد ${enriched.length - selectedCount} صفوف غير صالحة أو عناوين عامة تلقائياً — يمكنك تفعيلها يدوياً إن أردت.`,
+              ]
+            : [],
+        items: enriched,
+      });
     } catch (err) {
       onToast(
         err instanceof Error ? err.message : 'تعذّر استيراد الملف — تأكد من صيغته (.xlsx / .docx).',
@@ -769,6 +806,61 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
       );
     } finally {
       setImportingFile(false);
+    }
+  };
+
+  const handleImportQuotePdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportingPdf(true);
+    onToast('جارٍ قراءة ملف PDF وتحليله وتلخيص المطلوب فيه...', 'info');
+    try {
+      const res = await analyzeQuotationPdfWithAI(file, scanCatalogContext);
+      if (!res.ok) {
+        onToast(
+          res.message || 'تعذّر قراءة ملف PDF — تأكد من توفر الإنترنت وأن الملف غير محمي بكلمة مرور.',
+          'error',
+        );
+        return;
+      }
+      const data = res.data;
+      const enriched = classifyAndEnrichQuotationItems(
+        (data.items || []).map((it) => ({
+          matchedProductId: it.matchedProductId,
+          description: it.name,
+          qty: it.qty || 1,
+          unitPrice: it.unitPrice || 0,
+          categoryHint: it.category,
+          specsNote: it.specsNote,
+        })),
+        products,
+        customCategories,
+      );
+
+      setImportReviewReport({
+        sourceType: 'pdf',
+        fileName: file.name,
+        documentTitle: data.documentTitle || file.name,
+        customerName: data.customerName,
+        customerPhone: data.customerPhone,
+        customerCompany: data.customerCompany,
+        referenceNumber: data.referenceNumber,
+        deadlineDate: data.deadlineDate,
+        executiveSummary:
+          data.executiveSummary ||
+          `تمت قراءة ملف PDF واستخراج ${enriched.length} بنداً مصنّفاً وجاهزاً للمراجعة قبل الإضافة.`,
+        keyRequirements: Array.isArray(data.keyRequirements) ? data.keyRequirements : [],
+        warningsOrNotes: Array.isArray(data.warningsOrNotes) ? data.warningsOrNotes : [],
+        items: enriched,
+      });
+    } catch (err) {
+      onToast(
+        err instanceof Error ? err.message : 'حدث خطأ أثناء تحليل ملف PDF.',
+        'error',
+      );
+    } finally {
+      setImportingPdf(false);
     }
   };
 
@@ -1683,6 +1775,13 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
               onChange={handleImportQuoteFile}
               className="hidden"
             />
+            <input
+              ref={pdfImportInputRef}
+              type="file"
+              accept=".pdf,application/pdf"
+              onChange={handleImportQuotePdf}
+              className="hidden"
+            />
             <CameraScanButton
               mode="quotation"
               compact
@@ -1693,9 +1792,23 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
             />
             <button
               type="button"
+              disabled={importingPdf}
+              onClick={() => pdfImportInputRef.current?.click()}
+              title="قراءة ملف PDF وإظهار تقرير وتلخيص بالمطلوب فيه قبل إضافته لعرض السعر"
+              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 text-[11px] font-extrabold text-rose-900 hover:bg-rose-100 disabled:opacity-60 whitespace-nowrap"
+            >
+              {importingPdf ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-700" />
+              ) : (
+                <FileText className="h-3.5 w-3.5 text-rose-700" />
+              )}
+              <span>{importingPdf ? 'جارٍ تحليل PDF...' : 'استيراد PDF (تلخيص)'}</span>
+            </button>
+            <button
+              type="button"
               disabled={importingFile}
               onClick={() => fileImportInputRef.current?.click()}
-              title="استيراد بنود عرض السعر من ملف Excel (.xlsx/.xls/.csv) أو Word (.docx)"
+              title="استيراد وتصنيف بنود عرض السعر من ملف Excel (.xlsx/.xls/.csv) أو Word (.docx)"
               className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60 whitespace-nowrap"
             >
               {importingFile ? (
@@ -2249,6 +2362,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
                   visible={visible}
                   accent="blue"
                   onToggle={toggleColumn}
+                  onApplyAll={applyToAllScreens}
                   onReset={resetColumns}
                 />
               </div>
@@ -2257,6 +2371,7 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
               <div className="flex-1 min-h-[240px] flex flex-col overflow-hidden bg-white">
                 <div className="flex-1 min-h-0 overflow-auto">
                   <table
+                    data-no-auto-resize="true"
                     style={{ width: `${totalTableWidth}px`, minWidth: '100%' }}
                     className="table-fixed border-collapse text-sm"
                   >
@@ -3399,6 +3514,38 @@ export const QuotationsPanel: React.FC<QuotationsPanelProps> = ({
           </div>,
           document.body,
         )}
+      <QuotationImportReviewModal
+        report={importReviewReport}
+        onClose={() => setImportReviewReport(null)}
+        onConfirmAdd={({
+          items: reviewedItems,
+          customerName: impCust,
+          customerPhone: impPhone,
+          customerCompany: impComp,
+          appendRequirementsNote,
+        }) => {
+          appendImportedQuotationItems(
+            reviewedItems.map((it) => ({
+              matchedProductId: it.matchedProductId || undefined,
+              description: it.description,
+              qty: it.qty,
+              unitPrice: it.unitPrice,
+            })),
+            {
+              customerName: impCust,
+              customerPhone: impPhone,
+              customerCompany: impComp,
+              notes: appendRequirementsNote,
+            },
+            importReviewReport?.sourceType === 'pdf'
+              ? 'ملف PDF'
+              : importReviewReport?.sourceType === 'word'
+                ? 'ملف Word'
+                : 'ملف Excel (حسب التصنيف)',
+          );
+          setImportReviewReport(null);
+        }}
+      />
     </div>
   );
 };

@@ -285,6 +285,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
     visible,
     totalTableWidth,
     toggleColumn,
+    applyToAllScreens,
     resetColumns,
     startResize,
   } = useInvoiceTableColumns('mtc_sales_cols_v1', 'sales');
@@ -3036,6 +3037,7 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
               visible={visible}
               accent="emerald"
               onToggle={toggleColumn}
+              onApplyAll={applyToAllScreens}
               onReset={resetColumns}
             />
           </div>

@@ -161,6 +161,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
     visible,
     totalTableWidth,
     toggleColumn,
+    applyToAllScreens,
     resetColumns,
     startResize,
   } = useInvoiceTableColumns('mtc_purchase_cols_v1', 'purchase');
@@ -1941,6 +1942,7 @@ export const SahlPurchaseScreen: React.FC<SahlPurchaseScreenProps> = React.memo(
               visible={visible}
               accent="rose"
               onToggle={toggleColumn}
+              onApplyAll={applyToAllScreens}
               onReset={resetColumns}
             />
           </div>

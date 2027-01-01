@@ -1,4 +1,4 @@
-type ScanMode = 'purchase' | 'expense' | 'quotation';
+type ScanMode = 'purchase' | 'expense' | 'quotation' | 'quotation_pdf';
 
 interface VercelReq {
   method?: string;
@@ -62,9 +62,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   const mode: ScanMode =
     body.mode === 'expense'
       ? 'expense'
-      : body.mode === 'quotation'
-        ? 'quotation'
-        : 'purchase';
+      : body.mode === 'quotation_pdf'
+        ? 'quotation_pdf'
+        : body.mode === 'quotation'
+          ? 'quotation'
+          : 'purchase';
   const normalizedImages: Array<{ mimeType: string; data: string }> = [];
   if (Array.isArray(body.images) && body.images.length > 0) {
     for (const img of body.images.slice(0, 10)) {
@@ -112,7 +114,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     : '';
 
   const productsList =
-    (mode === 'purchase' || mode === 'quotation') && Array.isArray(body.existingProducts)
+    (mode === 'purchase' || mode === 'quotation' || mode === 'quotation_pdf') &&
+    Array.isArray(body.existingProducts)
       ? body.existingProducts
           .slice(0, 350)
           .map((p) => `${p.id}|${p.name}${p.brand && p.brand !== '0' ? ` [${p.brand}]` : ''}`)
@@ -120,7 +123,32 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       : '';
 
   const prompt =
-    mode === 'quotation'
+    mode === 'quotation_pdf'
+      ? [
+          'أنت مهندس مبيعات ومحلل مناقصات وطلبات عروض أسعار (RFQ/RFP) في مركز التقنية الحديثة — صلالة، سلطنة عمان (الريال العماني OMR).',
+          'اقرأ ملف الـ PDF المرفق بالكامل (جميع الصفحات والجداول والشروط والمواصفات الفنية) بدقة عالية وأعد تقريراً تحليلياً وتلخيصاً تنفيذياً بالعربية وبصيغة JSON فقط:',
+          '- documentTitle: عنوان واضح للمستند أو المناقصة أو طلب التسعير.',
+          '- customerName: اسم العميل أو الجهة الطالبة إن وُجد.',
+          '- customerPhone: رقم الهاتف أو التواصل إن وُجد.',
+          '- customerCompany: اسم الشركة أو الوزارة أو المدرسة أو الجهة إن وُجد.',
+          '- referenceNumber: رقم المناقصة أو الطلب أو المرجع إن وُجد.',
+          '- deadlineDate: آخر موعد لتقديم عرض السعر إن وُجد.',
+          '- executiveSummary: ملخص تنفيذي واضح ووافٍ بالعربية (2 إلى 4 جمل) يشرح المطلوب في الملف بالكامل ونطاق العمل.',
+          '- keyRequirements: قائمة من النقاط المختصرة بأهم الشروط الفنية والتجارية المطلوبة (مدة الضمان، التركيب، التوريد، الشهادات، المواصفات الإلزامية، طريقة الدفع).',
+          '- warningsOrNotes: أي تنبيهات أو بنود غامضة أو شروط جزائية أو نقاط مهمة ينبغي الانتباه لها قبل التسعير.',
+          '- items: قائمة جميع الأصناف والأجهزة والخدمات المطلوب تسعيرها في الملف (استبعد العناوين الفارغة والنصوص الإدارية غير القابلة للتسعير)، لكل صنف:',
+          '  * matchedProductId: طابق الصنف بذكاء مع قائمة أصناف المخزن أدناه إن وُجد تطابق حقيقي، وأعد معرّفه (id) بالضبط، وإلا "".',
+          '  * name: وصف الصنف ومواصفاته الفنية الكاملة بوضوح.',
+          '  * category: التصنيف الأنسب بالعربية (مثل: لابتوب، ديسك توب، طابعات، كاميرات مراقبة، شبكات، تخزين وقطع غيار، بطاريات، أحبار، ملحقات، صيانة وتركيب).',
+          '  * unit: قطعة/حبة/طقم/متر/علبة/خدمة.',
+          '  * qty: الكمية المطلوبة كرقم > 0 (الافتراضي 1).',
+          '  * unitPrice: السعر إن ذُكر في الملف كرقم، وإلا 0.',
+          '  * specsNote: ملاحظة فنية مختصرة إن وُجدت مواصفة خاصة للبند.',
+          productsList ? `\nقائمة أصناف المخزن المسجلة (id|اسم الصنف [الماركة]):\n${productsList}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : mode === 'quotation'
       ? [
           'أنت خبير مبيعات وعروض أسعار لقراءة طلبات الأسعار وقوائم الأصناف والفواتير باللغة العربية والإنجليزية في سلطنة عمان (الريال العماني OMR، 3 خانات عشرية).',
           normalizedImages.length > 1
@@ -189,7 +217,39 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           .join('\n');
 
   const responseSchema =
-    mode === 'quotation'
+    mode === 'quotation_pdf'
+      ? {
+          type: 'OBJECT',
+          properties: {
+            documentTitle: { type: 'STRING' },
+            customerName: { type: 'STRING' },
+            customerPhone: { type: 'STRING' },
+            customerCompany: { type: 'STRING' },
+            referenceNumber: { type: 'STRING' },
+            deadlineDate: { type: 'STRING' },
+            executiveSummary: { type: 'STRING' },
+            keyRequirements: { type: 'ARRAY', items: { type: 'STRING' } },
+            warningsOrNotes: { type: 'ARRAY', items: { type: 'STRING' } },
+            items: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  matchedProductId: { type: 'STRING' },
+                  name: { type: 'STRING' },
+                  category: { type: 'STRING' },
+                  unit: { type: 'STRING' },
+                  qty: { type: 'NUMBER' },
+                  unitPrice: { type: 'NUMBER' },
+                  specsNote: { type: 'STRING' },
+                },
+                required: ['name', 'qty', 'unitPrice'],
+              },
+            },
+          },
+          required: ['documentTitle', 'executiveSummary', 'items'],
+        }
+      : mode === 'quotation'
       ? {
           type: 'OBJECT',
           properties: {

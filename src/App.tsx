@@ -2707,9 +2707,63 @@ export default function App() {
           ok?: boolean;
           pending?: {
             items?: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>[];
+            shortages?: Omit<ShortageItem, 'id' | 'createdAt' | 'updatedAt'>[];
             source?: string;
           } | null;
         };
+
+        // Handle staged Shortages CSV import into Firestore (zero duplicates)
+        const pendingShortages = json?.pending?.shortages;
+        if (Array.isArray(pendingShortages) && pendingShortages.length > 0 && !cancelled) {
+          const existingSnap = await getDocs(collection(db, 'shortages'));
+          const existingNames = new Set(
+            existingSnap.docs.map((d) => String(d.data()?.name || '').trim().toLowerCase()),
+          );
+          const batch = writeBatch(db);
+          let addedCount = 0;
+          for (const raw of pendingShortages) {
+            const cleanName = String(raw.name || '').trim().slice(0, 160);
+            if (!cleanName || existingNames.has(cleanName.toLowerCase())) continue;
+            existingNames.add(cleanName.toLowerCase());
+            const ref = doc(collection(db, 'shortages'));
+            const payload: Record<string, unknown> = sanitizeFormPayload({
+              name: cleanName,
+              qty: Math.max(1, Math.min(99999, Number(raw.qty) || 1)),
+              priority: raw.priority === 'urgent' ? 'urgent' : 'normal',
+              supplierName: String(raw.supplierName || '').trim().slice(0, 100),
+              notes: String(raw.notes || '').trim().slice(0, 400),
+              status: raw.status === 'done' || raw.status === 'ordered' ? raw.status : 'open',
+              createdBy: auth.currentUser?.uid || raw.createdBy || 'owner',
+              createdByName: (
+                auth.currentUser?.displayName ||
+                raw.createdByName ||
+                'إدارة المركز'
+              ).slice(0, 100),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            if (raw.productId) payload.productId = String(raw.productId).slice(0, 128);
+            batch.set(ref, payload);
+            addedCount += 1;
+          }
+          if (addedCount > 0) {
+            await batch.commit();
+          }
+          const doneHeaders = await getLocalAuthHeaders(false);
+          await fetch(`${window.location.origin}/api/local/pending-import/done`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: doneHeaders,
+          }).catch(() => {});
+          showToast(
+            addedCount > 0
+              ? `تمت إضافة ${addedCount} صنف إلى شاشة النواقص ومزامنتها مع السحابة بنجاح`
+              : 'أصناف النواقص موجودة بالفعل في القائمة',
+            'success',
+          );
+          if (!Array.isArray(json?.pending?.items) || json.pending.items.length === 0) return;
+        }
+
         const items = json?.pending?.items;
         if (!Array.isArray(items) || items.length === 0 || cancelled) return;
 

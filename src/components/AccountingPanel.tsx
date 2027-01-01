@@ -4655,7 +4655,7 @@ export const AccountingPanel: React.FC<AccountingPanelProps> = ({
                   itemName: retItemName.trim(),
                   qty,
                   unitPrice,
-                  totalAmount: Number((qty * unitPrice).toFixed(2)),
+                  totalAmount: Number((qty * unitPrice).toFixed(3)),
                   paymentAccount: retAccount,
                   reason: retReason.trim().slice(0, 250),
                   createdBy: actorUid,

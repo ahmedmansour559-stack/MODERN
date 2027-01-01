@@ -496,7 +496,7 @@ export const ProductQuickModal: React.FC<ProductQuickModalProps> = ({
                       profitDiff >= 0 ? 'text-emerald-600' : 'text-rose-600'
                     }`}
                   >
-                    {profitDiff >= 0 ? `+${profitDiff.toFixed(2)}` : profitDiff.toFixed(2)} ربح
+                    {profitDiff >= 0 ? `+${profitDiff.toFixed(3)}` : profitDiff.toFixed(3)} ربح
                   </span>
                 )}
               </div>

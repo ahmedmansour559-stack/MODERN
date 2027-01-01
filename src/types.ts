@@ -768,10 +768,11 @@ export const ORDER_FLOW_STEPS: OrderStatus[] = [
 ];
 
 export function formatOMR(amount: number): string {
-  const safe = Number.isFinite(amount) ? amount : 0;
+  const raw = Number.isFinite(amount) ? amount : 0;
+  const safe = Math.abs(raw) < 0.0005 ? 0 : raw;
   const formatted = safe.toLocaleString('en-US', {
-    minimumFractionDigits: safe % 1 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: 3,
+    maximumFractionDigits: 3,
   });
   return `${formatted} ر.ع.`;
 }

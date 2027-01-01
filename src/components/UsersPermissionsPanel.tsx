@@ -157,6 +157,21 @@ const REPORTS_TAB_KEYS = [
   'menu_reports',
   'reports_daily',
   'reports_profit_loss',
+  'reports_categories',
+  'reports_item_movement',
+  'reports_sales',
+  'reports_purchases',
+  'reports_expenses',
+  'reports_vouchers',
+  'reports_quotations',
+  'reports_services',
+  'reports_accounts',
+  'reports_debts',
+  'reports_customer_statement',
+  'reports_supplier_statement',
+  'reports_maintenance',
+  'reports_custom',
+  'reports_marketing',
 ] as const;
 
 const GENERAL_OPERATIONS_MENU_KEYS = [
@@ -221,7 +236,24 @@ const PERMISSION_SECTION_CHILDREN: Record<string, readonly string[]> = {
   customers_view: ['customers_new', 'customers_edit', 'customers_delete'],
   suppliers_view: ['suppliers_new', 'suppliers_edit', 'suppliers_delete'],
   receipts_view: ['receipts_new', 'receipts_delete'],
-  menu_reports: ['reports_profit_loss'],
+  menu_reports: [
+    'reports_profit_loss',
+    'reports_categories',
+    'reports_item_movement',
+    'reports_sales',
+    'reports_purchases',
+    'reports_expenses',
+    'reports_vouchers',
+    'reports_quotations',
+    'reports_services',
+    'reports_accounts',
+    'reports_debts',
+    'reports_customer_statement',
+    'reports_supplier_statement',
+    'reports_maintenance',
+    'reports_custom',
+    'reports_marketing',
+  ],
   expenses_view: ['expenses_new', 'expenses_delete'],
   treasury_view_balances: ['treasury_transfer'],
 };
@@ -445,10 +477,24 @@ function buildGranularFromCore(
     // Treasury tab
     treasury_view_balances: acc || fin,
     treasury_view_totals: fin,
-    // Reports tab
+    // Reports tab (full granular report controls)
     reports_daily: rep,
-    reports_vouchers: rep || acc,
     reports_profit_loss: fin,
+    reports_categories: fin,
+    reports_item_movement: fin || prod,
+    reports_sales: fin || inv,
+    reports_purchases: fin || sup,
+    reports_expenses: fin || acc,
+    reports_vouchers: rep || acc || fin,
+    reports_quotations: fin || quo,
+    reports_services: fin || prod,
+    reports_accounts: fin || acc,
+    reports_debts: fin || acc,
+    reports_customer_statement: fin || acc || inv,
+    reports_supplier_statement: fin || sup || acc,
+    reports_maintenance: fin || core.manageMaintenance === true,
+    reports_custom: fin,
+    reports_marketing: fin || acc,
     // General Menu Permissions (all screens)
     menu_sales: inv,
     menu_purchases: sup || inv,
@@ -546,6 +592,21 @@ function deriveCoreFromGranular(
       gp.menu_reports ||
         gp.treasury_view_totals ||
         gp.reports_profit_loss ||
+        gp.reports_categories ||
+        gp.reports_item_movement ||
+        gp.reports_sales ||
+        gp.reports_purchases ||
+        gp.reports_expenses ||
+        gp.reports_vouchers ||
+        gp.reports_quotations ||
+        gp.reports_services ||
+        gp.reports_accounts ||
+        gp.reports_debts ||
+        gp.reports_customer_statement ||
+        gp.reports_supplier_statement ||
+        gp.reports_maintenance ||
+        gp.reports_custom ||
+        gp.reports_marketing ||
         gp.sales_view_profits ||
         gp.sales_view_current_profit,
     ),
@@ -2393,16 +2454,16 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
             </div>
           )}
 
-          {/* TAB 6: التقارير */}
+          {/* TAB 6: التقارير (كامل تفاصيل شاشة التقارير واليومية) */}
           {activePermTab === 'reports' && (
-            <div className="space-y-3 max-w-3xl">
+            <div className="space-y-3 max-w-4xl">
               <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-2.5">
                 <p className="text-xs font-extrabold text-slate-900 pb-2 border-b border-slate-200/80">
-                  شاشة التقارير والتقارير المالية واليومية
+                  الوصول الرئيسي واليومية والأرباح
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                   <PermCheckbox
-                    label="شاشة التقارير (المبيعات، المشتريات، كشوف الحساب، حركة الأصناف)"
+                    label="فتح شاشة التقارير"
                     checked={Boolean(gp.menu_reports)}
                     disabled={isReadOnlyPermissions}
                     onChange={(v) => setGranularFlag('menu_reports', v)}
@@ -2414,11 +2475,110 @@ export const UsersPermissionsPanel: React.FC<UsersPermissionsPanelProps> = ({
                     onChange={(v) => setGranularFlag('reports_daily', v)}
                   />
                   <PermCheckbox
-                    label="التقارير المالية والأرباح والخسائر"
+                    label="الأرباح والخسائر"
                     checked={Boolean(gp.reports_profit_loss)}
                     disabled={isReadOnlyPermissions}
                     danger
                     onChange={(v) => setGranularFlag('reports_profit_loss', v)}
+                  />
+                  <PermCheckbox
+                    label="أرباح التصنيفات"
+                    checked={Boolean(gp.reports_categories)}
+                    disabled={isReadOnlyPermissions}
+                    danger
+                    onChange={(v) => setGranularFlag('reports_categories', v)}
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-sky-200/80 bg-sky-50/30 p-3 space-y-2.5">
+                <p className="text-xs font-extrabold text-sky-950 pb-2 border-b border-sky-200/70">
+                  تفاصيل شاشة التقارير (اختر التقارير المسموح عرضها للموظف)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  <PermCheckbox
+                    label="تقرير حركة الأصناف"
+                    checked={Boolean(gp.reports_item_movement)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_item_movement', v)}
+                  />
+                  <PermCheckbox
+                    label="تقرير المبيعات"
+                    checked={Boolean(gp.reports_sales)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_sales', v)}
+                  />
+                  <PermCheckbox
+                    label="تقرير المشتريات"
+                    checked={Boolean(gp.reports_purchases)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_purchases', v)}
+                  />
+                  <PermCheckbox
+                    label="تقرير المصروفات"
+                    checked={Boolean(gp.reports_expenses)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_expenses', v)}
+                  />
+                  <PermCheckbox
+                    label="تقرير السندات والمقبوضات"
+                    checked={Boolean(gp.reports_vouchers)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_vouchers', v)}
+                  />
+                  <PermCheckbox
+                    label="تقرير عروض الأسعار"
+                    checked={Boolean(gp.reports_quotations)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_quotations', v)}
+                  />
+                  <PermCheckbox
+                    label="تقرير الخدمات"
+                    checked={Boolean(gp.reports_services)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_services', v)}
+                  />
+                  <PermCheckbox
+                    label="تقرير الحسابات والخزينة"
+                    checked={Boolean(gp.reports_accounts)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_accounts', v)}
+                  />
+                  <PermCheckbox
+                    label="تقرير المديونيات والديون"
+                    checked={Boolean(gp.reports_debts)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_debts', v)}
+                  />
+                  <PermCheckbox
+                    label="كشف حساب عميل"
+                    checked={Boolean(gp.reports_customer_statement)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_customer_statement', v)}
+                  />
+                  <PermCheckbox
+                    label="كشف حساب مورد"
+                    checked={Boolean(gp.reports_supplier_statement)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_supplier_statement', v)}
+                  />
+                  <PermCheckbox
+                    label="تقرير الصيانة"
+                    checked={Boolean(gp.reports_maintenance)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_maintenance', v)}
+                  />
+                  <PermCheckbox
+                    label="التقرير المخصص"
+                    checked={Boolean(gp.reports_custom)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_custom', v)}
+                  />
+                  <PermCheckbox
+                    label="تقرير العملاء"
+                    checked={Boolean(gp.reports_marketing)}
+                    disabled={isReadOnlyPermissions}
+                    onChange={(v) => setGranularFlag('reports_marketing', v)}
                   />
                 </div>
               </div>

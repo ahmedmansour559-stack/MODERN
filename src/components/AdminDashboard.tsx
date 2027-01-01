@@ -3223,6 +3223,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {activeTab === 'reports' && allowedTabIds.includes('reports') && (
         <div key={`reports-${tabRefreshKeys.reports || 0}`}>
           <OwnerReportsPanel
+            isOwner={isFullAdmin}
+            granularPermissions={currentUserProfile?.granularPermissions}
             canViewProfits={
               isFullAdmin ||
               hasGranularPerm(

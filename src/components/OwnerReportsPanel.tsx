@@ -65,6 +65,7 @@ import {
   type CustomerLedger,
   type CustomerReceiptRecord,
   type ExpenseRecord,
+  type GranularPermissions,
   type Invoice,
   type MaintenanceTicket,
   type OrderRecord,
@@ -80,6 +81,8 @@ import {
 } from '../types';
 
 interface OwnerReportsPanelProps {
+  isOwner?: boolean;
+  granularPermissions?: GranularPermissions;
   canViewProfits?: boolean;
   orders: OrderRecord[];
   tickets: MaintenanceTicket[];
@@ -155,6 +158,8 @@ function tsToDateStr(ts?: Timestamp | null): string {
 }
 
 export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
+  isOwner = true,
+  granularPermissions,
   canViewProfits = true,
   orders,
   tickets,
@@ -2544,39 +2549,55 @@ export const OwnerReportsPanel: React.FC<OwnerReportsPanelProps> = ({
     );
   };
 
-  const allTabs: { id: ReportTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'overview', label: 'الأرباح والخسائر', icon: <BarChart3 className="h-3.5 w-3.5" /> },
-    { id: 'categories', label: 'أرباح التصنيفات', icon: <Layers className="h-3.5 w-3.5" /> },
-    { id: 'item_movement', label: 'حركة الأصناف', icon: <Package className="h-3.5 w-3.5" /> },
-    { id: 'sales', label: `المبيعات (${filteredSalesInvoices.length})`, icon: <ShoppingBag className="h-3.5 w-3.5" /> },
-    { id: 'purchases', label: `المشتريات (${filteredPurchases.length})`, icon: <Truck className="h-3.5 w-3.5" /> },
-    { id: 'expenses', label: `المصروفات (${filteredExpenses.length})`, icon: <Receipt className="h-3.5 w-3.5" /> },
+  const allTabs: { id: ReportTab; permKey: string; label: string; icon: React.ReactNode }[] = [
+    { id: 'overview', permKey: 'reports_profit_loss', label: 'الأرباح والخسائر', icon: <BarChart3 className="h-3.5 w-3.5" /> },
+    { id: 'categories', permKey: 'reports_categories', label: 'أرباح التصنيفات', icon: <Layers className="h-3.5 w-3.5" /> },
+    { id: 'item_movement', permKey: 'reports_item_movement', label: 'حركة الأصناف', icon: <Package className="h-3.5 w-3.5" /> },
+    { id: 'sales', permKey: 'reports_sales', label: `المبيعات (${filteredSalesInvoices.length})`, icon: <ShoppingBag className="h-3.5 w-3.5" /> },
+    { id: 'purchases', permKey: 'reports_purchases', label: `المشتريات (${filteredPurchases.length})`, icon: <Truck className="h-3.5 w-3.5" /> },
+    { id: 'expenses', permKey: 'reports_expenses', label: `المصروفات (${filteredExpenses.length})`, icon: <Receipt className="h-3.5 w-3.5" /> },
     {
       id: 'vouchers',
+      permKey: 'reports_vouchers',
       label: `السندات والمقبوضات (${voucherRows.length})`,
       icon: <Coins className="h-3.5 w-3.5" />,
     },
-    { id: 'quotations', label: `عروض الأسعار (${filteredQuotations.length})`, icon: <FileSpreadsheet className="h-3.5 w-3.5" /> },
+    { id: 'quotations', permKey: 'reports_quotations', label: `عروض الأسعار (${filteredQuotations.length})`, icon: <FileSpreadsheet className="h-3.5 w-3.5" /> },
     {
       id: 'services',
+      permKey: 'reports_services',
       label: `الخدمات (${serviceReport.catalogServiceCount})`,
       icon: <Wrench className="h-3.5 w-3.5" />,
     },
     {
       id: 'accounts',
+      permKey: 'reports_accounts',
       label: 'الحسابات والخزينة',
       icon: <Landmark className="h-3.5 w-3.5" />,
     },
-    { id: 'debts', label: 'المديونيات والديون', icon: <Wallet className="h-3.5 w-3.5" /> },
-    { id: 'customer_statement', label: 'كشف حساب عميل', icon: <FileText className="h-3.5 w-3.5" /> },
-    { id: 'supplier_statement', label: 'كشف حساب مورد', icon: <Truck className="h-3.5 w-3.5" /> },
-    { id: 'maintenance', label: `الصيانة (${tickets.length})`, icon: <Wrench className="h-3.5 w-3.5" /> },
-    { id: 'custom', label: 'تقرير مخصص', icon: <Filter className="h-3.5 w-3.5" /> },
-    { id: 'marketing', label: `العملاء (${financial.customers.length})`, icon: <Users className="h-3.5 w-3.5" /> },
+    { id: 'debts', permKey: 'reports_debts', label: 'المديونيات والديون', icon: <Wallet className="h-3.5 w-3.5" /> },
+    { id: 'customer_statement', permKey: 'reports_customer_statement', label: 'كشف حساب عميل', icon: <FileText className="h-3.5 w-3.5" /> },
+    { id: 'supplier_statement', permKey: 'reports_supplier_statement', label: 'كشف حساب مورد', icon: <Truck className="h-3.5 w-3.5" /> },
+    { id: 'maintenance', permKey: 'reports_maintenance', label: `الصيانة (${tickets.length})`, icon: <Wrench className="h-3.5 w-3.5" /> },
+    { id: 'custom', permKey: 'reports_custom', label: 'تقرير مخصص', icon: <Filter className="h-3.5 w-3.5" /> },
+    { id: 'marketing', permKey: 'reports_marketing', label: `العملاء (${financial.customers.length})`, icon: <Users className="h-3.5 w-3.5" /> },
   ];
-  const tabs = canViewProfits
-    ? allTabs
-    : allTabs.filter((tb) => tb.id !== 'overview' && tb.id !== 'categories');
+  const tabs = useMemo(() => {
+    if (isOwner) return allTabs;
+    return allTabs.filter((tb) => {
+      if (granularPermissions && typeof granularPermissions[tb.permKey] === 'boolean') {
+        return granularPermissions[tb.permKey];
+      }
+      if (tb.id === 'overview' || tb.id === 'categories') return canViewProfits;
+      return true;
+    });
+  }, [isOwner, granularPermissions, canViewProfits, filteredSalesInvoices.length, filteredPurchases.length, filteredExpenses.length, voucherRows.length, filteredQuotations.length, serviceReport.catalogServiceCount, tickets.length, financial.customers.length]);
+
+  useEffect(() => {
+    if (tabs.length > 0 && !tabs.some((tb) => tb.id === subTab)) {
+      setSubTab(tabs[0].id);
+    }
+  }, [tabs, subTab]);
 
   return (
     <div ref={reportsRootRef} className="font-formal space-y-4">

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { sanitizeFormPayload } from '../lib/sanitize';
 import {
   addDoc,
   collection,
@@ -1021,7 +1022,7 @@ export const InvoicesPanel: React.FC<InvoicesPanelProps> = ({
           createPayload.staffSignedName = cleanStaffName;
           createPayload.staffSignedAt = serverTimestamp();
         }
-        const ref = await addDoc(collection(db, 'invoices'), createPayload);
+        const ref = await addDoc(collection(db, 'invoices'), sanitizeFormPayload(createPayload));
 
         // Log daily activity so Owner gets notified and tracked for today (never fail saved invoice)
         try {

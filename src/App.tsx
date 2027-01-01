@@ -67,6 +67,8 @@ const PublicSignPage = lazy(() =>
 import { parseRemoteSignFromLocation, type RemoteSignPayload } from './lib/remoteSignLink';
 import { dispatchGlobalVoiceCommand } from './lib/globalVoiceBus';
 import { useGlobalTableColumnResize } from './lib/globalTableResizer';
+import { getLocalAuthHeaders } from './lib/localSyncClient';
+import { sanitizeFormPayload, sanitizePlainText } from './lib/sanitize';
 import { VoiceCommandButton, type VoiceGlobalResult } from './components/VoiceCommandButton';
 import { LoginHomeScreen } from './components/LoginHomeScreen';
 import { AuthModal, OWNER_PINNED_DEVICE_KEY, type AuthPortalPurpose } from './components/AuthModal';
@@ -836,20 +838,23 @@ export default function App() {
     } catch {
       // ignore
     }
-    void fetch(`${window.location.origin}/api/local/save-local-credential`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        uid: user.uid,
-        email: user.email || currentUserProfile.email,
-        username: currentUserProfile.username || (user.email || '').split('@')[0],
-        displayName: currentUserProfile.displayName || user.displayName || '',
-        role: currentUserProfile.role,
-        permissions: currentUserProfile.permissions,
-        granularPermissions: currentUserProfile.granularPermissions || null,
-        password: pendingPass,
+    void getLocalAuthHeaders(true).then((headers) =>
+      fetch(`${window.location.origin}/api/local/save-local-credential`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({
+          uid: user.uid,
+          email: user.email || currentUserProfile.email,
+          username: currentUserProfile.username || (user.email || '').split('@')[0],
+          displayName: currentUserProfile.displayName || user.displayName || '',
+          role: currentUserProfile.role,
+          permissions: currentUserProfile.permissions,
+          granularPermissions: currentUserProfile.granularPermissions || null,
+          password: pendingPass,
+        }),
       }),
-    }).catch(() => {});
+    ).catch(() => {});
   }, [user, currentUserProfile]);
 
   // Automatically push fresh Firebase Auth ID token to the Local LAN Server so background Delta Sync runs continuously
@@ -862,6 +867,7 @@ export default function App() {
         if (!active || !token) return;
         await fetch(`${window.location.origin}/api/local/auth-token`, {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token }),
         });
@@ -970,11 +976,15 @@ export default function App() {
           partialCollections.push(col);
         }
       }
-      void fetch(`${window.location.origin}/api/local/mirror-from-app`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ collections: collectionsPayload, partialCollections }),
-      })
+      void getLocalAuthHeaders(true)
+        .then((headers) =>
+          fetch(`${window.location.origin}/api/local/mirror-from-app`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers,
+            body: JSON.stringify({ collections: collectionsPayload, partialCollections }),
+          }),
+        )
         .then((r) => {
           if (r.ok) {
             for (const [col, arr] of dirtyEntries) {
@@ -1028,7 +1038,14 @@ export default function App() {
   useEffect(() => {
     if (!localOfflineSession || !isLocalLanOrigin()) return;
     let active = true;
-    fetch(`${window.location.origin}/api/local/bootstrap`, { cache: 'no-store' })
+    void getLocalAuthHeaders(false)
+      .then((headers) =>
+        fetch(`${window.location.origin}/api/local/bootstrap`, {
+          cache: 'no-store',
+          credentials: 'same-origin',
+          headers,
+        }),
+      )
       .then((r) => (r.ok ? r.json() : null))
       .then((json: { ok?: boolean; collections?: Record<string, unknown[]> } | null) => {
         if (!active || !json?.ok || !json.collections) return;
@@ -1067,6 +1084,7 @@ export default function App() {
     try {
       const resp = await fetch(`${window.location.origin}/api/local/offline-login`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, portal }),
       });
@@ -2193,6 +2211,12 @@ export default function App() {
     }
     setOwnerDevicePinned(false);
     setLocalOfflineSession(null);
+    if (isLocalLanOrigin()) {
+      void fetch(`${window.location.origin}/api/local/logout`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      }).catch(() => {});
+    }
     await signOutUser();
     setPermissions(EMPTY_PERMISSIONS);
     setCurrentUserProfile(null);
@@ -2299,7 +2323,7 @@ export default function App() {
         orderDoc.paymentReference = payload.paymentReference.slice(0, 120);
       }
 
-      await addDoc(collection(db, path), orderDoc);
+      await addDoc(collection(db, path), sanitizeFormPayload(orderDoc));
       setCart([]);
       showToast(`تم تأكيد الطلب ${orderCode}`, 'customer');
       return orderCode;
@@ -2335,19 +2359,22 @@ export default function App() {
     const ticketCode = generateCode('MTC');
     const path = 'maintenance';
     try {
-      await addDoc(collection(db, path), {
-        ticketCode,
-        ownerId: auth.currentUser.uid,
-        source: 'online',
-        ...payload,
-        status: 'received',
-        quoteAmount: 0,
-        quoteNote: '',
-        assignedTechId: '',
-        assignedTechName: '',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await addDoc(
+        collection(db, path),
+        sanitizeFormPayload({
+          ticketCode,
+          ownerId: auth.currentUser.uid,
+          source: 'online',
+          ...payload,
+          status: 'received',
+          quoteAmount: 0,
+          quoteNote: '',
+          assignedTechId: '',
+          assignedTechName: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
       showToast(`تم فتح تذكرة الصيانة ${ticketCode}`, 'customer');
       return ticketCode;
     } catch (error) {
@@ -2376,27 +2403,30 @@ export default function App() {
     if (!auth.currentUser) return null;
     const ticketCode = generateCode('MTC');
     try {
-      await addDoc(collection(db, 'maintenance'), {
-        ticketCode,
-        ownerId: auth.currentUser.uid,
-        source: 'admin',
-        customerName: payload.customerName.trim().slice(0, 100),
-        customerPhone: payload.customerPhone.trim().slice(0, 24),
-        serviceMode: payload.serviceMode,
-        deviceType: payload.deviceType.trim().slice(0, 80),
-        deviceBrand: payload.deviceBrand.trim().slice(0, 80),
-        issueSummary: payload.issueSummary.trim().slice(0, 600),
-        area: (payload.area || 'صلالة').trim().slice(0, 80),
-        address: (payload.address || 'داخل المحل').trim().slice(0, 240),
-        preferredSlot: (payload.preferredSlot || 'داخل المحل').trim().slice(0, 100),
-        status: 'received',
-        quoteAmount: Math.max(0, Number(payload.quoteAmount) || 0),
-        quoteNote: (payload.quoteNote || '').trim().slice(0, 500),
-        assignedTechId: (payload.assignedTechId || '').slice(0, 128),
-        assignedTechName: (payload.assignedTechName || '').trim().slice(0, 100),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await addDoc(
+        collection(db, 'maintenance'),
+        sanitizeFormPayload({
+          ticketCode,
+          ownerId: auth.currentUser.uid,
+          source: 'admin',
+          customerName: payload.customerName.trim().slice(0, 100),
+          customerPhone: payload.customerPhone.trim().slice(0, 24),
+          serviceMode: payload.serviceMode,
+          deviceType: payload.deviceType.trim().slice(0, 80),
+          deviceBrand: payload.deviceBrand.trim().slice(0, 80),
+          issueSummary: payload.issueSummary.trim().slice(0, 600),
+          area: (payload.area || 'صلالة').trim().slice(0, 80),
+          address: (payload.address || 'داخل المحل').trim().slice(0, 240),
+          preferredSlot: (payload.preferredSlot || 'داخل المحل').trim().slice(0, 100),
+          status: 'received',
+          quoteAmount: Math.max(0, Number(payload.quoteAmount) || 0),
+          quoteNote: (payload.quoteNote || '').trim().slice(0, 500),
+          assignedTechId: (payload.assignedTechId || '').slice(0, 128),
+          assignedTechName: (payload.assignedTechName || '').trim().slice(0, 100),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
       showToast(`تم تسجيل كرت صيانة جديد من لوحة التحكم (${ticketCode})`, 'success');
       return ticketCode;
     } catch (error) {
@@ -2567,11 +2597,16 @@ export default function App() {
     if (isLocalLanOrigin()) {
       const emptyPayload: Record<string, unknown[]> = {};
       for (const colName of cols) emptyPayload[colName] = [];
-      void fetch(`${window.location.origin}/api/local/mirror-from-app`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ collections: emptyPayload }),
-      }).catch(() => {});
+      void getLocalAuthHeaders(true)
+        .then((headers) =>
+          fetch(`${window.location.origin}/api/local/mirror-from-app`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers,
+            body: JSON.stringify({ collections: emptyPayload }),
+          }),
+        )
+        .catch(() => {});
     }
 
     if (cols.includes('products')) {
@@ -2666,8 +2701,11 @@ export default function App() {
     let cancelled = false;
     void (async () => {
       try {
+        const headers = await getLocalAuthHeaders(false);
         const res = await fetch(`${window.location.origin}/api/local/pending-import`, {
           cache: 'no-store',
+          credentials: 'same-origin',
+          headers,
         });
         if (!res.ok) return;
         const json = (await res.json()) as {
@@ -2697,8 +2735,11 @@ export default function App() {
         });
 
         if (result.saved > 0 && result.failed < items.length) {
+          const doneHeaders = await getLocalAuthHeaders(false);
           await fetch(`${window.location.origin}/api/local/pending-import/done`, {
             method: 'POST',
+            credentials: 'same-origin',
+            headers: doneHeaders,
           }).catch(() => {});
           showToast(
             `تم استيراد أصناف سهل بنجاح: تحديث ${result.updated ?? 0} صنف موجود وإضافة ${result.added ?? 0} صنف جديد (الإجمالي ${result.saved} صنف بدون تكرار)`,
@@ -2733,8 +2774,11 @@ export default function App() {
 
     void (async () => {
       try {
+        const headers = await getLocalAuthHeaders(false);
         const res = await fetch(`${window.location.origin}/api/local/pending-dedup`, {
           cache: 'no-store',
+          credentials: 'same-origin',
+          headers,
         });
         if (!res.ok) return;
         const json = (await res.json()) as {
@@ -2808,8 +2852,11 @@ export default function App() {
         }
 
         await batch.commit();
+        const doneHeaders = await getLocalAuthHeaders(false);
         await fetch(`${window.location.origin}/api/local/pending-dedup/done`, {
           method: 'POST',
+          credentials: 'same-origin',
+          headers: doneHeaders,
         }).catch(() => {});
         await loadProducts();
         showToast(
@@ -2865,15 +2912,16 @@ export default function App() {
     try {
       let savedId = editId || '';
       const writeProduct = async (payloadToWrite: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>) => {
+        const cleanProd = sanitizeFormPayload(payloadToWrite);
         if (editId) {
           await updateDoc(doc(db, 'products', editId), {
-            ...payloadToWrite,
+            ...cleanProd,
             updatedAt: serverTimestamp(),
           });
           showToast('تم تحديث بيانات الصنف', 'success');
         } else {
           const docRef = await addDoc(collection(db, 'products'), {
-            ...payloadToWrite,
+            ...cleanProd,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -3229,7 +3277,7 @@ export default function App() {
   ) => {
     try {
       await addDoc(collection(db, 'shortages'), {
-        ...data,
+        ...sanitizeFormPayload(data),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -3494,7 +3542,8 @@ export default function App() {
 
     if (editingId) {
       // Do NOT send immutable quotationCode/createdBy on update
-      const { quotationCode: _qc, createdBy: _cb, createdByName: _cbn, ...updateData } = payload;
+      const { quotationCode: _qc, createdBy: _cb, createdByName: _cbn, ...updateData } =
+        sanitizeFormPayload(payload);
       try {
         await updateDoc(doc(db, 'quotations', editingId), {
           ...updateData,
@@ -3502,19 +3551,22 @@ export default function App() {
         });
       } catch (err) {
         if (!isPermErr(err)) throw err;
-        await updateDoc(doc(db, 'quotations', editingId), {
-          customerName: payload.customerName,
-          customerPhone: payload.customerPhone,
-          items: minimalItems,
-          subtotal: payload.subtotal,
-          discount: payload.discount,
-          taxPercent: payload.taxPercent,
-          taxAmount: payload.taxAmount,
-          totalAmount: payload.totalAmount,
-          status: payload.status,
-          notes: payload.notes,
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(
+          doc(db, 'quotations', editingId),
+          sanitizeFormPayload({
+            customerName: payload.customerName,
+            customerPhone: payload.customerPhone,
+            items: minimalItems,
+            subtotal: payload.subtotal,
+            discount: payload.discount,
+            taxPercent: payload.taxPercent,
+            taxAmount: payload.taxAmount,
+            totalAmount: payload.totalAmount,
+            status: payload.status,
+            notes: payload.notes,
+            updatedAt: serverTimestamp(),
+          }),
+        );
       }
       showToast(`تم تحديث عرض السعر ${payload.quotationCode}`, 'success');
     } else {
@@ -3524,7 +3576,7 @@ export default function App() {
           : serverTimestamp();
       try {
         await addDoc(collection(db, 'quotations'), {
-          ...payload,
+          ...sanitizeFormPayload(payload),
           createdAt: createdAtVal,
           updatedAt: serverTimestamp(),
         });
@@ -3651,7 +3703,7 @@ export default function App() {
         quotation.customerSignedName || quotation.customerName;
     }
 
-    await addDoc(collection(db, 'invoices'), invoicePayload);
+    await addDoc(collection(db, 'invoices'), sanitizeFormPayload(invoicePayload));
     await updateDoc(doc(db, 'quotations', quotation.id), {
       status: 'converted',
       convertedInvoiceCode: invoiceCode,
@@ -3672,9 +3724,10 @@ export default function App() {
     data: Partial<Omit<CustomerLedger, 'id' | 'createdAt' | 'updatedAt'>>,
     isCreate: boolean,
   ) => {
-    const cleanTax = typeof data.taxNumber === 'string' ? data.taxNumber.trim().slice(0, 40) : '';
+    const cleanTax =
+      typeof data.taxNumber === 'string' ? sanitizePlainText(data.taxNumber, 40) : '';
     const creditNum = Number(data.creditLimit) || 0;
-    const rawNotes = typeof data.notes === 'string' ? data.notes.trim() : '';
+    const rawNotes = typeof data.notes === 'string' ? sanitizePlainText(data.notes, 300) : '';
     const hasCreditNote = rawNotes.includes('الحد الائتماني:');
     const mergedNotes = [
       rawNotes,
@@ -3691,13 +3744,13 @@ export default function App() {
       payload.createdAt = serverTimestamp();
     }
     if (isCreate || typeof data.name === 'string') {
-      payload.name = String(data.name || '').trim().slice(0, 100);
+      payload.name = sanitizePlainText(data.name || '', 100);
     }
     if (isCreate || typeof data.phone === 'string') {
-      payload.phone = String(data.phone || '').trim().slice(0, 24);
+      payload.phone = sanitizePlainText(data.phone || '', 24);
     }
     if (isCreate || typeof data.company === 'string') {
-      payload.company = String(data.company || '').trim().slice(0, 120);
+      payload.company = sanitizePlainText(data.company || '', 120);
     }
     if (cleanTax) {
       payload.taxNumber = cleanTax;
@@ -3705,10 +3758,10 @@ export default function App() {
       payload.taxNumber = '';
     }
     if (typeof data.email === 'string') {
-      payload.email = data.email.trim().slice(0, 160);
+      payload.email = sanitizePlainText(data.email, 160);
     }
     if (typeof data.address === 'string') {
-      payload.address = data.address.trim().slice(0, 240);
+      payload.address = sanitizePlainText(data.address, 240);
     }
     if (isCreate || typeof data.notes === 'string' || creditNum > 0) {
       payload.notes = mergedNotes;
@@ -4004,7 +4057,7 @@ export default function App() {
 
     try {
       await addDoc(collection(db, 'purchases'), {
-        ...data,
+        ...sanitizeFormPayload(data),
         purchaseCode: cleanCode,
         createdAt: serverTimestamp(),
       });
@@ -4230,7 +4283,7 @@ export default function App() {
     if (data.isSupplierPayment) cleanPayload.isSupplierPayment = true;
 
     try {
-      await addDoc(collection(db, 'expenses'), cleanPayload);
+      await addDoc(collection(db, 'expenses'), sanitizeFormPayload(cleanPayload));
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'permission-denied') {
@@ -4280,7 +4333,7 @@ export default function App() {
 
   const handleRecordReceipt = async (data: Omit<CustomerReceiptRecord, 'id' | 'createdAt'>) => {
     await addDoc(collection(db, 'customer_receipts'), {
-      ...data,
+      ...sanitizeFormPayload(data),
       createdAt: serverTimestamp(),
     });
     // Note: Customer receivables are computed live as openingBalance + issuedInvoices - customerReceipts
@@ -4289,7 +4342,7 @@ export default function App() {
 
   const handleRecordReturn = async (data: Omit<ReturnRecord, 'id' | 'createdAt'>) => {
     await addDoc(collection(db, 'returns_ledger'), {
-      ...data,
+      ...sanitizeFormPayload(data),
       createdAt: serverTimestamp(),
     });
     // Update stock for returned product
@@ -4403,11 +4456,15 @@ export default function App() {
     rating: number;
     message: string;
   }) => {
-    await addDoc(collection(db, 'feedback'), {
-      ...data,
-      status: 'new',
-      createdAt: serverTimestamp(),
-    });
+    await addDoc(
+      collection(db, 'feedback'),
+      sanitizeFormPayload({
+        ...data,
+        ...(auth.currentUser?.uid ? { ownerId: auth.currentUser.uid } : {}),
+        status: 'new',
+        createdAt: serverTimestamp(),
+      }),
+    );
     showToast('شكراً لك! وصلت رسالتك مباشرة إلى مركز التقنية الحديثة', 'customer');
   };
 

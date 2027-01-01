@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { GripVertical, Loader2, Mic, Send, Square, X } from 'lucide-react';
-import { getSavedGeminiKey } from '../lib/documentScanner';
+import { auth } from '../lib/firebase';
 
 import type { ScannedPurchaseResult } from '../lib/documentScanner';
 
@@ -189,10 +189,17 @@ export const VoiceCommandButton: React.FC<VoiceCommandButtonProps> = ({
   const sendToVoiceApi = async (payload: { audioBase64?: string; mimeType?: string; textCommand?: string }) => {
     setProcessing(true);
     try {
-      const customApiKey = getSavedGeminiKey();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      try {
+        const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+        if (token) headers.Authorization = `Bearer ${token}`;
+      } catch {
+        // offline local session uses HttpOnly cookie
+      }
       const resp = await fetch('/api/voice-command', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers,
         body: JSON.stringify({
           mode,
           ...payload,
@@ -200,7 +207,6 @@ export const VoiceCommandButton: React.FC<VoiceCommandButtonProps> = ({
           ...(context?.products?.length ? { existingProducts: context.products.slice(0, 600) } : {}),
           ...(context?.suppliers?.length ? { existingSuppliers: context.suppliers.slice(0, 180) } : {}),
           ...(context?.technicians?.length ? { existingTechnicians: context.technicians.slice(0, 50) } : {}),
-          ...(customApiKey ? { customApiKey } : {}),
         }),
       });
       const json = (await resp.json()) as

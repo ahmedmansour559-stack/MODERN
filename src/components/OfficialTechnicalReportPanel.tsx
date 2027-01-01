@@ -19,8 +19,10 @@ import {
   X,
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
+import { getLocalAuthHeaders } from '../lib/localSyncClient';
 import { sharePdfToWhatsApp } from '../lib/pdfShare';
 import { printDocumentReliably } from '../lib/printDocument';
+import { sanitizeFormPayload } from '../lib/sanitize';
 import {
   formatOMR,
   type CustomerLedger,
@@ -291,15 +293,21 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
   useEffect(() => {
     if (!isRunningOnLocalServer()) return;
     let active = true;
-    fetch('/api/local/collections/official_reports')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((json: { ok?: boolean; items?: OfficialTechnicalReport[] } | null) => {
+    void (async () => {
+      try {
+        const headers = await getLocalAuthHeaders(false);
+        const r = await fetch('/api/local/collections/official_reports', {
+          credentials: 'same-origin',
+          headers,
+        });
+        if (!r.ok) return;
+        const json = (await r.json()) as { ok?: boolean; items?: OfficialTechnicalReport[] } | null;
         if (!active || !json?.ok || !Array.isArray(json.items) || json.items.length === 0) return;
         setSavedReports((prev) => {
           const map = new Map<string, OfficialTechnicalReport>();
-          for (const r of prev) map.set(r.id, r);
-          for (const r of json.items!) {
-            if (r && r.id) map.set(r.id, r);
+          for (const item of prev) map.set(item.id, item);
+          for (const item of json.items!) {
+            if (item && item.id) map.set(item.id, item);
           }
           const merged = Array.from(map.values()).sort((a, b) =>
             String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')),
@@ -307,8 +315,10 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
           saveLocalReports(merged);
           return merged;
         });
-      })
-      .catch(() => {});
+      } catch {
+        // ignore offline local sync error
+      }
+    })();
     return () => {
       active = false;
     };
@@ -317,9 +327,11 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
   const persistReportToLocalServer = async (rep: OfficialTechnicalReport) => {
     if (!isRunningOnLocalServer()) return;
     try {
+      const headers = await getLocalAuthHeaders(true);
       await fetch(`/api/local/collections/official_reports/${encodeURIComponent(rep.id)}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers,
         body: JSON.stringify({ data: rep, actor: actorName || 'owner' }),
       });
     } catch {
@@ -330,8 +342,11 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
   const deleteReportFromLocalServer = async (id: string) => {
     if (!isRunningOnLocalServer()) return;
     try {
+      const headers = await getLocalAuthHeaders(false);
       await fetch(`/api/local/collections/official_reports/${encodeURIComponent(id)}`, {
         method: 'DELETE',
+        credentials: 'same-origin',
+        headers,
       });
     } catch {
       // ignore
@@ -381,12 +396,12 @@ export const OfficialTechnicalReportPanel: React.FC<OfficialTechnicalReportPanel
       return;
     }
     const nowIso = new Date().toISOString();
-    const record: OfficialTechnicalReport = {
+    const record: OfficialTechnicalReport = sanitizeFormPayload({
       ...draft,
       id: editingId || draft.id || `rep-${Date.now()}`,
       updatedAt: nowIso,
       createdAt: editingId ? draft.createdAt : nowIso,
-    };
+    });
     const nextList = [
       record,
       ...savedReports.filter((r) => r.id !== record.id),

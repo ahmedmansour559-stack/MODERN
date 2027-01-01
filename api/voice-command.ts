@@ -1,8 +1,12 @@
+import { applyApiSecurityHeaders, checkRateLimit, verifyApiAuth } from './_security';
+
 type VoiceMode = 'ticket' | 'sales' | 'expense' | 'quotation' | 'purchase' | 'global';
 type FocusedMode = 'ticket' | 'sales' | 'expense' | 'quotation' | 'purchase';
 
 interface VercelReq {
   method?: string;
+  headers?: Record<string, string | string[] | undefined>;
+  socket?: { remoteAddress?: string };
   body?: unknown;
 }
 
@@ -78,10 +82,28 @@ async function callGeminiStructured(
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
-  res.setHeader('Cache-Control', 'no-store');
+  applyApiSecurityHeaders(res);
 
   if (req.method !== 'POST') {
     return res.status(405).json({ ok: false, code: 'METHOD_NOT_ALLOWED', message: 'Method not allowed' });
+  }
+
+  const rl = checkRateLimit(req, res, { bucket: 'voice-command', limit: 30, windowMs: 60_000 });
+  if (!rl.ok) {
+    return res.status(429).json({
+      ok: false,
+      code: 'RATE_LIMITED',
+      message: `تم تجاوز الحد المسموح للأوامر الصوتية — حاول مرة أخرى بعد ${rl.retryAfterSec} ثانية.`,
+    });
+  }
+
+  const authCheck = await verifyApiAuth(req);
+  if (!authCheck.ok) {
+    return res.status(authCheck.status).json({
+      ok: false,
+      code: 'UNAUTHORIZED',
+      message: authCheck.message,
+    });
   }
 
   let body: {
@@ -89,7 +111,6 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     audioBase64?: string;
     mimeType?: string;
     textCommand?: string;
-    customApiKey?: string;
     existingCustomers?: { id: string; name: string; phone?: string }[];
     existingProducts?: {
       id: string;
@@ -145,7 +166,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     });
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || body.customApiKey || '').trim();
+  // Strictly use server-only GEMINI_API_KEY environment variable (never accept client-supplied keys)
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     return res.status(400).json({
       ok: false,

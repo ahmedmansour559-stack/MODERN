@@ -1,4 +1,16 @@
 import type { Product, Supplier } from '../types';
+import { auth } from './firebase';
+
+async function getApiAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {
+    // offline local session uses HttpOnly cookie on localhost
+  }
+  return headers;
+}
 
 export interface ScannedPurchaseItem {
   matchedProductId?: string;
@@ -80,23 +92,26 @@ export interface ScanCatalogContext {
   products?: { id: string; name: string; brand?: string }[];
 }
 
-const LOCAL_GEMINI_KEY_STORAGE = 'mtc_gemini_api_key_v1';
-
-export function getSavedGeminiKey(): string {
-  try {
-    return localStorage.getItem(LOCAL_GEMINI_KEY_STORAGE) || '';
-  } catch {
-    return '';
+// Purge any legacy client-stored Gemini API key on module load (keys must remain strictly server-side)
+try {
+  if (typeof localStorage !== 'undefined') {
+    localStorage.removeItem('mtc_gemini_api_key_v1');
   }
+} catch {
+  // ignore storage errors
 }
 
-export function saveLocalGeminiKey(key: string): void {
+export function getSavedGeminiKey(): string {
+  return '';
+}
+
+export function saveLocalGeminiKey(_key: string): void {
   try {
-    const trimmed = key.trim();
-    if (trimmed) localStorage.setItem(LOCAL_GEMINI_KEY_STORAGE, trimmed);
-    else localStorage.removeItem(LOCAL_GEMINI_KEY_STORAGE);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('mtc_gemini_api_key_v1');
+    }
   } catch {
-    // ignore storage quota errors
+    // ignore
   }
 }
 
@@ -388,7 +403,8 @@ export async function scanDocumentWithAI<T>(
 
   const resp = await fetch('/api/scan-document', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: await getApiAuthHeaders(),
     body: JSON.stringify(payload),
   });
 
@@ -443,7 +459,8 @@ export async function analyzeQuotationPdfWithAI(
 
   const resp = await fetch('/api/scan-document', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: await getApiAuthHeaders(),
     body: JSON.stringify(payload),
   });
 

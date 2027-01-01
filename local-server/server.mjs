@@ -68,19 +68,132 @@ function getLanUrls(port) {
   return urls;
 }
 
-function sendJson(res, status, data, req = null) {
+const ALLOWED_OWNERS = ['ahmedmansour559@gmail.com', 'ghadmush@gmail.com'];
+const EXPECTED_FIREBASE_PROJECT = firebaseConfig.projectId || 'hopeful-isotope-r4flp';
+const EXPECTED_FIREBASE_ISSUER = `https://securetoken.google.com/${EXPECTED_FIREBASE_PROJECT}`;
+const SESSION_COOKIE_NAME = 'mtc_local_sess';
+const SESSION_TTL_SECONDS = 12 * 60 * 60; // 12 hours
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'geolocation=(), payment=(), usb=(), camera=(self), microphone=(self)',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: data:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com http://localhost:* http://127.0.0.1:* http://192.168.*:* http://10.*:*; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self';",
+};
+
+function resolveAllowedOrigin(req) {
+  const origin = String(req?.headers?.origin || '').trim();
+  if (!origin) return '';
+  try {
+    const u = new URL(origin);
+    if (
+      u.origin === 'https://modern-pied-tau.vercel.app' ||
+      u.hostname === 'localhost' ||
+      u.hostname === '127.0.0.1' ||
+      u.hostname.endsWith('.local') ||
+      /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(u.hostname)
+    ) {
+      return origin;
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function buildCorsHeaders(req) {
+  const allowedOrigin = resolveAllowedOrigin(req);
+  if (!allowedOrigin) return {};
+  return {
+    'Access-Control-Allow-Origin': allowedOrigin,
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    Vary: 'Origin',
+  };
+}
+
+// Multi-tier sliding-window rate limiter per IP
+const localRateBuckets = new Map();
+function getReqIp(req) {
+  const xff = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0]?.trim();
+  return xff || req?.socket?.remoteAddress || 'local';
+}
+function checkLocalRateLimit(req, bucket, limit, windowMs) {
+  const now = Date.now();
+  const key = `${bucket}:${getReqIp(req)}`;
+  const cutoff = now - windowMs;
+  if (localRateBuckets.size > 2000) {
+    for (const [k, arr] of localRateBuckets.entries()) {
+      const fresh = arr.filter((t) => t > cutoff);
+      if (fresh.length === 0) localRateBuckets.delete(k);
+      else localRateBuckets.set(k, fresh);
+    }
+  }
+  const hits = (localRateBuckets.get(key) || []).filter((t) => t > cutoff);
+  if (hits.length >= limit) {
+    const retryAfterSec = Math.max(1, Math.ceil(((hits[0] || now) + windowMs - now) / 1000));
+    return { ok: false, retryAfterSec };
+  }
+  hits.push(now);
+  localRateBuckets.set(key, hits);
+  return { ok: true, remaining: Math.max(0, limit - hits.length) };
+}
+
+// Deep XSS / prototype-pollution sanitizer for local SQLite writes
+const SAFE_IMAGE_KEYS = new Set([
+  'imageUrl',
+  'staffSignature',
+  'customerSignature',
+  'approvedSignature',
+  'signatureDataUrl',
+]);
+function sanitizeTextVal(str) {
+  return String(str)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/<\s*(script|style|iframe|object|embed|svg|math)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\/?[a-z][^>]*>/gi, '')
+    .replace(/\b(?:javascript|vbscript)\s*:/gi, '')
+    .replace(/data\s*:\s*text\/html/gi, '');
+}
+function sanitizeDeep(val, depth = 0) {
+  if (depth > 8 || val === null || val === undefined) return val;
+  if (typeof val === 'string') return sanitizeTextVal(val);
+  if (typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map((x) => sanitizeDeep(x, depth + 1));
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (typeof v === 'string' && SAFE_IMAGE_KEYS.has(k)) {
+      const trimmed = v.trim();
+      out[k] =
+        /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed) ||
+        /^https?:\/\//i.test(trimmed) ||
+        (trimmed.startsWith('/') && !trimmed.startsWith('//'))
+          ? trimmed
+          : '';
+    } else {
+      out[k] = sanitizeDeep(v, depth + 1);
+    }
+  }
+  return out;
+}
+
+function sendJson(res, status, data, req = null, extraHeaders = {}) {
   const rawBuf = Buffer.from(JSON.stringify(data), 'utf8');
   const acceptEnc = String(req?.headers?.['accept-encoding'] || '');
   const baseHeaders = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    ...SECURITY_HEADERS,
+    ...buildCorsHeaders(req),
+    ...extraHeaders,
   };
   if (rawBuf.length > 2048 && acceptEnc.includes('gzip')) {
     const gz = zlib.gzipSync(rawBuf, { level: 1 });
-    res.writeHead(status, { ...baseHeaders, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+    res.writeHead(status, { ...baseHeaders, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding, Origin' });
     res.end(gz);
     return;
   }
@@ -114,6 +227,90 @@ function readJsonBody(req) {
 }
 
 const storage = await createLocalStorage(DATA_DIR);
+
+// Persistent HMAC-SHA256 signing secret for HttpOnly local sessions (never exposed to browser JS)
+let SESSION_SECRET = (process.env.MTC_LOCAL_SESSION_SECRET || '').trim();
+if (!SESSION_SECRET) {
+  SESSION_SECRET = storage.getMeta('local_session_secret_v1', '');
+  if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
+    SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+    storage.setMeta('local_session_secret_v1', SESSION_SECRET);
+  }
+}
+
+function signLocalSessionToken(payload) {
+  const body = Buffer.from(
+    JSON.stringify({ ...payload, exp: Date.now() + SESSION_TTL_SECONDS * 1000 }),
+    'utf8',
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifyLocalSessionToken(token) {
+  if (!token || !token.includes('.')) return null;
+  const [body, sig] = token.split('.');
+  if (!body || !sig) return null;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(req) {
+  const raw = String(req?.headers?.cookie || '');
+  const map = {};
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) map[k] = decodeURIComponent(v);
+  }
+  return map;
+}
+
+function buildSessionCookieHeader(sessionPayload) {
+  const token = signLocalSessionToken(sessionPayload);
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
+}
+
+function buildClearSessionCookieHeader() {
+  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+function decodeFirebaseJwtUnsafe(token) {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 3) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
+    const expMs = Number(payload?.exp || 0) * 1000;
+    if (
+      payload?.aud !== EXPECTED_FIREBASE_PROJECT ||
+      payload?.iss !== EXPECTED_FIREBASE_ISSUER ||
+      !payload?.sub ||
+      expMs <= Date.now()
+    ) {
+      return null;
+    }
+    return {
+      uid: String(payload.sub),
+      email: String(payload.email || '').trim().toLowerCase(),
+      emailVerified: Boolean(payload.email_verified),
+    };
+  } catch {
+    return null;
+  }
+}
 
 // Real-time Server-Sent Events (SSE) clients on the local shop Wi-Fi
 const sseClients = new Set();
@@ -192,13 +389,24 @@ const server = http.createServer(async (req, res) => {
   const pathname = urlObj.pathname;
 
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    });
+    const cors = buildCorsHeaders(req);
+    res.writeHead(204, { ...SECURITY_HEADERS, ...cors });
     res.end();
     return;
+  }
+
+  // Global rate limit on all /api/ routes
+  if (pathname.startsWith('/api/')) {
+    const globalRl = checkLocalRateLimit(req, 'api', 300, 60_000);
+    if (!globalRl.ok) {
+      return sendJson(
+        res,
+        429,
+        { ok: false, code: 'RATE_LIMITED', message: `طلبات كثيرة جداً — أعد المحاولة بعد ${globalRl.retryAfterSec} ثانية.` },
+        req,
+        { 'Retry-After': String(globalRl.retryAfterSec) },
+      );
+    }
   }
 
   try {
@@ -209,12 +417,12 @@ const server = http.createServer(async (req, res) => {
         getLanUrls(PORT),
         cloudSync.getOnlineStatus(),
       );
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
       res.end(html);
       return;
     }
 
-    // 2. Local Server Health & Stats API
+    // 2. Local Server Health & Stats API (public non-sensitive status)
     if (pathname === '/api/local/health' && req.method === 'GET') {
       return sendJson(res, 200, {
         ok: true,
@@ -224,7 +432,7 @@ const server = http.createServer(async (req, res) => {
         online: cloudSync.getOnlineStatus().online,
         hasCloudAuthToken: cloudSync.hasAuthToken(),
         ...storage.getStats(),
-      });
+      }, req);
     }
 
     // Helper: hash & verify local credentials (Owner + all Staff users) with scrypt + salt
@@ -252,26 +460,82 @@ const server = http.createServer(async (req, res) => {
       storage.setMeta('local_creds_v1', JSON.stringify(creds));
     };
 
-    // 2b. Save/sync Owner or Staff password hash + profile/permissions (called automatically on online login)
+    // Resolve authenticated local session (HttpOnly HMAC cookie OR Firebase Bearer JWT)
+    const getAuthSession = () => {
+      const cookies = parseCookies(req);
+      const cookieSess = verifyLocalSessionToken(cookies[SESSION_COOKIE_NAME]);
+      if (cookieSess) return cookieSess;
+
+      const authHeader = String(req.headers.authorization || '').trim();
+      if (authHeader.startsWith('Bearer ')) {
+        const jwt = decodeFirebaseJwtUnsafe(authHeader.slice(7).trim());
+        if (jwt) {
+          const isOwner = ALLOWED_OWNERS.includes(jwt.email) && jwt.emailVerified;
+          const creds = readLocalCreds();
+          const saved = creds[jwt.email];
+          return {
+            uid: jwt.uid,
+            email: jwt.email,
+            isOwner,
+            role: isOwner ? 'admin' : saved?.role || 'staff',
+            permissions: isOwner ? null : saved?.permissions || null,
+          };
+        }
+      }
+      return null;
+    };
+
+    const requireAuth = () => {
+      const sess = getAuthSession();
+      if (!sess) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', message: 'يرجى تسجيل الدخول أولاً.' }, req);
+        return null;
+      }
+      return sess;
+    };
+
+    const requireAdmin = () => {
+      const sess = requireAuth();
+      if (!sess) return null;
+      if (!sess.isOwner && sess.role !== 'admin') {
+        sendJson(res, 403, { ok: false, code: 'FORBIDDEN', message: 'هذا الإجراء مخصص للمالك أو المدير فقط.' }, req);
+        return null;
+      }
+      return sess;
+    };
+
+    // Logout endpoint: revokes HttpOnly local session cookie
+    if (pathname === '/api/local/logout' && req.method === 'POST') {
+      return sendJson(res, 200, { ok: true }, req, {
+        'Set-Cookie': buildClearSessionCookieHeader(),
+      });
+    }
+
+    // 2b. Save/sync Owner or Staff password hash + profile/permissions (strictly authenticated!)
     if (
       (pathname === '/api/local/save-owner-password' || pathname === '/api/local/save-local-credential') &&
       req.method === 'POST'
     ) {
+      const sess = requireAuth();
+      if (!sess) return;
       const body = await readJsonBody(req);
       const rawEmail = String(body.email || '').trim().toLowerCase();
       const rawUsername = String(body.username || '').trim().toLowerCase();
       const password = String(body.password || '');
       if (!rawEmail || password.length < 6) {
-        return sendJson(res, 400, { ok: false, message: 'بيانات غير صالحة.' });
+        return sendJson(res, 400, { ok: false, message: 'بيانات غير صالحة.' }, req);
       }
-      const allowedOwners = ['ahmedmansour559@gmail.com', 'ghadmush@gmail.com'];
-      const isOwnerAcc = allowedOwners.includes(rawEmail);
+      // Only Owner/Admin can update arbitrary credentials; regular users may only sync their own email
+      if (!sess.isOwner && sess.role !== 'admin' && sess.email !== rawEmail) {
+        return sendJson(res, 403, { ok: false, message: 'غير مصرح بتعديل بيانات مستخدم آخر.' }, req);
+      }
+      const isOwnerAcc = ALLOWED_OWNERS.includes(rawEmail);
       const creds = readLocalCreds();
       creds[rawEmail] = {
         uid: String(body.uid || (isOwnerAcc ? 'local-owner' : `local-${rawUsername || rawEmail}`)),
         email: rawEmail,
         username: rawUsername || rawEmail.split('@')[0],
-        displayName: String(body.displayName || (isOwnerAcc ? 'مالك المركز' : rawUsername || rawEmail)),
+        displayName: sanitizeTextVal(String(body.displayName || (isOwnerAcc ? 'مالك المركز' : rawUsername || rawEmail))).slice(0, 100),
         role: isOwnerAcc ? 'admin' : String(body.role || 'sales'),
         permissions: body.permissions || null,
         granularPermissions: body.granularPermissions || null,
@@ -283,11 +547,26 @@ const server = http.createServer(async (req, res) => {
         storage.setMeta('owner_local_email', rawEmail);
         storage.setMeta('owner_local_pass_hash', creds[rawEmail].passHash);
       }
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true }, req);
     }
 
-    // 2c. Strict Password-Protected Offline Local Login (Owner + all synced Staff users)
+    // 2c. Strict Password-Protected Offline Local Login (Rate-limited: 10 attempts / 5 min per IP!)
     if (pathname === '/api/local/offline-login' && req.method === 'POST') {
+      const loginRl = checkLocalRateLimit(req, 'offline-login', 10, 5 * 60_000);
+      if (!loginRl.ok) {
+        return sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            code: 'LOGIN_RATE_LIMITED',
+            message: `تم تجاوز عدد محاولات تسجيل الدخول المسموحة — يرجى الانتظار ${loginRl.retryAfterSec} ثانية.`,
+          },
+          req,
+          { 'Retry-After': String(loginRl.retryAfterSec) },
+        );
+      }
+
       const body = await readJsonBody(req);
       const rawInput = String(body.email || '').trim().toLowerCase();
       const portal = String(body.portal || 'owner');
@@ -297,10 +576,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, {
           ok: false,
           message: 'يرجى إدخال اسم المستخدم وكلمة المرور (6 أحرف على الأقل).',
-        });
+        }, req);
       }
 
-      const allowedOwners = ['ahmedmansour559@gmail.com', 'ghadmush@gmail.com'];
       const creds = readLocalCreds();
 
       // Resolve by email or username
@@ -315,12 +593,11 @@ const server = http.createServer(async (req, res) => {
         );
 
       if (portal === 'owner') {
-        if (!allowedOwners.includes(rawInput)) {
-          return sendJson(res, 403, { ok: false, message: 'هذا الحساب غير مصرح له كمالك.' });
+        if (!ALLOWED_OWNERS.includes(rawInput)) {
+          return sendJson(res, 403, { ok: false, message: 'هذا الحساب غير مصرح له كمالك.' }, req);
         }
         const savedHash = matchedEntry?.passHash || storage.getMeta('owner_local_pass_hash', '');
         if (!savedHash) {
-          // First-time local offline setup: bind this password strictly so future logins require it
           const newHash = hashLocalPassword(password);
           storage.setMeta('owner_local_email', rawInput);
           storage.setMeta('owner_local_pass_hash', newHash);
@@ -335,18 +612,18 @@ const server = http.createServer(async (req, res) => {
           };
           writeLocalCreds(creds);
         } else if (!verifyLocalPassword(password, savedHash)) {
-          return sendJson(res, 401, { ok: false, message: 'كلمة مرور المالك غير صحيحة.' });
+          return sendJson(res, 401, { ok: false, message: 'كلمة مرور المالك غير صحيحة.' }, req);
         }
-        return sendJson(res, 200, {
-          ok: true,
-          localSession: {
-            uid: matchedEntry?.uid || 'local-owner',
-            email: rawInput,
-            displayName: matchedEntry?.displayName || 'مالك المركز (وضع محلي)',
-            role: 'admin',
-            emailVerified: true,
-            isOwner: true,
-          },
+        const sessionObj = {
+          uid: matchedEntry?.uid || 'local-owner',
+          email: rawInput,
+          displayName: matchedEntry?.displayName || 'مالك المركز (وضع محلي)',
+          role: 'admin',
+          emailVerified: true,
+          isOwner: true,
+        };
+        return sendJson(res, 200, { ok: true, localSession: sessionObj }, req, {
+          'Set-Cookie': buildSessionCookieHeader(sessionObj),
         });
       }
 
@@ -356,55 +633,67 @@ const server = http.createServer(async (req, res) => {
           ok: false,
           message:
             'لم يتم حفظ بيانات هذا الموظف محلياً بعد — سجّل الدخول به مرة واحدة أثناء اتصال الإنترنت لتفعيل دخوله أوفلاين بنفس الصلاحيات.',
-        });
+        }, req);
       }
       if (!verifyLocalPassword(password, matchedEntry.passHash)) {
-        return sendJson(res, 401, { ok: false, message: 'كلمة مرور المستخدم غير صحيحة.' });
+        return sendJson(res, 401, { ok: false, message: 'كلمة مرور المستخدم غير صحيحة.' }, req);
       }
-      return sendJson(res, 200, {
-        ok: true,
-        localSession: {
-          uid: matchedEntry.uid,
-          email: matchedEntry.email,
-          displayName: matchedEntry.displayName,
-          role: matchedEntry.role || 'sales',
-          emailVerified: true,
-          isOwner: false,
-          permissions: matchedEntry.permissions || null,
-          granularPermissions: matchedEntry.granularPermissions || null,
-        },
+      const staffSessionObj = {
+        uid: matchedEntry.uid,
+        email: matchedEntry.email,
+        displayName: matchedEntry.displayName,
+        role: matchedEntry.role || 'sales',
+        emailVerified: true,
+        isOwner: false,
+        permissions: matchedEntry.permissions || null,
+        granularPermissions: matchedEntry.granularPermissions || null,
+      };
+      return sendJson(res, 200, { ok: true, localSession: staffSessionObj }, req, {
+        'Set-Cookie': buildSessionCookieHeader(staffSessionObj),
       });
     }
 
-    // 2c. Fast Bootstrap of all locally stored collections in 1 request
+    // 2c. Fast Bootstrap of all locally stored collections (Auth-protected + Per-User Isolation!)
     if (pathname === '/api/local/bootstrap' && req.method === 'GET') {
-      const cols = [
-        'products',
-        'store_categories',
-        'invoices',
-        'quotations',
-        'maintenance',
-        'orders',
-        'customers_ledger',
-        'suppliers',
-        'purchases',
-        'expenses',
-        'customer_receipts',
-        'returns_ledger',
-        'treasury_transfers',
-        'technicians',
-        'shortages',
-        'feedback',
-      ];
+      const sess = requireAuth();
+      if (!sess) return;
+      const isFullStaffOrAdmin = Boolean(sess.isOwner || sess.role === 'admin' || sess.role === 'manager' || sess.role === 'sales' || sess.role === 'technician');
+      const cols = isFullStaffOrAdmin
+        ? [
+            'products',
+            'store_categories',
+            'invoices',
+            'quotations',
+            'maintenance',
+            'orders',
+            'customers_ledger',
+            'suppliers',
+            'purchases',
+            'expenses',
+            'customer_receipts',
+            'returns_ledger',
+            'treasury_transfers',
+            'technicians',
+            'shortages',
+            'feedback',
+          ]
+        : ['products', 'store_categories', 'maintenance', 'orders'];
       const collections = {};
       for (const c of cols) {
-        collections[c] = storage.listCollection(c);
+        const list = storage.listCollection(c);
+        // Enforce strict per-user data isolation for non-staff customer accounts
+        if (!isFullStaffOrAdmin && (c === 'maintenance' || c === 'orders')) {
+          collections[c] = list.filter((item) => item && item.ownerId === sess.uid);
+        } else {
+          collections[c] = list;
+        }
       }
       return sendJson(res, 200, { ok: true, collections, stats: storage.getStats() }, req);
     }
 
-    // 2d. Staged Sahl Products Import queue (consumed once by authenticated Owner session -> Firestore + SQLite)
+    // 2d. Staged Sahl Products Import queue (Owner/Admin ONLY)
     if (pathname === '/api/local/pending-import' && req.method === 'GET') {
+      if (!requireAdmin()) return;
       const pendingPath = path.join(DATA_DIR, 'pending-sahl-products-import.json');
       if (!fs.existsSync(pendingPath)) {
         return sendJson(res, 200, { ok: true, pending: null }, req);
@@ -418,6 +707,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/local/pending-import/done' && req.method === 'POST') {
+      if (!requireAdmin()) return;
       const pendingPath = path.join(DATA_DIR, 'pending-sahl-products-import.json');
       try {
         if (fs.existsSync(pendingPath)) fs.unlinkSync(pendingPath);
@@ -427,8 +717,9 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true }, req);
     }
 
-    // 2e. Staged Deduplication Merge queue (customers + products, consumed once by Owner session)
+    // 2e. Staged Deduplication Merge queue (Owner/Admin ONLY)
     if (pathname === '/api/local/pending-dedup' && req.method === 'GET') {
+      if (!requireAdmin()) return;
       const dedupPath = path.join(DATA_DIR, 'pending-dedup-merge.json');
       if (!fs.existsSync(dedupPath)) {
         return sendJson(res, 200, { ok: true, pending: null }, req);
@@ -442,6 +733,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/local/pending-dedup/done' && req.method === 'POST') {
+      if (!requireAdmin()) return;
       const dedupPath = path.join(DATA_DIR, 'pending-dedup-merge.json');
       try {
         if (fs.existsSync(dedupPath)) fs.unlinkSync(dedupPath);
@@ -451,33 +743,57 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true }, req);
     }
 
-    // 3. Receive fresh Firebase Auth ID token from Owner/Admin browser to power background Delta Sync
+    // 3. Receive & verify Firebase Auth ID token -> issues signed HttpOnly local session cookie + powers Delta Sync
     if (pathname === '/api/local/auth-token' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      if (body.token) {
-        cloudSync.setAuthToken(String(body.token));
-        const stats = storage.getStats();
-        // Avoid redundant sync storms on every health check if already synced recently and outbox is empty
-        if (stats.pendingSync > 0 || Date.now() - lastAutoSyncTriggerAt > 60000) {
-          lastAutoSyncTriggerAt = Date.now();
-          void cloudSync.runDeltaSync();
-        }
+      const token = String(body.token || '').trim();
+      const jwt = decodeFirebaseJwtUnsafe(token);
+      if (!jwt) {
+        return sendJson(res, 401, { ok: false, message: 'رمز الجلسة غير صالح أو منتهي.' }, req);
       }
-      return sendJson(res, 200, { ok: true, hasCloudAuthToken: cloudSync.hasAuthToken() });
+      cloudSync.setAuthToken(token);
+      const isOwner = ALLOWED_OWNERS.includes(jwt.email) && jwt.emailVerified;
+      const creds = readLocalCreds();
+      const saved = creds[jwt.email];
+      const sessPayload = {
+        uid: jwt.uid,
+        email: jwt.email,
+        isOwner,
+        role: isOwner ? 'admin' : saved?.role || 'staff',
+        permissions: isOwner ? null : saved?.permissions || null,
+      };
+      const stats = storage.getStats();
+      if (stats.pendingSync > 0 || Date.now() - lastAutoSyncTriggerAt > 60000) {
+        lastAutoSyncTriggerAt = Date.now();
+        void cloudSync.runDeltaSync();
+      }
+      return sendJson(
+        res,
+        200,
+        { ok: true, hasCloudAuthToken: cloudSync.hasAuthToken() },
+        req,
+        { 'Set-Cookie': buildSessionCookieHeader(sessPayload) },
+      );
     }
 
-    // 4. Trigger immediate Delta Sync (only new/changed/deleted records!)
+    // 4. Trigger immediate Delta Sync (Authenticated staff/admin only)
     if (pathname === '/api/local/sync-now' && req.method === 'POST') {
+      if (!requireAuth()) return;
       const body = await readJsonBody(req);
       const authHeader = String(req.headers.authorization || '');
       const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       lastAutoSyncTriggerAt = Date.now();
       const result = await cloudSync.runDeltaSync(String(body.token || bearer || ''));
-      return sendJson(res, 200, { ...result, stats: storage.getStats() });
+      return sendJson(res, 200, { ...result, stats: storage.getStats() }, req);
     }
 
-    // 4b. Direct Live Mirror from Authenticated Browser -> Local SQLite (single-transaction, skips unchanged, prunes deleted/cleared!)
+    // 4b. Direct Live Mirror from Authenticated Browser -> Local SQLite (Authenticated staff/admin only)
     if (pathname === '/api/local/mirror-from-app' && req.method === 'POST') {
+      const sess = requireAuth();
+      if (!sess) return;
+      if (sess.role === 'customer') {
+        return sendJson(res, 403, { ok: false, message: 'غير مصرح للعميل بالمزامنة الكاملة.' }, req);
+      }
       const body = await readJsonBody(req);
       const collections = body.collections && typeof body.collections === 'object' ? body.collections : {};
       const partialSet = new Set(Array.isArray(body.partialCollections) ? body.partialCollections : []);
@@ -519,16 +835,18 @@ const server = http.createServer(async (req, res) => {
         deleted: deletedTotal,
         unchanged: unchangedTotal,
         stats: storage.getStats(),
-      });
+      }, req);
     }
 
-    // 5. Real-time LAN SSE stream (instant multi-device updates inside the shop even offline!)
+    // 5. Real-time LAN SSE stream (Authenticated only, restricted CORS)
     if (pathname === '/api/local/events' && req.method === 'GET') {
+      if (!requireAuth()) return;
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
-        'Access-Control-Allow-Origin': '*',
+        ...SECURITY_HEADERS,
+        ...buildCorsHeaders(req),
       });
       res.write(`data: ${JSON.stringify({ type: 'connected', stats: storage.getStats() })}\n\n`);
       sseClients.add(res);
@@ -536,99 +854,154 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 6. Local Collections CRUD with Field-Level Merge & Conflict Logging
+    // 6. Local Collections CRUD with Auth, Per-User Isolation & XSS Sanitization
     const colMatch = pathname.match(/^\/api\/local\/collections\/([a-z0-9_-]+)(?:\/([^/]+))?$/i);
     if (colMatch) {
       const collection = decodeURIComponent(colMatch[1]);
       const docId = colMatch[2] ? decodeURIComponent(colMatch[2]) : '';
 
+      // UI column preferences are non-sensitive layout metadata; all business collections require auth!
+      const isUiPrefs = collection === 'ui_prefs';
+      const sess = isUiPrefs ? getAuthSession() : requireAuth();
+      if (!isUiPrefs && !sess) return;
+
+      // Block direct reads/writes to sensitive system tables by non-admins
+      if (['users', 'admins', 'staff_invites'].includes(collection) && !(sess?.isOwner || sess?.role === 'admin')) {
+        return sendJson(res, 403, { ok: false, message: 'غير مصرح بالوصول إلى جدول المستخدمين.' }, req);
+      }
+
+      const isCustomerOnly = Boolean(sess && sess.role === 'customer' && !sess.isOwner);
+      if (isCustomerOnly && !['products', 'store_categories', 'orders', 'maintenance', 'ui_prefs'].includes(collection)) {
+        return sendJson(res, 403, { ok: false, message: 'غير مصرح بالوصول لهذه البيانات.' }, req);
+      }
+
       if (req.method === 'GET' && !docId) {
-        return sendJson(res, 200, { ok: true, items: storage.listCollection(collection) });
+        let items = storage.listCollection(collection);
+        if (isCustomerOnly && (collection === 'orders' || collection === 'maintenance')) {
+          items = items.filter((it) => it && it.ownerId === sess.uid);
+        }
+        return sendJson(res, 200, { ok: true, items }, req);
       }
       if (req.method === 'GET' && docId) {
-        return sendJson(res, 200, { ok: true, item: storage.getDocument(collection, docId) });
+        const item = storage.getDocument(collection, docId);
+        if (isCustomerOnly && (collection === 'orders' || collection === 'maintenance') && item && item.ownerId !== sess.uid) {
+          return sendJson(res, 403, { ok: false, message: 'غير مصرح بعرض بيانات مستخدم آخر.' }, req);
+        }
+        return sendJson(res, 200, { ok: true, item }, req);
       }
       if ((req.method === 'POST' || req.method === 'PATCH') && docId) {
         const body = await readJsonBody(req);
+        const cleanData = sanitizeDeep(body.data || body);
+        if (isCustomerOnly && (collection === 'orders' || collection === 'maintenance')) {
+          cleanData.ownerId = sess.uid;
+        }
         const saved = storage.upsertDocument({
           collection,
           id: docId,
-          data: body.data || body,
-          actor: String(body.actor || 'lan_staff'),
+          data: cleanData,
+          actor: String(sess?.email || body.actor || 'lan_staff'),
           baseVersion: typeof body.baseVersion === 'number' ? body.baseVersion : null,
           timestamp: Date.now(),
-          queueForCloud: true,
+          queueForCloud: !isUiPrefs,
         });
         broadcastLanEvent({ type: 'doc_updated', collection, id: docId, version: saved.version });
-        return sendJson(res, 200, { ok: true, ...saved });
+        return sendJson(res, 200, { ok: true, ...saved }, req);
       }
       if (req.method === 'DELETE' && docId) {
+        if (isCustomerOnly) {
+          return sendJson(res, 403, { ok: false, message: 'غير مصرح بحذف السجلات.' }, req);
+        }
         storage.upsertDocument({
           collection,
           id: docId,
           data: {},
-          actor: 'lan_staff',
+          actor: String(sess?.email || 'lan_staff'),
           timestamp: Date.now(),
-          queueForCloud: true,
+          queueForCloud: !isUiPrefs,
           deleted: true,
         });
         broadcastLanEvent({ type: 'doc_deleted', collection, id: docId });
-        return sendJson(res, 200, { ok: true });
+        return sendJson(res, 200, { ok: true }, req);
       }
     }
 
-    // 7. Conflict-free additive Stock Delta endpoint
+    // 7. Conflict-free additive Stock Delta endpoint (Authenticated staff/admin only)
     if (pathname === '/api/local/stock-delta' && req.method === 'POST') {
+      const sess = requireAuth();
+      if (!sess) return;
+      if (sess.role === 'customer') {
+        return sendJson(res, 403, { ok: false, message: 'غير مصرح بتعديل المخزون.' }, req);
+      }
       const body = await readJsonBody(req);
       const resDelta = storage.applyStockDelta({
         opId: String(body.opId || `stk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`),
         productId: String(body.productId || ''),
         delta: Number(body.delta) || 0,
-        reason: String(body.reason || ''),
-        refCode: String(body.refCode || ''),
-        actor: String(body.actor || 'lan_staff'),
+        reason: sanitizeTextVal(String(body.reason || '')),
+        refCode: sanitizeTextVal(String(body.refCode || '')),
+        actor: String(sess.email || body.actor || 'lan_staff'),
       });
       broadcastLanEvent({ type: 'stock_delta', productId: body.productId, nextQty: resDelta.nextQty });
-      return sendJson(res, 200, { ok: true, ...resDelta });
+      return sendJson(res, 200, { ok: true, ...resDelta }, req);
     }
 
-    // 8. Owner Conflicts Viewer & 1-Click Resolution
+    // 8. Owner Conflicts Viewer & 1-Click Resolution (Owner/Admin ONLY)
     if (pathname === '/api/local/conflicts' && req.method === 'GET') {
+      if (!requireAdmin()) return;
       const includeAll = urlObj.searchParams.get('all') === '1';
-      return sendJson(res, 200, { ok: true, conflicts: storage.listConflicts(includeAll) });
+      return sendJson(res, 200, { ok: true, conflicts: storage.listConflicts(includeAll) }, req);
     }
     const resolveMatch = pathname.match(/^\/api\/local\/conflicts\/([^/]+)\/resolve$/);
     if (resolveMatch && req.method === 'POST') {
+      if (!requireAdmin()) return;
       const body = await readJsonBody(req);
       const ok = storage.resolveConflict(decodeURIComponent(resolveMatch[1]), String(body.choice || 'keep_current'));
-      return sendJson(res, ok ? 200 : 404, { ok });
+      return sendJson(res, ok ? 200 : 404, { ok }, req);
     }
 
-    // 9. Instant Local Snapshot Backup (saves to local-server/data/snapshots/ & returns JSON)
+    // 9. Instant Local Snapshot Backup (Owner/Admin ONLY)
     if (pathname === '/api/local/snapshot' && req.method === 'POST') {
+      if (!requireAdmin()) return;
       const snap = storage.exportSnapshot();
       return sendJson(res, 200, {
         ok: true,
         filePath: snap.filePath,
         exportedAt: snap.snapshot.exportedAt,
-      });
+      }, req);
     }
 
-    // 10. Proxy AI endpoints (/api/voice-command & /api/scan-document) with built-in Offline Voice Fallback
+    // 10. Proxy AI endpoints (/api/voice-command & /api/scan-document) — Authenticated + Rate-Limited!
     if (pathname === '/api/voice-command' && req.method === 'POST') {
+      const aiRl = checkLocalRateLimit(req, 'ai-voice', 30, 60_000);
+      if (!aiRl.ok) {
+        return sendJson(
+          res,
+          429,
+          { ok: false, code: 'RATE_LIMITED', message: `طلبات كثيرة — انتظر ${aiRl.retryAfterSec} ثانية.` },
+          req,
+          { 'Retry-After': String(aiRl.retryAfterSec) },
+        );
+      }
+      if (!requireAuth()) return;
       const body = await readJsonBody(req);
       const online = await cloudSync.checkInternetOnline();
-      if (online) {
+      const clientAuth = String(req.headers.authorization || '').trim();
+      const upstreamAuth = clientAuth || (cloudSync.getAuthToken() ? `Bearer ${cloudSync.getAuthToken()}` : '');
+      if (online && upstreamAuth) {
         try {
           const upstream = await fetch('https://modern-pied-tau.vercel.app/api/voice-command', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: upstreamAuth,
+            },
             body: JSON.stringify(body),
           });
           const text = await upstream.text();
           res.writeHead(upstream.status, {
             'Content-Type': 'application/json; charset=utf-8',
-            'Access-Control-Allow-Origin': '*',
+            ...SECURITY_HEADERS,
+            ...buildCorsHeaders(req),
           });
           res.end(text);
           return;
@@ -699,6 +1072,17 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/scan-document' && req.method === 'POST') {
+      const scanRl = checkLocalRateLimit(req, 'ai-scan', 25, 60_000);
+      if (!scanRl.ok) {
+        return sendJson(
+          res,
+          429,
+          { ok: false, code: 'RATE_LIMITED', message: `طلبات مسح كثيرة — انتظر ${scanRl.retryAfterSec} ثانية.` },
+          req,
+          { 'Retry-After': String(scanRl.retryAfterSec) },
+        );
+      }
+      if (!requireAuth()) return;
       const body = await readJsonBody(req);
       const online = await cloudSync.checkInternetOnline();
       if (!online) {
@@ -706,17 +1090,23 @@ const server = http.createServer(async (req, res) => {
           ok: false,
           code: 'OFFLINE_AI',
           message: 'الإنترنت غير متصل حالياً — قراءة الفواتير بالذكاء الاصطناعي تحتاج إنترنت، ويمكنك تسجيل الفاتورة يدوياً وحفظها محلياً الآن.',
-        });
+        }, req);
       }
+      const clientAuth = String(req.headers.authorization || '').trim();
+      const upstreamAuth = clientAuth || (cloudSync.getAuthToken() ? `Bearer ${cloudSync.getAuthToken()}` : '');
       const upstream = await fetch('https://modern-pied-tau.vercel.app/api/scan-document', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(upstreamAuth ? { Authorization: upstreamAuth } : {}),
+        },
         body: JSON.stringify(body),
       });
       const text = await upstream.text();
       res.writeHead(upstream.status, {
         'Content-Type': 'application/json; charset=utf-8',
-        'Access-Control-Allow-Origin': '*',
+        ...SECURITY_HEADERS,
+        ...buildCorsHeaders(req),
       });
       res.end(text);
       return;
@@ -758,6 +1148,7 @@ const server = http.createServer(async (req, res) => {
         'Content-Length': entry.gz.length,
         'Cache-Control': cacheControl,
         Vary: 'Accept-Encoding',
+        ...SECURITY_HEADERS,
       });
       res.end(entry.gz);
       return;
@@ -766,6 +1157,7 @@ const server = http.createServer(async (req, res) => {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
       'Content-Length': entry.raw.length,
       'Cache-Control': cacheControl,
+      ...SECURITY_HEADERS,
     });
     res.end(entry.raw);
   } catch (err) {

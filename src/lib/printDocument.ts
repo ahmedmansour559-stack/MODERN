@@ -1,4 +1,5 @@
 import { generatePdfFileFromElement, type PdfPaperSize } from './pdfShare';
+import { escapeHtml } from './sanitize';
 
 export function isIOSDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -45,7 +46,7 @@ export async function printDocumentReliably(options: PrintDocumentOptions): Prom
       previewTab = window.open('', '_blank');
       if (previewTab && !previewTab.closed) {
         previewTab.document.write(
-          `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${title}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f8fafc;color:#0f172a;text-align:center;padding:24px}</style></head><body><div><h2 style="margin:0 0 8px">جاري تجهيز نسخة الطباعة (PDF)...</h2><p style="margin:0;color:#475569;font-size:14px">تُعرض الفاتورة كاملة بالعميل والأصناف خلال لحظات.</p></div></body></html>`,
+          `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escapeHtml(title)}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f8fafc;color:#0f172a;text-align:center;padding:24px}</style></head><body><div><h2 style="margin:0 0 8px">جاري تجهيز نسخة الطباعة (PDF)...</h2><p style="margin:0;color:#475569;font-size:14px">تُعرض الفاتورة كاملة بالعميل والأصناف خلال لحظات.</p></div></body></html>`,
         );
         previewTab.document.close();
       }

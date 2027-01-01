@@ -15,11 +15,13 @@ import {
 } from 'lucide-react';
 import { doc, setDoc } from 'firebase/firestore';
 import { db, signInWithGoogle } from '../lib/firebase';
+import { sanitizeFormPayload } from '../lib/sanitize';
 import {
   createLocalServerSnapshot,
   fetchLocalConflicts,
   fetchLocalServerHealth,
   getConfiguredLocalServerUrl,
+  getLocalAuthHeaders,
   resolveLocalConflict,
   setConfiguredLocalServerUrl,
   triggerLocalDeltaSync,
@@ -181,9 +183,11 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
             }
           }
           if (Object.keys(serialized).length > 0) {
+            const headers = await getLocalAuthHeaders(true);
             const mResp = await fetch(`${target}/api/local/mirror-from-app`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              headers,
               body: JSON.stringify({ collections: serialized, partialCollections }),
             });
             if (mResp.ok) {
@@ -241,6 +245,7 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
       if (target && token) {
         await fetch(`${target}/api/local/auth-token`, {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token }),
         });
@@ -414,7 +419,9 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({
         for (const row of rows) {
           if (!row || typeof row.id !== 'string' || !row.id) continue;
           const { id, ...rest } = row;
-          const clean = deserializeValue(rest) as Record<string, unknown>;
+          const clean = sanitizeFormPayload(
+            deserializeValue(rest) as Record<string, unknown>,
+          );
           await setDoc(doc(db, colName, id), clean, { merge: true });
           restoredCount += 1;
         }

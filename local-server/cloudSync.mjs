@@ -308,6 +308,7 @@ export function createCloudSync({ storage, firebaseConfig, onBroadcast }) {
 
   return {
     setAuthToken,
+    getAuthToken: () => activeIdToken,
     hasAuthToken: () => Boolean(activeIdToken),
     tokenAgeMs: () => (tokenUpdatedAt ? Date.now() - tokenUpdatedAt : null),
     checkInternetOnline,

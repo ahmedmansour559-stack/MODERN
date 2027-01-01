@@ -19,6 +19,7 @@ import {
   type DualPartyMatch,
 } from '../lib/dualPartyUtils';
 import { exportTableToExcel } from '../lib/excelUtils';
+import { sanitizeImageDataUrl } from '../lib/sanitize';
 import { isTimestampInWindow, tsToLocalYmd, type ResolvedDateWindow } from '../lib/reportDateUtils';
 import {
   formatOMR,
@@ -618,12 +619,13 @@ export const SupplierStatementReport: React.FC<SupplierStatementReportProps> = (
       )
       .join('');
 
-    const stampDataUrl = showStamp ? getOfficialStampDataUrl() : null;
-    const hasOwnerSig = Boolean(ownerSignature && ownerSignature.startsWith('data:image/'));
+    const stampDataUrl = showStamp ? sanitizeImageDataUrl(getOfficialStampDataUrl()) : '';
+    const safeOwnerSig = sanitizeImageDataUrl(ownerSignature);
+    const hasOwnerSig = Boolean(safeOwnerSig);
     const ownerSigBlock = hasOwnerSig
       ? `<div style="text-align:center;min-width:170px">
           <div style="font-weight:800;color:#0f172a;margin-bottom:4px">توقيع المالك / الإدارة</div>
-          <img src="${ownerSignature}" alt="توقيع المالك" style="height:56px;max-width:160px;object-fit:contain;display:block;margin:0 auto" />
+          <img src="${safeOwnerSig}" alt="توقيع المالك" style="height:56px;max-width:160px;object-fit:contain;display:block;margin:0 auto" />
           <div style="border-top:1px solid #94a3b8;margin-top:4px;padding-top:3px;font-size:10.5px;color:#334155;font-weight:700">${esc(ownerName)}</div>
         </div>`
       : `<div style="text-align:center;min-width:170px">

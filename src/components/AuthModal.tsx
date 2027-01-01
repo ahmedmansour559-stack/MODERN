@@ -574,17 +574,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           } catch {
             // ignore
           }
-          void fetch(`${window.location.origin}/api/local/save-local-credential`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              uid: cred.user.uid,
-              email: cred.user.email || resolvedEmail,
-              username: rawInput.includes('@') ? rawInput.split('@')[0] : rawInput,
-              displayName: cred.user.displayName || rawInput,
-              password,
-            }),
-          }).catch(() => {});
+          void cred.user
+            .getIdToken()
+            .then((idToken) =>
+              fetch(`${window.location.origin}/api/local/save-local-credential`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                },
+                body: JSON.stringify({
+                  uid: cred.user.uid,
+                  email: cred.user.email || resolvedEmail,
+                  username: rawInput.includes('@') ? rawInput.split('@')[0] : rawInput,
+                  displayName: cred.user.displayName || rawInput,
+                  password,
+                }),
+              }),
+            )
+            .catch(() => {});
         }
         if (isOwnerPortal) {
           onSuccess(

@@ -10,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import { Send } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { sanitizePlainText } from '../lib/sanitize';
 import { formatShortDate, type ChatMessage } from '../types';
 
 interface ChatThreadProps {
@@ -62,14 +63,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = draft.trim().slice(0, 1000);
+    const clean = sanitizePlainText(draft, 1000);
     if (!clean || !auth.currentUser) return;
     setSending(true);
     setErrorMsg('');
     try {
       await addDoc(collection(db, path), {
         senderId: auth.currentUser.uid,
-        senderName: (senderName || 'عميل').slice(0, 80),
+        senderName: sanitizePlainText(senderName || 'عميل', 80) || 'عميل',
         senderRole,
         text: clean,
         createdAt: serverTimestamp(),

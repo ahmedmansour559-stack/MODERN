@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   ADMIN_EMAILS,
+  auth,
   getAuthErrorMessage,
   isInAppBrowser,
   isMobileDevice,
@@ -98,17 +99,25 @@ export const LoginHomeScreen: React.FC<LoginHomeScreenProps> = ({
     } catch {
       // ignore
     }
-    void fetch(`${window.location.origin}/api/local/save-local-credential`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        uid,
-        email: emailVal,
-        username: usernameVal,
-        displayName,
-        password: rawPwd,
-      }),
-    }).catch(() => {});
+    void (auth.currentUser ? auth.currentUser.getIdToken().catch(() => '') : Promise.resolve(''))
+      .then((idToken: string) =>
+        fetch(`${window.location.origin}/api/local/save-local-credential`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          body: JSON.stringify({
+            uid,
+            email: emailVal,
+            username: usernameVal,
+            displayName,
+            password: rawPwd,
+          }),
+        }),
+      )
+      .catch(() => {});
   };
 
   const handleGoogleOwner = async () => {

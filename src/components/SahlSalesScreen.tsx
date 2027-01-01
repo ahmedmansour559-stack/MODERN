@@ -1,4 +1,5 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { sanitizeFormPayload } from '../lib/sanitize';
 import {
   addDoc,
   collection,
@@ -1399,9 +1400,11 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             baseCreatePayload.staffSignedName = cleanStaffName;
             baseCreatePayload.staffSignedAt = serverTimestamp();
           }
-          const createPayload: Record<string, unknown> = cleanTaxNumber
-            ? { ...baseCreatePayload, customerTaxNumber: cleanTaxNumber }
-            : baseCreatePayload;
+          const createPayload: Record<string, unknown> = sanitizeFormPayload(
+            cleanTaxNumber
+              ? { ...baseCreatePayload, customerTaxNumber: cleanTaxNumber }
+              : baseCreatePayload,
+          );
 
           let createdRef;
           try {
@@ -1411,10 +1414,13 @@ export const SahlSalesScreen: React.FC<SahlSalesScreenProps> = React.memo(({
             // Retry 1: without customerTaxNumber
             try {
               if (cleanTaxNumber) {
-                createdRef = await addDoc(collection(db, 'invoices'), {
-                  ...baseCreatePayload,
-                  notes: notesWithTax,
-                });
+                createdRef = await addDoc(
+                  collection(db, 'invoices'),
+                  sanitizeFormPayload({
+                    ...baseCreatePayload,
+                    notes: notesWithTax,
+                  }),
+                );
               } else {
                 throw firstErr;
               }

@@ -1,7 +1,11 @@
+import { applyApiSecurityHeaders, checkRateLimit, verifyApiAuth } from './_security';
+
 type ScanMode = 'purchase' | 'expense' | 'quotation' | 'quotation_pdf';
 
 interface VercelReq {
   method?: string;
+  headers?: Record<string, string | string[] | undefined>;
+  socket?: { remoteAddress?: string };
   body?: unknown;
 }
 
@@ -37,10 +41,28 @@ const EXPENSE_CATEGORY_LIST = [
 const MODEL_NAME = 'gemini-3.5-flash-lite';
 
 export default async function handler(req: VercelReq, res: VercelRes) {
-  res.setHeader('Cache-Control', 'no-store');
+  applyApiSecurityHeaders(res);
 
   if (req.method !== 'POST') {
     return res.status(405).json({ ok: false, code: 'METHOD_NOT_ALLOWED', message: 'Method not allowed' });
+  }
+
+  const rl = checkRateLimit(req, res, { bucket: 'scan-document', limit: 20, windowMs: 60_000 });
+  if (!rl.ok) {
+    return res.status(429).json({
+      ok: false,
+      code: 'RATE_LIMITED',
+      message: `تم تجاوز الحد المسموح لطلبات المسح — حاول مرة أخرى بعد ${rl.retryAfterSec} ثانية.`,
+    });
+  }
+
+  const authCheck = await verifyApiAuth(req);
+  if (!authCheck.ok) {
+    return res.status(authCheck.status).json({
+      ok: false,
+      code: 'UNAUTHORIZED',
+      message: authCheck.message,
+    });
   }
 
   let body: {
@@ -48,7 +70,6 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     imageBase64?: string;
     mimeType?: string;
     images?: Array<{ base64?: string; mimeType?: string }>;
-    customApiKey?: string;
     existingSuppliers?: CatalogSupplierHint[];
     existingProducts?: CatalogProductHint[];
   } = {};
@@ -96,8 +117,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     });
   }
 
-  // Always prefer server-configured GEMINI_API_KEY so phones & PCs work automatically without asking employees for a key
-  const apiKey = (process.env.GEMINI_API_KEY || body.customApiKey || '').trim();
+  // Strictly use server-only GEMINI_API_KEY environment variable (never accept client-supplied keys)
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     return res.status(400).json({
       ok: false,

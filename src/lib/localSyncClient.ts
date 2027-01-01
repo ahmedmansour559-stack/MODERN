@@ -76,13 +76,24 @@ async function getFreshFirebaseToken(): Promise<string> {
   }
 }
 
+export async function getLocalAuthHeaders(includeJson = true): Promise<Record<string, string>> {
+  const token = await getFreshFirebaseToken();
+  const headers: Record<string, string> = {};
+  if (includeJson) headers['Content-Type'] = 'application/json';
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
 let lastTokenPushAt = 0;
 
 export async function fetchLocalServerHealth(baseUrl?: string): Promise<LocalServerHealth | null> {
   const target = (baseUrl ?? getConfiguredLocalServerUrl()).replace(/\/+$/, '');
   if (!target) return null;
   try {
-    const resp = await fetch(`${target}/api/local/health`, { cache: 'no-store' });
+    const resp = await fetch(`${target}/api/local/health`, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
     if (!resp.ok) return null;
     const json = (await resp.json()) as LocalServerHealth;
     if (!json.localServer) return null;
@@ -93,6 +104,7 @@ export async function fetchLocalServerHealth(baseUrl?: string): Promise<LocalSer
         lastTokenPushAt = Date.now();
         void fetch(`${target}/api/local/auth-token`, {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token }),
         }).catch(() => {});
@@ -121,6 +133,7 @@ export async function triggerLocalDeltaSync(
     const token = await getFreshFirebaseToken();
     const resp = await fetch(`${target}/api/local/sync-now`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -145,7 +158,12 @@ export async function fetchLocalConflicts(baseUrl?: string): Promise<LocalConfli
   const target = (baseUrl ?? getConfiguredLocalServerUrl()).replace(/\/+$/, '');
   if (!target) return [];
   try {
-    const resp = await fetch(`${target}/api/local/conflicts`, { cache: 'no-store' });
+    const token = await getFreshFirebaseToken();
+    const resp = await fetch(`${target}/api/local/conflicts`, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
     if (!resp.ok) return [];
     const json = (await resp.json()) as { ok: boolean; conflicts?: LocalConflictItem[] };
     return json.conflicts || [];
@@ -162,11 +180,16 @@ export async function resolveLocalConflict(
   const target = (baseUrl ?? getConfiguredLocalServerUrl()).replace(/\/+$/, '');
   if (!target) return false;
   try {
+    const token = await getFreshFirebaseToken();
     const resp = await fetch(
       `${target}/api/local/conflicts/${encodeURIComponent(conflictId)}/resolve`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ choice }),
       },
     );
@@ -182,7 +205,12 @@ export async function createLocalServerSnapshot(
   const target = (baseUrl ?? getConfiguredLocalServerUrl()).replace(/\/+$/, '');
   if (!target) return { ok: false };
   try {
-    const resp = await fetch(`${target}/api/local/snapshot`, { method: 'POST' });
+    const token = await getFreshFirebaseToken();
+    const resp = await fetch(`${target}/api/local/snapshot`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
     return (await resp.json()) as { ok: boolean; filePath?: string };
   } catch {
     return { ok: false };

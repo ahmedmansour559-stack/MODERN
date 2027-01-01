@@ -1163,12 +1163,13 @@ service cloud.firestore {
       allow delete: if isValidId(transferId) && (isAdmin() || (canManageAccounting() && canDeleteRecords()));
     }
 
-    // Customer Feedback & Complaints (create open to customers, read/manage Owner/Admin only)
+    // Customer Feedback & Complaints (create open to customers with strict ownerId binding, read/manage Owner/Admin only)
     match /feedback/{feedbackId} {
       allow get: if isValidId(feedbackId) && (isOwnerAdmin() || canManageUsers());
       allow list: if isOwnerAdmin() || canManageUsers();
       allow create: if isValidId(feedbackId)
         && isValidFeedback(incoming())
+        && (!('ownerId' in incoming()) || (isSignedIn() && incoming().ownerId == request.auth.uid))
         && incoming().status == 'new'
         && incoming().createdAt == request.time;
       allow update: if isValidId(feedbackId)
